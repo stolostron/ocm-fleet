@@ -3,8 +3,13 @@
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "sourceRoot": "client/aio-installation-check/src",
   "projectType": "application",
-  "tags": ["lang:typescript", "scope:cli", "scope:aio"],
+  "tags": ["lang:typescript", "scope:cli", "scope:aio", "type:js-project"],
   "targets": {
+    "fmt": {},
+    "verify": {},
+    "fix": {},
+    "fix:lint": {},
+    "check": {},
     "prepare-native-toolchain": {
       "executor": "nx:run-commands",
       "cache": true,
@@ -75,6 +80,7 @@
         "command": "eslint \"client/aio-installation-check/src/**/*.{ts,tsx}\" \"client/aio-installation-check/scripts/**/*.mjs\"",
         "cwd": "."
       }
-    }
+    },
+    "lint:format": {}
   }
 }
