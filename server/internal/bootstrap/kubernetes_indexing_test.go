@@ -213,6 +213,8 @@ func (t *listFailTx) Fulfillments() domain.FulfillmentRepository {
 	panic("Fulfillments unused")
 }
 func (t *listFailTx) Deployments() domain.DeploymentRepository { panic("Deployments unused") }
+func (t *listFailTx) Rollouts() domain.RolloutRepository       { panic("Rollouts unused") }
+func (t *listFailTx) Work() domain.WorkRepository              { panic("Work unused") }
 func (t *listFailTx) Deliveries() domain.DeliveryRepository    { panic("Deliveries unused") }
 func (t *listFailTx) Inventory() domain.InventoryRepository    { panic("Inventory unused") }
 func (t *listFailTx) ExtensionResources() domain.ExtensionResourceRepository {

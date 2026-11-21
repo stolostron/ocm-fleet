@@ -19,11 +19,12 @@ import (
 //
 // TODO: Naming may change
 type DeliveryReportService struct {
-	store       domain.Store
-	signaler    domain.FulfillmentSignaler
-	attestation domain.AttestationAssembler
-	observer    domain.DeliveryObserver
-	now         func() time.Time
+	store         domain.Store
+	signaler      domain.FulfillmentSignaler
+	attestation   domain.AttestationAssembler
+	observer      domain.DeliveryObserver
+	now           func() time.Time
+	onDurableWake func()
 }
 
 // DeliveryReportServiceOption configures a [DeliveryReportService].
@@ -49,6 +50,12 @@ func WithDeliveryReportClock(fn func() time.Time) DeliveryReportServiceOption {
 			s.now = fn
 		}
 	}
+}
+
+// WithDurableReportWake supplies an optional process-local hint after a
+// durable report commits.
+func WithDurableReportWake(notify func()) DeliveryReportServiceOption {
+	return func(s *DeliveryReportService) { s.onDurableWake = notify }
 }
 
 // NewDeliveryReportService creates a service with the given
@@ -81,7 +88,7 @@ func NewDeliveryReportService(
 // ignored (the state machine rejects the transition).
 // Reports whose generation does not match the delivery's current
 // generation are silently discarded (stale work).
-// FIXME: This is not atomic with fulfillment signal; requires own workflow
+// A durable rollout commits the delivery change and wake in one transaction.
 func (s *DeliveryReportService) ReportEvent(ctx context.Context, deliveryID domain.DeliveryID, generation domain.Generation, event domain.DeliveryEvent) error {
 	ctx, probe := s.observer.ReportEventStarted(ctx, deliveryID, generation, event)
 	defer probe.End()
@@ -93,7 +100,10 @@ func (s *DeliveryReportService) ReportEvent(ctx context.Context, deliveryID doma
 	}
 	defer tx.RollbackOnExit()
 
-	d, err := tx.Deliveries().Get(ctx, deliveryID)
+	d, checkpoint, err := loadReportedDelivery(ctx, tx, deliveryID)
+	if errors.Is(err, errObsoleteReport) {
+		return nil
+	}
 	if err != nil {
 		probe.Error(err)
 		return fmt.Errorf("get delivery: %w", err)
@@ -101,6 +111,10 @@ func (s *DeliveryReportService) ReportEvent(ctx context.Context, deliveryID doma
 
 	if d.Generation() != generation {
 		probe.Stale(generation, d.Generation())
+		return nil
+	}
+
+	if checkpoint != nil && d.State() == domain.DeliveryStateProgressing {
 		return nil
 	}
 
@@ -118,6 +132,14 @@ func (s *DeliveryReportService) ReportEvent(ctx context.Context, deliveryID doma
 		return fmt.Errorf("update delivery state: %w", err)
 	}
 
+	if checkpoint != nil {
+		err := s.commitDurableReport(ctx, tx, d, *checkpoint)
+		if err != nil {
+			probe.Error(err)
+		}
+		return err
+	}
+	// Legacy fulfillment signaling follows the commit.
 	if err := tx.Commit(); err != nil {
 		probe.Error(err)
 		return fmt.Errorf("commit: %w", err)
@@ -145,7 +167,7 @@ func (s *DeliveryReportService) ReportEvent(ctx context.Context, deliveryID doma
 //
 // Returns nil without persisting if the state machine rejects the
 // transition (e.g. the delivery is already terminal).
-// FIXME: This is not atomic with fulfillment signal; requires own workflow
+// A durable rollout commits the delivery change and wake in one transaction.
 func (s *DeliveryReportService) ReportResult(ctx context.Context, deliveryID domain.DeliveryID, generation domain.Generation, result domain.DeliveryResult) error {
 	ctx, probe := s.observer.ReportResultStarted(ctx, deliveryID, generation, result)
 	defer probe.End()
@@ -157,7 +179,10 @@ func (s *DeliveryReportService) ReportResult(ctx context.Context, deliveryID dom
 	}
 	defer tx.RollbackOnExit()
 
-	d, err := tx.Deliveries().Get(ctx, deliveryID)
+	d, checkpoint, err := loadReportedDelivery(ctx, tx, deliveryID)
+	if errors.Is(err, errObsoleteReport) {
+		return nil
+	}
 	if err != nil {
 		probe.Error(err)
 		return fmt.Errorf("get delivery: %w", err)
@@ -166,6 +191,18 @@ func (s *DeliveryReportService) ReportResult(ctx context.Context, deliveryID dom
 	if d.Generation() != generation {
 		probe.Stale(generation, d.Generation())
 		return nil
+	}
+
+	if checkpoint != nil {
+		if d.State() == result.State {
+			return nil
+		}
+		if len(result.ProvisionedTargets) != 0 || len(result.ProducedSecrets) != 0 {
+			return fmt.Errorf("%w: durable prototype does not accept delivery outputs", domain.ErrInvalidArgument)
+		}
+		if result.State.IsTerminal() {
+			checkpoint.ResultMessage = result.Message
+		}
 	}
 
 	wasPending := d.State() == domain.DeliveryStatePending
@@ -181,6 +218,14 @@ func (s *DeliveryReportService) ReportResult(ctx context.Context, deliveryID dom
 		probe.Error(err)
 		return fmt.Errorf("update delivery state: %w", err)
 	}
+	if checkpoint != nil {
+		err := s.commitDurableReport(ctx, tx, d, *checkpoint)
+		if err != nil {
+			probe.Error(err)
+		}
+		return err
+	}
+	// Legacy fulfillment signaling follows the commit.
 	if err := tx.Commit(); err != nil {
 		probe.Error(err)
 		return fmt.Errorf("commit: %w", err)
@@ -206,6 +251,54 @@ func (s *DeliveryReportService) ReportResult(ctx context.Context, deliveryID dom
 				return fmt.Errorf("signal workflow: %w", err)
 			}
 		}
+	}
+	return nil
+}
+
+var errObsoleteReport = errors.New("obsolete rollout report")
+
+func loadReportedDelivery(ctx context.Context, tx domain.Tx, id domain.DeliveryID) (domain.Delivery, *domain.RolloutCheckpoint, error) {
+	d, durable, err := tx.Deliveries().GetForReport(ctx, id)
+	if err != nil || !durable {
+		return d, nil, err
+	}
+	checkpoint, err := tx.Rollouts().Lock(ctx, d.FulfillmentID())
+	if errors.Is(err, domain.ErrNotFound) {
+		return d, nil, errObsoleteReport
+	}
+	if err != nil {
+		return d, nil, err
+	}
+	// A preceding report or a replan may have changed the delivery while
+	// this transaction was waiting for the fulfillment's checkpoint lock.
+	d, err = tx.Deliveries().Get(ctx, id)
+	if err != nil {
+		return d, nil, err
+	}
+	if !checkpoint.AcceptsReport(d) {
+		return d, nil, errObsoleteReport
+	}
+	return d, &checkpoint, nil
+}
+
+func (s *DeliveryReportService) commitDurableReport(ctx context.Context, tx domain.Tx, d domain.Delivery, checkpoint domain.RolloutCheckpoint) error {
+	if checkpoint.ResultMessage != "" {
+		if err := tx.Rollouts().Save(ctx, d.FulfillmentID(), checkpoint); err != nil {
+			return fmt.Errorf("save delivery result: %w", err)
+		}
+	}
+	woke, err := tx.Work().Wake(ctx, d.FulfillmentID(), d.Generation())
+	if err != nil {
+		return fmt.Errorf("wake fulfillment: %w", err)
+	}
+	if !woke {
+		return fmt.Errorf("active rollout %s has no work at generation %d", d.FulfillmentID(), d.Generation())
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit report and wake: %w", err)
+	}
+	if s.onDurableWake != nil {
+		s.onDurableWake()
 	}
 	return nil
 }

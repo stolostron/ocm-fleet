@@ -1,3 +1,5 @@
+These conventions apply to Fleet's replay-based workflows. The opt-in managed-resource prototype runs a fulfillment from an explicit rollout checkpoint with Fleet-owned scheduling. [Durable work items and fulfillment](../../docs/design/architecture/durable_work.md)
+
 Goals
 
 Design an application-facing abstraction where:

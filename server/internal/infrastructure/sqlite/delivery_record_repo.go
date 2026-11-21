@@ -58,6 +58,19 @@ func (r *DeliveryRepo) Get(ctx context.Context, id domain.DeliveryID) (domain.De
 	return domain.DeliveryFromSnapshot(s), nil
 }
 
+func (r *DeliveryRepo) GetForReport(ctx context.Context, id domain.DeliveryID) (domain.Delivery, bool, error) {
+	var durable bool
+	row := r.DB.QueryRowContext(ctx, `
+		SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at,
+		       EXISTS(SELECT 1 FROM fulfillment_rollouts r WHERE r.fulfillment_id = d.fulfillment_id)
+		FROM delivery_records d WHERE d.id = ?1`, string(id))
+	snap, err := scanDeliverySnapshot(row, &durable)
+	if err != nil {
+		return domain.Delivery{}, false, err
+	}
+	return domain.DeliveryFromSnapshot(snap), durable, nil
+}
+
 func (r *DeliveryRepo) GetByFulfillmentTarget(ctx context.Context, fID domain.FulfillmentID, tgtID domain.TargetID) (domain.Delivery, error) {
 	row := r.DB.QueryRowContext(ctx,
 		`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at
@@ -143,11 +156,12 @@ func (r *DeliveryRepo) DeleteByFulfillment(ctx context.Context, fID domain.Fulfi
 	return nil
 }
 
-func scanDeliverySnapshot(s scanner) (domain.DeliverySnapshot, error) {
+func scanDeliverySnapshot(s scanner, extra ...any) (domain.DeliverySnapshot, error) {
 	var snap domain.DeliverySnapshot
 	var id, fID, tgtID, manifestsJSON, stateStr, operationStr, createdAtStr, updatedAtStr string
 	var generation int64
-	if err := s.Scan(&id, &fID, &tgtID, &manifestsJSON, &generation, &stateStr, &operationStr, &createdAtStr, &updatedAtStr); err != nil {
+	columns := []any{&id, &fID, &tgtID, &manifestsJSON, &generation, &stateStr, &operationStr, &createdAtStr, &updatedAtStr}
+	if err := s.Scan(append(columns, extra...)...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return snap, fmt.Errorf("%w", domain.ErrNotFound)
 		}

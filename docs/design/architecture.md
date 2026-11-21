@@ -165,11 +165,13 @@ Start here when you need a fast map of the system. Then continue with the smalle
 - Read [docs/design/authentication.md](authentication.md) for live credential verification and presentation, request signing, target credential exchange, and `PausedAuth`.
 - Read [docs/design/architecture/provenance.md](architecture/provenance.md) for authenticated authority configuration, provenance profiles, attestation semantics, trust updates, historical verification, and evidence-log integration.
 - Read [docs/design/architecture/orchestration.md](architecture/orchestration.md) for how fulfillments execute, re-evaluate, and roll out over time.
+- Read the [durable work item proposal](architecture/durable_work.md) for transactional scheduling, rollout checkpoints, and the fulfillment prototype plan.
 - Read [docs/design/architecture/fleetlet_and_transport.md](architecture/fleetlet_and_transport.md) for fleetlet instances, channels, proxying, routing, and data-path choices.
 - Read [docs/design/architecture/tenancy_and_permissions.md](architecture/tenancy_and_permissions.md) for the provider/tenant/workspace model and the generic permission boundary.
 - Read [docs/design/architecture/addon_integration.md](architecture/addon_integration.md) for capability registration, addon strategy contracts, managed-resource bridging, and UI/API extension points.
 - Read [docs/design/architecture/resource_identity_and_api.md](architecture/resource_identity_and_api.md) for the two-layer API model, resource identity, platform resources, extension API packages, and how multiple extensions model the same logical resource.
 - Read [docs/design/architecture/resource_indexing.md](architecture/resource_indexing.md) for the fleet-wide indexing and search model.
+- Read the [committed change journal proposal](architecture/change_journal.md) for ordered replay, authorization freshness, and the journal experiments.
 - Read [docs/design/architecture/platform_hierarchy.md](architecture/platform_hierarchy.md) for recursive platforms, federation, provisioning, bootstrap, and pivot.
 - Read [docs/design/architecture/open_questions.md](architecture/open_questions.md) for unresolved design areas that still need dedicated decisions.
 

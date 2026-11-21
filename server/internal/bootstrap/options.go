@@ -18,6 +18,8 @@ type options struct {
 	workflowRegistry domain.Registry
 	oidcDeps         *OIDCDeps
 	addonAssembly    AddonAssemblyFunc
+	durableType      domain.ResourceType
+	durableEager     bool
 
 	shutdownGrace time.Duration
 }
@@ -50,6 +52,17 @@ func WithOIDCDeps(deps OIDCDeps) Option {
 // through AddonManager.Enable/Connect.
 func WithAddonAssembly(fn AddonAssemblyFunc) Option {
 	return func(o *options) { o.addonAssembly = fn }
+}
+
+// WithDurableManagedResource runs Fleet's prototype scheduler for new
+// resources of an explicitly selected type. That target must use platform
+// authorization and return no managed outputs. Every pod serving the type
+// needs the option so work can recover after a restart.
+func WithDurableManagedResource(rt domain.ResourceType, claimDuringCreate bool) Option {
+	return func(o *options) {
+		o.durableType = rt
+		o.durableEager = claimDuringCreate
+	}
 }
 
 // AddonAssemblyFunc builds ordered add-on specs after persistence and shared

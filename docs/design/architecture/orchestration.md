@@ -25,6 +25,7 @@ Read this when you need to understand how the platform computes target sets, pla
 ## Related docs
 
 - [../architecture.md](../architecture.md)
+- [Durable work items and fulfillment](durable_work.md) describes how a create schedules its first rollout step and how later workers resume from a checkpoint.
 - [../mcoa_migration.md](../mcoa_migration.md)
 
 ## Orchestration pipeline
