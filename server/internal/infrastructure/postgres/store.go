@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/sqltx"
+	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/worksql"
 )
 
 var _ domain.Store = (*Store)(nil)
@@ -26,6 +28,9 @@ type Store struct {
 
 	// Observer receives transaction cleanup failures. Nil disables observation.
 	Observer domain.StoreObserver
+
+	// WorkClock overrides database time for deterministic scheduler tests.
+	WorkClock func() time.Time
 }
 
 func (s *Store) Begin(ctx context.Context) (domain.Tx, error) {
@@ -33,7 +38,7 @@ func (s *Store) Begin(ctx context.Context) (domain.Tx, error) {
 	if err != nil {
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
-	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider}, nil
+	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider, workClock: s.WorkClock}, nil
 }
 
 func (s *Store) BeginReadOnly(ctx context.Context) (domain.Tx, error) {
@@ -41,13 +46,22 @@ func (s *Store) BeginReadOnly(ctx context.Context) (domain.Tx, error) {
 	if err != nil {
 		return nil, fmt.Errorf("begin read-only tx: %w", err)
 	}
-	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider}, nil
+	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider, workClock: s.WorkClock}, nil
 }
 
 type storeTx struct {
 	*sqltx.Transaction
 	tx             *sql.Tx
 	schemaProvider domain.QuerySchemaProvider
+	workClock      func() time.Time
+}
+
+func (t *storeTx) Rollouts() domain.RolloutRepository {
+	return &worksql.Rollouts{Tx: t.tx, RowLock: " FOR UPDATE"}
+}
+
+func (t *storeTx) Work() domain.WorkRepository {
+	return &worksql.Repository{Tx: t.tx, Clock: t.workClock, TimeSQL: "CAST(floor(extract(epoch from statement_timestamp()) * 1000000) AS BIGINT)", ClaimLock: "FOR UPDATE SKIP LOCKED"}
 }
 
 func (t *storeTx) Targets() domain.TargetRepository { return &TargetRepo{DB: t.tx} }

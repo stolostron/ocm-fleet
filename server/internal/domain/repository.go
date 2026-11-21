@@ -54,6 +54,9 @@ type InventoryRepository interface {
 type DeliveryRepository interface {
 	Put(ctx context.Context, d Delivery) error
 	Get(ctx context.Context, id DeliveryID) (Delivery, error)
+	// GetForReport also identifies whether the durable rollout engine owns
+	// this delivery's fulfillment.
+	GetForReport(ctx context.Context, id DeliveryID) (delivery Delivery, durable bool, err error)
 	GetByFulfillmentTarget(ctx context.Context, fID FulfillmentID, tID TargetID) (Delivery, error)
 	ListByFulfillment(ctx context.Context, fID FulfillmentID) ([]Delivery, error)
 	ListActive(ctx context.Context, targetIDs []TargetID) ([]Delivery, error)
