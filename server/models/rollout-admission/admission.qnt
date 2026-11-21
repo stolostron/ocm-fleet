@@ -1,149 +1,197 @@
-/// One Fulfillment owns admission for an immediate development placement and
-/// a progressive production placement with a canary and a follow-on group.
+/// One stable Rollout serves an immediate development placement and a progressive
+/// production placement. A worker can pause between observing and committing.
 module admission {
   const CompleteAll: bool
   const RequireCanary: bool
+  const PreserveWake: bool
 
   type Target = Development | Canary | FollowOn
   pure val Targets = Set(Development, Canary, FollowOn)
   pure val Soak = 2
+  // Initial wake, one successful report per target per generation, a template
+  // edit, a placement edit, a regression and recovery, and up to three soak ends.
+  pure val MaxRevision = 1 + 2 * Targets.size() + 2 + 2 + 3
 
-  // A generation of zero means no delivery has been admitted for this target.
-  // healthyTicks is -1 until success, then elapsed time since that observation,
-  // saturated at Soak. This represents a durable condition transition time.
+  // Generation zero means unadmitted. Healthy ticks represent elapsed time since
+  // a persisted condition transition, saturated at Soak; -1 means unhealthy.
   type Delivery = { generation: int, healthyTicks: int }
   pure def pending(g: int): Delivery = { generation: g, healthyTicks: -1 }
-  // With just one possible placement expansion, one bit identifies its revision.
-  type Completion = { generation: int, includesFollow: bool }
-  type Fulfillment = { live: bool, desired: int, executing: int, observed: Completion }
+  // One placement expansion is possible without changing the template.
+  type Coverage = { generation: int, includesFollow: bool }
+  type Fulfillment = { desired: int, followSelected: bool }
+  type Rollout = { live: bool, executing: int, observed: Coverage, processed: int }
+  // Evidence sets contain only deliveries belonging to this execution.
+  type Sample = {
+    revision: int, desired: int, coverage: Coverage,
+    admitted: Set[Target], succeeded: Set[Target], soaked: Set[Target],
+  }
+  pure val NoSample = {
+    revision: 0, desired: 0, coverage: { generation: 0, includesFollow: false },
+    admitted: Set(), succeeded: Set(), soaked: Set(),
+  }
   type State = {
-    fulfillment: Fulfillment, deliveries: Target -> Delivery, followSelected: bool,
-    wakeOwed: bool,    // A durable reason to revisit this Fulfillment.
-    lostHealth: bool,  // Bound the environment to one canary health regression.
-    badDecision: bool, // Witness sampled at commit. Decisions never read it.
+    fulfillment: Fulfillment, rollout: Rollout, deliveries: Target -> Delivery,
+    revision: int, wakeOwed: bool, sample: Sample,
+    lostHealth: bool,  // Bound the environment to one canary regression.
+    badDecision: bool, // Safety witness. Decisions never read it.
   }
   var state: State
 
   action start(withFollow: bool): bool = state' = {
-    fulfillment: { live: true, desired: 1, executing: 1, observed: { generation: 0, includesFollow: false } },
-    deliveries: Targets.mapBy(_ => pending(0)), followSelected: withFollow,
-    wakeOwed: true, lostHealth: false, badDecision: false,
+    fulfillment: { desired: 1, followSelected: withFollow },
+    rollout: { live: true, executing: 1, observed: NoSample.coverage, processed: 0 },
+    deliveries: Targets.mapBy(_ => pending(0)),
+    revision: 1, wakeOwed: true, sample: NoSample, lostHealth: false, badDecision: false,
   }
   action init = any { start(false), start(true) }
 
-  val selected = if (state.followSelected) Targets else Set(Development, Canary)
-  val executingInputs = { generation: state.fulfillment.executing, includesFollow: state.followSelected }
+  pure def selected(c: Coverage): Set[Target] = if (c.includesFollow) Targets else Set(Development, Canary)
+  val executingInputs = { generation: state.rollout.executing, includesFollow: state.fulfillment.followSelected }
   def admitted(t: Target, g: int): bool = state.deliveries.get(t).generation == g
   def success(t: Target, g: int): bool = admitted(t, g) and state.deliveries.get(t).healthyTicks >= 0
   def soaked(t: Target, g: int): bool = admitted(t, g) and state.deliveries.get(t).healthyTicks == Soak
-  val allSucceeded = selected.forall(t => success(t, state.fulfillment.executing))
-  val betweenBatches = Targets.forall(t =>
-    admitted(t, state.fulfillment.executing) implies success(t, state.fulfillment.executing))
+  val allSucceeded = selected(executingInputs).forall(t => success(t, state.rollout.executing))
 
-  /// Only a Fulfillment turn can issue deliveries, switch executions, or publish
-  /// completion. The decision reads current inputs and all its writes commit together.
-  def decision: State = {
-    val fulfillment = state.fulfillment
-    val g = fulfillment.executing
-    val newer = fulfillment.desired > g
-    val canSwitch = if (CompleteAll) fulfillment.observed == executingInputs and allSucceeded else betweenBatches
-    val parked = state.with("wakeOwed", false)
-    if (newer and canSwitch)
-      state.with("fulfillment", fulfillment.with("executing", fulfillment.desired)).with("wakeOwed", true)
-    else if (newer and not(CompleteAll))
-      parked
-    else if (allSucceeded)
-      parked.with("fulfillment", fulfillment.with("observed", executingInputs)).with("wakeOwed", newer)
-    else {
-      val gateOpen = if (RequireCanary) soaked(Canary, g) else Targets.exists(t => soaked(t, g))
-      val admissions = selected.filter(t => not(admitted(t, g)) and (t != FollowOn or gateOpen))
-      parked.with("deliveries", Targets.mapBy(t => if (t.in(admissions)) pending(g) else state.deliveries.get(t)))
-    }
-  }
-
-  action advance = all {
-    state.fulfillment.live, state.wakeOwed,
+  action observe = all {
+    state.rollout.live, state.wakeOwed, state.sample == NoSample,
     {
-      val g = state.fulfillment.executing
-      val after = decision
-      val issuedFollow = not(admitted(FollowOn, g)) and after.deliveries.get(FollowOn).generation == g
-      val premature = issuedFollow and not(soaked(Canary, g))
-      val wrongCompletion = after.fulfillment.observed != state.fulfillment.observed and
-        (after.fulfillment.observed != executingInputs or not(allSucceeded))
-      val wrongSwitch = after.fulfillment.executing != g and
-        (if (CompleteAll) state.fulfillment.observed != executingInputs or not(allSucceeded) else not(betweenBatches))
-      state' = after.with("badDecision", state.badDecision or premature or wrongCompletion or wrongSwitch)
+      val g = state.rollout.executing
+      state' = state.with("sample", {
+        revision: state.revision, desired: state.fulfillment.desired, coverage: executingInputs,
+        admitted: Targets.filter(t => admitted(t, g)), succeeded: Targets.filter(t => success(t, g)),
+        soaked: Targets.filter(t => soaked(t, g)),
+      })
     },
   }
 
-  /// A report writes only the matching Delivery and an owed wake. A late report
-  /// can still record an issued delivery's outcome after the parent is retired.
+  type Decision = SwitchTo(int) | Complete(Coverage) | Admit(Set[Target]) | Park
+  def decide(s: Sample): Decision = {
+    val newer = s.desired > s.coverage.generation
+    val finished = selected(s.coverage).subseteq(s.succeeded)
+    val canSwitch = if (CompleteAll) state.rollout.observed == s.coverage and finished
+                    else s.admitted.subseteq(s.succeeded)
+    if (newer and canSwitch) SwitchTo(s.desired)
+    else if (newer and not(CompleteAll)) Park
+    else if (finished) Complete(s.coverage)
+    else {
+      val gateOpen = if (RequireCanary) s.soaked.contains(Canary) else s.soaked.size() > 0
+      val missing = selected(s.coverage).exclude(s.admitted)
+      Admit(if (gateOpen) missing else missing.exclude(Set(FollowOn)))
+    }
+  }
+
+  /// Apply only the Rollout's decision and new admissions to the latest state.
+  /// Reports and edits made after observation survive, together with their wake.
+  action commit = all {
+    state.rollout.live, state.sample != NoSample,
+    {
+      val s = state.sample
+      val r = state.rollout.with("processed", s.revision)
+      val base = state.with("rollout", r).with("sample", NoSample)
+        .with("wakeOwed", PreserveWake and state.revision > s.revision)
+      val after = match decide(s) {
+        | SwitchTo(g) => base.with("rollout", r.with("executing", g)).with("wakeOwed", true)
+        | Complete(c) => base.with("rollout", r.with("observed", c))
+            .with("wakeOwed", base.wakeOwed or s.desired > c.generation)
+        | Admit(batch) => base.with("deliveries", Targets.mapBy(t =>
+            if (batch.contains(t)) pending(s.coverage.generation) else state.deliveries.get(t)))
+        | Park => base
+      }
+      val g = s.coverage.generation
+      val issued = after.deliveries.get(FollowOn).generation == g and not(admitted(FollowOn, g))
+      val completed = after.rollout.observed != r.observed
+      val switched = after.rollout.executing != r.executing
+      val incomplete = not(selected(s.coverage).subseteq(s.succeeded))
+      val unsafeSwitch = if (CompleteAll) r.observed != s.coverage or incomplete
+                         else not(s.admitted.subseteq(s.succeeded))
+      state' = after.with("badDecision", or {
+        state.badDecision, issued and not(s.soaked.contains(Canary)),
+        completed and (after.rollout.observed != s.coverage or incomplete),
+        switched and (after.rollout.executing != s.desired or unsafeSwitch),
+      })
+    },
+  }
+  // Convenience for scenarios with no intervening environmental action.
+  run advance = observe.then(commit)
+
+  /// Each committed relevant input advances the wake sequence, even mid-turn.
+  pure def wake(s: State): State = s.with("wakeOwed", true).with("revision", s.revision + 1)
   action report(t: Target, g: int): bool = {
     val d = state.deliveries.get(t)
-    state' = if (g > 0 and admitted(t, g) and d.healthyTicks < 0)
-      state.with("deliveries", state.deliveries.set(t, d.with("healthyTicks", 0)))
-        .with("wakeOwed", state.wakeOwed or (state.fulfillment.live and state.fulfillment.executing == g))
-    else state
+    state' = if (g > 0 and admitted(t, g) and d.healthyTicks < 0) {
+      val reported = state.with("deliveries", state.deliveries.set(t, d.with("healthyTicks", 0)))
+      if (state.rollout.live and state.rollout.executing == g) wake(reported) else reported
+    } else state
   }
   action loseCanaryHealth = all {
-    state.fulfillment.live, not(state.lostHealth), success(Canary, state.fulfillment.executing),
-    state' = state.with("deliveries", state.deliveries.set(Canary, pending(state.fulfillment.executing)))
-      .with("lostHealth", true).with("wakeOwed", true),
+    state.rollout.live, not(state.lostHealth), success(Canary, state.rollout.executing),
+    state' = wake(state.with("deliveries", state.deliveries.set(Canary, pending(state.rollout.executing)))
+      .with("lostHealth", true)),
   }
   action tick = {
     val deliveries = Targets.mapBy(t => {
       val d = state.deliveries.get(t)
       if (d.healthyTicks >= 0 and d.healthyTicks < Soak) d.with("healthyTicks", d.healthyTicks + 1) else d
     })
-    val g = state.fulfillment.executing
+    val g = state.rollout.executing
     val soakEnds = admitted(Canary, g) and state.deliveries.get(Canary).healthyTicks == Soak - 1
-    val timerDue = state.fulfillment.live and state.followSelected and not(admitted(FollowOn, g)) and soakEnds
-    state' = state.with("deliveries", deliveries).with("wakeOwed", state.wakeOwed or timerDue)
+    val timerDue = state.rollout.live and state.fulfillment.followSelected and not(admitted(FollowOn, g)) and soakEnds
+    val elapsed = state.with("deliveries", deliveries)
+    state' = if (timerDue) wake(elapsed) else elapsed
   }
-
   action changeTemplate = all {
-    state.fulfillment.live, state.fulfillment.desired == 1,
-    state' = state.with("fulfillment", state.fulfillment.with("desired", 2)).with("wakeOwed", true),
+    state.rollout.live, state.fulfillment.desired == 1,
+    state' = wake(state.with("fulfillment", state.fulfillment.with("desired", 2))),
   }
   action expandPlacement = all {
-    state.fulfillment.live, not(state.followSelected),
-    state' = state.with("followSelected", true).with("wakeOwed", true),
+    state.rollout.live, not(state.fulfillment.followSelected),
+    state' = wake(state.with("fulfillment", state.fulfillment.with("followSelected", true))),
   }
   action retire = all {
-    state.fulfillment.live,
-    state' = state.with("fulfillment", state.fulfillment.with("live", false)).with("wakeOwed", false),
+    state.rollout.live,
+    state' = state.with("rollout", state.rollout.with("live", false)).with("sample", NoSample).with("wakeOwed", false),
   }
-  action hint = all { state.fulfillment.live, state' = state.with("wakeOwed", true) }
-  // Restart drops volatile execution. Every input to advance is durable.
-  action restart = state' = state
+  // A hint has no new durable input. A restart drops only the uncommitted read.
+  action hint = all { state.rollout.live, state' = state.with("wakeOwed", true) }
+  action restart = state' = state.with("sample", NoSample)
   action step = {
     nondet t = Targets.oneOf()
     nondet g = Set(1, 2).oneOf()
-    any { advance, report(t, g), loseCanaryHealth, tick, changeTemplate, expandPlacement, retire, hint, restart }
+    any { observe, commit, report(t, g), loseCanaryHealth, tick, changeTemplate, expandPlacement, retire, hint, restart }
   }
 
   val safety = and {
     not(state.badDecision),
-    state.fulfillment.observed.generation <= state.fulfillment.executing,
-    state.fulfillment.executing <= state.fulfillment.desired,
-    Targets.forall(t => state.deliveries.get(t).generation <= state.fulfillment.executing),
-    state.deliveries.get(FollowOn).generation > 0 implies state.followSelected,
-    not(state.fulfillment.live) implies not(state.wakeOwed),
+    state.rollout.observed.generation <= state.rollout.executing,
+    state.rollout.executing <= state.fulfillment.desired,
+    state.rollout.processed <= state.revision,
+    state.revision <= MaxRevision,
+    Targets.forall(t => state.deliveries.get(t).generation <= state.rollout.executing),
+    state.deliveries.get(FollowOn).generation > 0 implies state.fulfillment.followSelected,
+    not(state.rollout.live) implies (not(state.wakeOwed) and state.sample == NoSample),
   }
-  val converged = state.fulfillment.executing == state.fulfillment.desired and
-    state.fulfillment.observed == executingInputs and allSucceeded
-
-  /// An eligible production target can be admitted even if Development never reports.
-  /// Whole-fulfillment convergence additionally assumes responsive targets.
+  val caughtUp = not(state.rollout.live) or state.rollout.processed == state.revision
+  val converged = state.rollout.executing == state.fulfillment.desired and
+    state.rollout.observed == executingInputs and allSucceeded
   val eligibleFollow = and {
-    state.fulfillment.live, state.followSelected,
-    CompleteAll or state.fulfillment.desired == state.fulfillment.executing,
-    not(admitted(FollowOn, state.fulfillment.executing)), soaked(Canary, state.fulfillment.executing),
+    state.rollout.live, state.fulfillment.followSelected,
+    CompleteAll or state.fulfillment.desired == state.rollout.executing,
+    not(admitted(FollowOn, state.rollout.executing)), soaked(Canary, state.rollout.executing),
   }
+  // Restarts may interrupt a prepared turn. An attempt that can repeatedly
+  // commit eventually gets CPU time to finish. No report has to arrive.
+  temporal fairService = observe.weakFair(state) and commit.strongFair(state)
+  // Each committed input gets considered, possibly alongside a later input.
+  // Retirement ends the obligation. Neither new reports nor healthy targets
+  // are fairness assumptions for this property.
+  temporal catchUp = fairService implies 1.to(MaxRevision).forall(r =>
+    (state.rollout.live and state.revision >= r)
+      leadsTo (not(state.rollout.live) or state.rollout.processed >= r))
   temporal progress = and {
-    advance.weakFair(state) implies (eligibleFollow leadsTo not(eligibleFollow)),
-    (advance.weakFair(state) and tick.weakFair(state) and
-      Targets.forall(t => report(t, state.deliveries.get(t).generation).weakFair(state)))
-      implies eventually(always(not(state.fulfillment.live) or converged)),
+    catchUp,
+    fairService implies (eligibleFollow leadsTo not(eligibleFollow)),
+    (fairService and tick.weakFair(state) and
+      Targets.forall(t => report(t, state.rollout.executing).weakFair(state)))
+      implies eventually(always(not(state.rollout.live) or converged)),
   }
 }

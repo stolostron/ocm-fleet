@@ -184,10 +184,10 @@ func Start(ctx context.Context, cfg Config, logger *slog.Logger, opts ...Option)
 	var reportWake func()
 	var extensionOpts []application.ExtensionResourceServiceOption
 	if o.durableType != "" {
-		worker := application.DurableFulfillmentWorker{
+		worker := application.DurableRolloutWorker{
 			Store: p.store, Delivery: router, Lease: 5 * time.Second, RetryDelay: time.Second,
 		}
-		durable = application.NewDurableExecutor(worker, 4, 100*time.Millisecond, o.durableEager, func(err error) {
+		durable = application.NewDurableExecutor(worker, 4, 100*time.Millisecond, func(err error) {
 			logger.Warn("durable fulfillment turn failed", "error", err)
 		})
 		extensionOpts = append(extensionOpts, application.WithDurableManagedResource(o.durableType, durable))

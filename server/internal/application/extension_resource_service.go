@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -125,12 +124,6 @@ func (s *ExtensionResourceService) createDurable(ctx context.Context, in CreateE
 		return domain.ExtensionResourceView{}, fmt.Errorf("%w: durable prototype requires unsigned intent", domain.ErrInvalidArgument)
 	}
 
-	lease, handoff := s.durable.reserve()
-	var committed *domain.WorkClaim
-	if handoff != nil {
-		defer func() { handoff(committed) }()
-	}
-
 	tx, err := s.store.Begin(ctx)
 	if err != nil {
 		return domain.ExtensionResourceView{}, err
@@ -142,30 +135,15 @@ func (s *ExtensionResourceService) createDurable(ctx context.Context, in CreateE
 	}
 	// The selected target acts with platform authorization.
 	prepared.Auth.Token = ""
+	prepared.Durable = true
 	view, err := domain.PersistManagedResource(ctx, tx, prepared, s.now())
-	if err != nil {
-		return domain.ExtensionResourceView{}, err
-	}
-	checkpoint, err := view.Fulfillment.BeginDurableRollout()
-	if err != nil {
-		return domain.ExtensionResourceView{}, err
-	}
-	id := view.Fulfillment.ID()
-	if err := tx.Rollouts().Create(ctx, id, checkpoint); err != nil {
-		return domain.ExtensionResourceView{}, err
-	}
-	claim, err := tx.Work().Enqueue(ctx, id, checkpoint.Generation, lease)
 	if err != nil {
 		return domain.ExtensionResourceView{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return domain.ExtensionResourceView{}, err
 	}
-	if handoff != nil {
-		committed = &claim
-	} else {
-		s.durable.Notify()
-	}
+	s.durable.Notify()
 	return view, nil
 }
 
@@ -372,13 +350,12 @@ func (s *ExtensionResourceService) Resume(ctx context.Context, in ResumeExtensio
 }
 
 func requireWorkflowOwner(ctx context.Context, tx domain.Tx, id domain.FulfillmentID) error {
-	_, err := tx.Rollouts().Get(ctx, id)
-	switch {
-	case errors.Is(err, domain.ErrNotFound):
-		return nil
-	case err != nil:
+	durable, err := tx.Rollouts().Owns(ctx, domain.RolloutID(id))
+	if err != nil {
 		return err
-	default:
+	}
+	if durable {
 		return fmt.Errorf("%w: this operation requires a workflow-owned managed resource", domain.ErrUnimplemented)
 	}
+	return nil
 }

@@ -1,5 +1,5 @@
-// Package worksql implements the transaction-bound fulfillment scheduler
-// shared by SQLite and PostgreSQL.
+// Package worksql implements transaction-bound scheduling for SQLite and
+// PostgreSQL. It operates on narrow eligibility and claim rows.
 package worksql
 
 import (
@@ -8,14 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
 )
-
-var _ domain.WorkRepository = (*Repository)(nil)
 
 // Repository uses microseconds from the database clock for due times and
 // leases. Tests substitute Clock to control time across database connections.
@@ -26,104 +25,90 @@ type Repository struct {
 	ClaimLock string
 }
 
-func (r *Repository) Enqueue(ctx context.Context, id domain.FulfillmentID, generation domain.Generation, lease time.Duration) (domain.WorkClaim, error) {
-	var token any
-	if lease > 0 {
-		token = uuid.NewString()
-	}
-	row := r.Tx.QueryRowContext(ctx, r.timing(5)+`
-		INSERT INTO fulfillment_work (fulfillment_id, generation, revision, due_at, token, lease_until)
-		SELECT $1, $2, 1, value, CAST($3 AS TEXT), CASE WHEN $3 IS NOT NULL THEN value + CAST($4 AS BIGINT) END
-		FROM timing
-		RETURNING fulfillment_id, generation, revision, token, lease_until, due_at`,
-		string(id), int64(generation), token, lease.Microseconds(), r.clockValue())
-	item, err := scan(row)
-	return item.WorkClaim, err
-}
-
-func (r *Repository) Supersede(ctx context.Context, id domain.FulfillmentID, generation domain.Generation) error {
+func (r *Repository) Start(ctx context.Context, id domain.RolloutID, generation domain.Generation) error {
 	_, err := r.Tx.ExecContext(ctx, r.timing(3)+`
 		INSERT INTO fulfillment_work (fulfillment_id, generation, revision, due_at)
-		SELECT $1, $2, 1, value FROM timing WHERE TRUE
-		ON CONFLICT (fulfillment_id) DO UPDATE SET
-			generation = excluded.generation, revision = fulfillment_work.revision + 1, due_at = excluded.due_at
-		WHERE fulfillment_work.generation < excluded.generation`,
-		string(id), int64(generation), r.clockValue())
+		SELECT $1, $2, 1, value FROM timing`, string(id), int64(generation), r.clockValue())
 	return err
 }
 
-func (r *Repository) Wake(ctx context.Context, id domain.FulfillmentID, generation domain.Generation) (bool, error) {
-	result, err := r.Tx.ExecContext(ctx, r.timing(3)+`
+func (r *Repository) Wake(ctx context.Context, id domain.RolloutID) error {
+	_, err := r.Tx.ExecContext(ctx, r.timing(2)+`
 		UPDATE fulfillment_work SET revision = revision + 1, due_at = (SELECT value FROM timing)
-		WHERE fulfillment_id = $1 AND generation = $2`,
-		string(id), int64(generation), r.clockValue())
-	if err != nil {
-		return false, err
-	}
-	count, err := result.RowsAffected()
-	return count == 1, err
+		WHERE fulfillment_id = $1`, string(id), r.clockValue())
+	return err
 }
 
-func (r *Repository) Claim(ctx context.Context, lease time.Duration) (domain.WorkClaim, error) {
+func (r *Repository) Claim(ctx context.Context, options domain.ClaimOptions) (domain.RolloutClaim, error) {
+	args := []any{uuid.NewString(), options.Lease.Microseconds(), r.clockValue()}
+	var exclude string
+	if len(options.Skip) > 0 {
+		params := make([]string, 0, len(options.Skip))
+		for _, id := range options.Skip {
+			args = append(args, string(id))
+			params = append(params, "$"+strconv.Itoa(len(args)))
+		}
+		exclude = "AND fulfillment_id NOT IN (" + strings.Join(params, ", ") + ")"
+	}
 	row := r.Tx.QueryRowContext(ctx, r.timing(3)+`, candidate AS (
 		SELECT fulfillment_id FROM fulfillment_work
-		WHERE eligible_at <= (SELECT value FROM timing)
+		WHERE eligible_at <= (SELECT value FROM timing) `+exclude+`
 		ORDER BY eligible_at, fulfillment_id LIMIT 1 `+r.ClaimLock+`
 	)
 	UPDATE fulfillment_work SET token = $1, lease_until = (SELECT value FROM timing) + $2
 	WHERE fulfillment_id = (SELECT fulfillment_id FROM candidate)
-	RETURNING fulfillment_id, generation, revision, token, lease_until, due_at`,
-		uuid.NewString(), lease.Microseconds(), r.clockValue())
-	item, err := scan(row)
-	return item.WorkClaim, err
+	RETURNING fulfillment_id, revision, token, lease_until`, args...)
+
+	var claim domain.RolloutClaim
+	var leaseUntil int64
+	if err := row.Scan(&claim.ID, &claim.WakeSequence, &claim.Token, &leaseUntil); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.RolloutClaim{}, domain.ErrNotFound
+		}
+		return domain.RolloutClaim{}, fmt.Errorf("claim rollout: %w", err)
+	}
+	claim.ExpiresAt = time.UnixMicro(leaseUntil).UTC()
+	return claim, nil
 }
 
-func (r *Repository) Get(ctx context.Context, id domain.FulfillmentID) (domain.WorkItem, error) {
-	return scan(r.Tx.QueryRowContext(ctx, `
-		SELECT fulfillment_id, generation, revision, token, lease_until, due_at
-		FROM fulfillment_work WHERE fulfillment_id = $1`, string(id)))
+// Finish consumes the token. A wake is scheduling input, so a notification
+// newer than the holder's sample retains its due time.
+func (r *Repository) Finish(ctx context.Context, claim domain.RolloutClaim, generation domain.Generation, dueAt time.Time) error {
+	var due any
+	if !dueAt.IsZero() {
+		due = dueAt.UnixMicro()
+	}
+	result, err := r.Tx.ExecContext(ctx, `
+		UPDATE fulfillment_work SET token = NULL, lease_until = NULL, generation = $3,
+			due_at = CASE WHEN revision > $4 THEN due_at ELSE $5 END
+		WHERE fulfillment_id = $1 AND token = $2`,
+		string(claim.ID), string(claim.Token), int64(generation), claim.WakeSequence, due)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return domain.ErrStaleRollout
+	}
+	return err
+}
+
+func (r *Repository) Delete(ctx context.Context, id domain.RolloutID) error {
+	_, err := r.Tx.ExecContext(ctx, `DELETE FROM fulfillment_work WHERE fulfillment_id = $1`, string(id))
+	return err
+}
+
+func (r *Repository) Release(ctx context.Context, claim domain.RolloutClaim) error {
+	_, err := r.Tx.ExecContext(ctx, `
+		UPDATE fulfillment_work SET token = NULL, lease_until = NULL
+		WHERE fulfillment_id = $1 AND token = $2`, string(claim.ID), string(claim.Token))
+	return err
 }
 
 func (r *Repository) Now(ctx context.Context) (time.Time, error) {
 	var micros int64
 	err := r.Tx.QueryRowContext(ctx, r.timing(1)+` SELECT value FROM timing`, r.clockValue()).Scan(&micros)
 	return time.UnixMicro(micros).UTC(), err
-}
-
-func (r *Repository) Finish(ctx context.Context, claim domain.WorkClaim, next domain.WorkDisposition) error {
-	const fence = ` WHERE fulfillment_id = $1 AND generation = $2 AND revision = $3 AND token = $4`
-	args := []any{string(claim.ID), int64(claim.Generation), claim.Revision, claim.Token}
-	var result sql.Result
-	var err error
-	if next.Done {
-		result, err = r.Tx.ExecContext(ctx, `DELETE FROM fulfillment_work`+fence, args...)
-	} else {
-		var due any
-		if next.DueAt != nil {
-			due = next.DueAt.UnixMicro()
-		}
-		result, err = r.Tx.ExecContext(ctx,
-			`UPDATE fulfillment_work SET token = NULL, lease_until = NULL, due_at = $5`+fence,
-			append(args, due)...)
-	}
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count == 0 {
-		return domain.ErrStaleWork
-	}
-	return nil
-}
-
-func (r *Repository) Release(ctx context.Context, claim domain.WorkClaim) error {
-	_, err := r.Tx.ExecContext(ctx, `
-		UPDATE fulfillment_work SET token = NULL, lease_until = NULL
-		WHERE fulfillment_id = $1 AND token = $2`, string(claim.ID), claim.Token)
-	return err
 }
 
 func (r *Repository) timing(param int) string {
@@ -135,25 +120,4 @@ func (r *Repository) clockValue() any {
 		return nil
 	}
 	return r.Clock().UnixMicro()
-}
-
-func scan(row *sql.Row) (domain.WorkItem, error) {
-	var item domain.WorkItem
-	var token sql.NullString
-	var lease, due sql.NullInt64
-	if err := row.Scan(&item.ID, &item.Generation, &item.Revision, &token, &lease, &due); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return domain.WorkItem{}, domain.ErrNotFound
-		}
-		return domain.WorkItem{}, fmt.Errorf("read fulfillment work: %w", err)
-	}
-	item.Token = token.String
-	if lease.Valid {
-		item.ExpiresAt = time.UnixMicro(lease.Int64).UTC()
-	}
-	if due.Valid {
-		t := time.UnixMicro(due.Int64).UTC()
-		item.DueAt = &t
-	}
-	return item, nil
 }

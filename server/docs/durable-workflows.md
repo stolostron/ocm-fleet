@@ -1,4 +1,8 @@
-These conventions apply to Fleet's replay-based workflows. The opt-in managed-resource prototype runs a fulfillment from an explicit rollout checkpoint with Fleet-owned scheduling. [Durable work items and fulfillment](../../docs/design/architecture/durable_work.md)
+These conventions apply to Fleet's replay-based workflows. The opt-in managed-resource prototype uses an independent Rollout aggregate and Fleet-owned scheduling. [Durable work items and fulfillment](../../docs/design/architecture/durable_work.md)
+
+Create saves the Resource, Fulfillment, and initially ready Rollout together. A worker claims the Rollout after commit and uses the detached aggregate for one turn. `RolloutRepository.Update` guards its decision by the original version and token. A newer wake stays due when the sampled decision commits.
+
+Dispatch sends a committed Delivery outside its transactions. A report saves the delivery outcome and wakes the Rollout in the same transaction. Observed generation and outcome still appear in existing resource views. Converged Rollouts retain a parked scheduling row that a later edit can wake. [Aggregate and transaction design](../../docs/design/architecture/rollout_aggregates.md) · [Worker](../internal/application/durable_rollout.go)
 
 Goals
 

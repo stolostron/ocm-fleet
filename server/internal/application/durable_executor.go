@@ -3,32 +3,28 @@ package application
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
 )
 
-// DurableExecutor owns the request pod's local capacity and the recovery scans.
-// Its channels carry hints and committed claims. The store is authoritative.
+// DurableExecutor runs the request pod's bounded worker pool and recovery
+// scans. The store is authoritative and hints only accelerate discovery.
 type DurableExecutor struct {
-	worker   DurableFulfillmentWorker
+	worker   DurableRolloutWorker
+	slots    int
 	interval time.Duration
-	eager    bool
-	onError  func(error)
-
-	slots    chan struct{}
 	hints    chan struct{}
-	reserved chan domain.WorkClaim
+	onError  func(error)
 }
 
 // NewDurableExecutor configures the local worker pool and scan interval.
-// Eager create may reserve a slot before it begins its transaction.
-func NewDurableExecutor(worker DurableFulfillmentWorker, slots int, interval time.Duration, eager bool, onError func(error)) *DurableExecutor {
+func NewDurableExecutor(worker DurableRolloutWorker, slots int, interval time.Duration, onError func(error)) *DurableExecutor {
 	return &DurableExecutor{
-		worker: worker, interval: interval, eager: eager, onError: onError,
-		slots: make(chan struct{}, slots), hints: make(chan struct{}, 1),
-		reserved: make(chan domain.WorkClaim, slots),
+		worker: worker, slots: slots, interval: interval, hints: make(chan struct{}, 1), onError: onError,
 	}
 }
 
@@ -47,77 +43,39 @@ func (e *DurableExecutor) Run(ctx context.Context) {
 	defer ticker.Stop()
 	var running sync.WaitGroup
 	defer running.Wait()
+	active := make(map[domain.RolloutID]struct{}, e.slots)
+	finished := make(chan domain.RolloutID, e.slots)
 	e.Notify()
-	for {
-		if ctx.Err() != nil {
-			return
-		}
+	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
-		case claim := <-e.reserved:
-			e.start(ctx, &running, claim)
+		case id := <-finished:
+			delete(active, id)
 		case <-e.hints:
-			e.scan(ctx, &running)
 		case <-ticker.C:
-			e.scan(ctx, &running)
 		}
-	}
-}
-
-// reserve holds a slot through create. Complete it with nil on rollback or
-// with the committed claim on success.
-func (e *DurableExecutor) reserve() (time.Duration, func(*domain.WorkClaim)) {
-	if !e.eager || !e.takeSlot() {
-		return 0, nil
-	}
-	return e.worker.Lease, func(claim *domain.WorkClaim) {
-		if claim != nil {
-			// Every queued claim already holds a slot, so the handoff
-			// has capacity even if the scan loop has stopped.
-			e.reserved <- *claim
-			return
-		}
-		<-e.slots
-		e.Notify()
-	}
-}
-
-func (e *DurableExecutor) scan(ctx context.Context, running *sync.WaitGroup) {
-	for ctx.Err() == nil && e.takeSlot() {
-		claim, err := e.worker.Claim(ctx)
-		if err != nil {
-			<-e.slots
-			if !errors.Is(err, domain.ErrNotFound) {
-				e.observe(ctx, err)
+		for ctx.Err() == nil && len(active) < e.slots {
+			// A stalled call retains one local slot across lease expiry.
+			// Exclude its key when selecting the next due row.
+			rollout, claim, err := e.worker.Claim(ctx, slices.Collect(maps.Keys(active))...)
+			if err != nil {
+				if !errors.Is(err, domain.ErrNotFound) {
+					e.observe(ctx, err)
+				}
+				break
 			}
-			return
+			active[claim.ID] = struct{}{}
+			running.Go(func() {
+				defer func() { finished <- claim.ID }()
+				e.observe(ctx, e.worker.RunTurn(ctx, rollout, claim))
+			})
 		}
-		e.start(ctx, running, claim)
 	}
-}
-
-func (e *DurableExecutor) start(ctx context.Context, running *sync.WaitGroup, claim domain.WorkClaim) {
-	running.Go(func() {
-		defer func() {
-			<-e.slots
-			e.Notify()
-		}()
-		e.observe(ctx, e.worker.RunTurn(ctx, claim))
-	})
 }
 
 func (e *DurableExecutor) observe(ctx context.Context, err error) {
 	if err != nil && ctx.Err() == nil && e.onError != nil {
 		e.onError(err)
-	}
-}
-
-func (e *DurableExecutor) takeSlot() bool {
-	select {
-	case e.slots <- struct{}{}:
-		return true
-	default:
-		return false
 	}
 }

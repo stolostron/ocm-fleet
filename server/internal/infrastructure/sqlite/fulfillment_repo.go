@@ -92,6 +92,26 @@ func (r *FulfillmentRepo) Get(ctx context.Context, id domain.FulfillmentID) (*do
 	return domain.FulfillmentFromSnapshot(s), nil
 }
 
+func (r *FulfillmentRepo) GetForUpdate(ctx context.Context, id domain.FulfillmentID) (*domain.Fulfillment, error) {
+	// A write transaction already holds SQLite's writer lock.
+	return r.Get(ctx, id)
+}
+
+func (r *FulfillmentRepo) GetDesired(ctx context.Context, id domain.FulfillmentID) (domain.DesiredRollout, error) {
+	var desired domain.DesiredRollout
+	var auth []byte
+	err := r.DB.QueryRowContext(ctx, `SELECT generation, auth FROM fulfillments WHERE id = $1`, string(id)).
+		Scan(&desired.Generation, &auth)
+	if errors.Is(err, sql.ErrNoRows) {
+		return desired, domain.ErrNotFound
+	}
+	if err != nil {
+		return desired, err
+	}
+	err = json.Unmarshal(auth, &desired.Auth)
+	return desired, err
+}
+
 func (r *FulfillmentRepo) Update(ctx context.Context, f *domain.Fulfillment) error {
 	s := f.Snapshot()
 	rt, err := json.Marshal(s.ResolvedTargets)
@@ -220,25 +240,29 @@ func (r *FulfillmentRepo) flushPendingStrategyRecords(ctx context.Context, pendi
 }
 
 // fulfillmentColumnsJoined returns the SELECT column list for a
-// fulfillment row joined with its strategy version tables. The caller
+// fulfillment row joined with its strategies and projected rollout status. The caller
 // must alias fulfillments as fAlias and include [strategyJoins].
 func fulfillmentColumnsJoined(f string) string {
 	return f + ".id, " +
 		f + ".manifest_strategy_version, ms.spec, " +
 		f + ".placement_strategy_version, ps.spec, " +
 		f + ".rollout_strategy_version, rs.spec, " +
-		f + ".resolved_targets, " + f + ".state, " + f + ".pause_reason, " + f + ".status_reason, " +
+		"COALESCE(turn_rollout.resolved_targets, " + f + ".resolved_targets), " +
+		"COALESCE(turn_rollout.state, " + f + ".state), " +
+		"COALESCE(turn_rollout.pause_reason, " + f + ".pause_reason), " +
+		"COALESCE(turn_rollout.status_reason, " + f + ".status_reason), " +
 		f + ".auth, " + f + ".provenance, " + f + ".attestation_ref, " +
-		f + ".generation, " + f + ".observed_generation, " + f + ".active_workflow_gen, " +
-		f + ".created_at, " + f + ".updated_at"
+		f + ".generation, COALESCE(turn_rollout.observed_generation, " + f + ".observed_generation), " + f + ".active_workflow_gen, " +
+		f + ".created_at, CASE WHEN turn_rollout.completed_at > " + f + ".updated_at THEN turn_rollout.completed_at ELSE " + f + ".updated_at END"
 }
 
-// strategyJoins returns LEFT JOIN clauses that materialize strategy
-// specs from the version tables. The join aliases are ms, ps, rs.
+// strategyJoins materializes strategy versions and the opt-in Rollout's status
+// projection. The shared view keeps the legacy workflow columns as defaults.
 func strategyJoins(f string) string {
 	return `LEFT JOIN manifest_strategies ms ON ms.fulfillment_id = ` + f + `.id AND ms.version = ` + f + `.manifest_strategy_version
 		 LEFT JOIN placement_strategies ps ON ps.fulfillment_id = ` + f + `.id AND ps.version = ` + f + `.placement_strategy_version
-		 LEFT JOIN rollout_strategies rs ON rs.fulfillment_id = ` + f + `.id AND rs.version = ` + f + `.rollout_strategy_version`
+		 LEFT JOIN rollout_strategies rs ON rs.fulfillment_id = ` + f + `.id AND rs.version = ` + f + `.rollout_strategy_version
+		 LEFT JOIN fulfillment_rollouts turn_rollout ON turn_rollout.fulfillment_id = ` + f + `.id`
 }
 
 // fulfillmentScanColumns holds Scan destinations for fulfillment row

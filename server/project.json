@@ -55,7 +55,7 @@
       "executor": "nx:run-commands",
       "options": {
         "cwd": "server",
-        "command": "go test -count=1 -run 'Test(WorkRepository|DurableFulfillment)' ./internal/infrastructure/sqlite ./internal/infrastructure/postgres ./internal/bootstrap"
+        "command": "go test -count=1 -run 'Test(RolloutRepository|DurableFulfillment)' ./internal/infrastructure/sqlite ./internal/infrastructure/postgres ./internal/bootstrap"
       },
       "cache": false
     },
@@ -82,7 +82,7 @@
         "parallel": false,
         "commands": [
           "quint test scheduler_test.qnt --backend=typescript --max-samples=1",
-          "quint test scheduler_checks.qnt --main=missing_revision_fence --backend=typescript --max-samples=1",
+          "quint test scheduler_checks.qnt --main=lost_concurrent_wake --backend=typescript --max-samples=1",
           "quint test dispatch_capacity.qnt --backend=typescript --max-samples=1",
           "quint verify dispatch_capacity.qnt --step=isolatedStep --backend=tlc --apalache-version=0.62.1 --invariant=isolatedSafety --temporal=isolatedProgress",
           "quint verify scheduler_checks.qnt --main=shared_worker --backend=tlc --apalache-version=0.62.1 --invariant=safety --temporal=progress",
@@ -115,6 +115,7 @@
           "quint test admission_checks.qnt --main=complete_all --backend=typescript --max-samples=1",
           "quint test admission_checks.qnt --main=restart_at_boundary --backend=typescript --max-samples=1",
           "quint test admission_checks.qnt --main=any_placement_opens_gate --backend=typescript --max-samples=1",
+          "quint test admission_checks.qnt --main=lost_admission_wake --backend=typescript --max-samples=1",
           "quint verify admission_checks.qnt --main=complete_all --backend=tlc --apalache-version=0.62.1 --server-endpoint=localhost:8824 --invariant=safety --temporal=progress",
           "quint verify admission_checks.qnt --main=restart_at_boundary --backend=tlc --apalache-version=0.62.1 --server-endpoint=localhost:8824 --invariant=safety --temporal=progress"
         ]

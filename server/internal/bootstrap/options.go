@@ -19,7 +19,6 @@ type options struct {
 	oidcDeps         *OIDCDeps
 	addonAssembly    AddonAssemblyFunc
 	durableType      domain.ResourceType
-	durableEager     bool
 
 	shutdownGrace time.Duration
 }
@@ -58,11 +57,8 @@ func WithAddonAssembly(fn AddonAssemblyFunc) Option {
 // resources of an explicitly selected type. That target must use platform
 // authorization and return no managed outputs. Every pod serving the type
 // needs the option so work can recover after a restart.
-func WithDurableManagedResource(rt domain.ResourceType, claimDuringCreate bool) Option {
-	return func(o *options) {
-		o.durableType = rt
-		o.durableEager = claimDuringCreate
-	}
+func WithDurableManagedResource(rt domain.ResourceType) Option {
+	return func(o *options) { o.durableType = rt }
 }
 
 // AddonAssemblyFunc builds ordered add-on specs after persistence and shared

@@ -66,7 +66,7 @@ func (r queryFieldResolver) resolveResourcePresence(segs []string, ctx querysql.
 		return conditionPresence(rest, ctx.Bind)
 	case "pauseReason":
 		if len(rest) == 0 {
-			return "(f.pause_reason IS NOT NULL AND f.pause_reason <> '')", nil
+			return "(NULLIF(" + fulfillmentPauseReasonSQL + ", '') IS NOT NULL)", nil
 		}
 	case "intentVersion":
 		if len(rest) == 0 {
@@ -75,7 +75,7 @@ func (r queryFieldResolver) resolveResourcePresence(segs []string, ctx querysql.
 	case "state":
 		if len(rest) == 0 {
 			// Fulfillment join present with a concrete stored state.
-			return "(f.state IS NOT NULL AND f.state <> '')", nil
+			return "(NULLIF(" + fulfillmentStateSQL + ", '') IS NOT NULL)", nil
 		}
 	case "generation":
 		if len(rest) == 0 {

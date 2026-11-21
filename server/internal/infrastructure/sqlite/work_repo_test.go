@@ -12,7 +12,7 @@ import (
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/sqlite"
 )
 
-func TestWorkRepository(t *testing.T) {
+func TestRolloutRepository(t *testing.T) {
 	workrepotest.Run(t, func(t *testing.T, now func() time.Time) domain.Store {
 		db, err := sqlite.Open(filepath.Join(t.TempDir(), "fleet.db"))
 		require.NoError(t, err)
