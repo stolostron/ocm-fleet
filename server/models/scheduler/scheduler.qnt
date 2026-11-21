@@ -3,12 +3,12 @@
 module scheduler {
   const Keys: Set[int]
   const Workers: Set[int]
-  const CheckRevision: bool
+  const PreserveWake: bool
   const AllowSupersede: bool
 
-  type Domain = { generation: int, phase: str, reported: bool, remaining: int }
+  type Domain = { generation: int, phase: str, reported: bool, processedReport: bool, remaining: int }
   type Item = { revision: int, due: int, token: int, lease: int }
-  type Attempt = { key: int, generation: int, revision: int, token: int, canFinish: bool }
+  type Attempt = { key: int, generation: int, revision: int, token: int, canFinish: bool, sawReport: bool }
   type State = {
     domains: int -> Domain,
     items: int -> Item,
@@ -20,16 +20,17 @@ module scheduler {
 
   pure val NoDeadline = -1
   pure val Delay = 2
-  pure val Absent = { generation: 0, phase: "absent", reported: false, remaining: NoDeadline }
+  pure val Absent = { generation: 0, phase: "absent", reported: false, processedReport: false, remaining: NoDeadline }
   pure val NoItem = { revision: 0, due: NoDeadline, token: 0, lease: 0 }
-  pure val Idle = { key: -1, generation: 0, revision: 0, token: 0, canFinish: false }
+  pure val Idle = { key: -1, generation: 0, revision: 0, token: 0, canFinish: false, sawReport: false }
 
   def domain(k: int): Domain = state.domains.get(k)
   def workItem(k: int): Item = state.items.get(k)
   def attempt(w: int): Attempt = state.attempts.get(w)
   def active(k: int): bool = domain(k).phase.in(Set("created", "waiting"))
   pure def gateOpen(d: Domain): bool = d.reported or d.remaining == 0
-  def needsTurn(k: int): bool = active(k) and (domain(k).phase == "created" or gateOpen(domain(k)))
+  def unseenReport(k: int): bool = domain(k).reported and not(domain(k).processedReport)
+  def needsTurn(k: int): bool = unseenReport(k) or (active(k) and (domain(k).phase == "created" or gateOpen(domain(k))))
 
   action init = state' = {
     domains: Keys.mapBy(_ => Absent),
@@ -42,7 +43,7 @@ module scheduler {
   def created(k: int): State = state
     .with("domains", state.domains.set(k, Absent.with("phase", "created").with("generation", 1)))
     .with("items", state.items.set(k, NoItem.with("revision", 1).with("due", 0)))
-  action create(k: int): bool = all { not(active(k)), state' = created(k) }
+  action create(k: int): bool = all { not(active(k)), not(unseenReport(k)), state' = created(k) }
   action abort = state' = state
 
   /// Only the current generation accepts a report. A committed input
@@ -78,17 +79,13 @@ module scheduler {
     val token = available.fold(limit, (x, y) => if (x < y) x else y)
     val snapshot = {
       key: k, generation: s.domains.get(k).generation,
-      revision: row.revision, token: token, canFinish: gateOpen(s.domains.get(k)),
+      revision: row.revision, token: token, canFinish: gateOpen(s.domains.get(k)), sawReport: s.domains.get(k).reported,
     }
     s.with("items", s.items.set(k, row.with("token", token).with("lease", 1)))
       .with("attempts", s.attempts.set(w, snapshot))
   }
   action claim(k: int, w: int): bool = all {
     claimable(k), attempt(w) == Idle, state' = withClaim(state, k, w),
-  }
-  /// Eager start reserves a local slot before the source transaction commits.
-  action createClaimed(k: int, w: int): bool = all {
-    not(active(k)), attempt(w) == Idle, state' = withClaim(created(k), k, w),
   }
   action crash(w: int): bool = all {
     attempt(w) != Idle, state' = state.with("attempts", state.attempts.set(w, Idle)),
@@ -97,8 +94,7 @@ module scheduler {
   /// Expiry makes a row reclaimable. A replacement fences the previous attempt
   /// when it commits its fresh token, including for a re-created row.
   def owns(a: Attempt): bool = workItem(a.key).token == a.token
-  def current(a: Attempt): bool =
-    owns(a) and domain(a.key).generation == a.generation and (not(CheckRevision) or workItem(a.key).revision == a.revision)
+  def current(a: Attempt): bool = owns(a) and domain(a.key).generation == a.generation
 
   /// The worker acts on the snapshot it took at claim time. Saving the decision
   /// and scheduling the next wake (or deleting the finished row) commit together.
@@ -110,13 +106,16 @@ module scheduler {
       val d = domain(a.key)
       val nextDomain = if (a.canFinish) d.with("phase", "finished")
                        else d.with("phase", "waiting").with("remaining", wait)
-      val nextItem = if (a.canFinish) NoItem
-                     else workItem(a.key).with("due", wait).with("token", 0).with("lease", 0)
+      val row = workItem(a.key)
+      val unseenWake = PreserveWake and row.revision > a.revision
+      val released = row.with("token", 0).with("lease", 0)
+      val nextItem = if (unseenWake) released.with("due", 0)
+                     else if (a.canFinish) NoItem else released.with("due", wait)
       state' = state
-        .with("domains", state.domains.set(a.key, nextDomain))
+        .with("domains", state.domains.set(a.key, nextDomain.with("processedReport", a.sawReport)))
         .with("items", state.items.set(a.key, nextItem))
         .with("attempts", state.attempts.set(w, Idle))
-        .with("staleCommit", a.token != workItem(a.key).token or a.revision != workItem(a.key).revision or a.generation != d.generation)
+        .with("staleCommit", state.staleCommit or a.token != row.token or a.generation != d.generation)
     },
   }
 
@@ -157,7 +156,7 @@ module scheduler {
     nondet k = Keys.oneOf()
     nondet w = Workers.oneOf()
     any {
-      create(k), createClaimed(k, w), report(k),
+      create(k), report(k),
       all { AllowSupersede, supersede(k) },
       claimKey(k), commitKey(k), discard(w), crash(w),
       tick, abort,
@@ -166,7 +165,8 @@ module scheduler {
 
   /// Derive obligations from committed domain inputs independently of queue rows.
   val obligationsRecoverable = Keys.forall(k => and {
-    active(k) == (workItem(k).revision > 0),
+    (active(k) or unseenReport(k)) == (workItem(k).revision > 0),
+    domain(k).processedReport implies domain(k).reported,
     needsTurn(k) implies (workItem(k).due == 0),
     (domain(k).phase == "waiting" and not(domain(k).reported)) implies (workItem(k).due == domain(k).remaining),
     (domain(k).phase == "finished") implies gateOpen(domain(k)),
@@ -183,6 +183,7 @@ module scheduler {
     Workers.forall(w => discard(w).weakFair(state)),
   }
   temporal progress = fairService implies Keys.forall(k => and {
+    unseenReport(k) leadsTo not(unseenReport(k)),
     needsTurn(k) leadsTo not(needsTurn(k)),
     (active(k) and (domain(k).reported or domain(k).remaining != NoDeadline))
       leadsTo (domain(k).phase == "finished"),

@@ -1,7 +1,7 @@
 /// One pod, two worker slots. Transport for Stalled never returns. Transport
 /// for Responsive returns normally. Both use the scheduler's actual claims.
 module dispatch_capacity {
-  import scheduler(Keys = Set(0, 1), Workers = Set(0, 1), CheckRevision = true, AllowSupersede = false).* from "./scheduler"
+  import scheduler(Keys = Set(0, 1), Workers = Set(0, 1), PreserveWake = true, AllowSupersede = false).* from "./scheduler"
 
   pure val Stalled = 0
   pure val Responsive = 1
@@ -31,7 +31,7 @@ module dispatch_capacity {
     nondet k = Keys.oneOf()
     nondet w = Workers.oneOf()
     any {
-      all { domain(k) == Absent, any { create(k), createClaimed(k, w) } },
+      all { domain(k) == Absent, create(k) },
       report(Responsive), scan(k, policy), responsiveReturn(w), restartPool, tick, abort,
     }
   }
@@ -54,20 +54,20 @@ module dispatch_capacity {
   temporal duplicateProgress = independentProgress(AllowDuplicates)
 
   run expiredBlockedClaimTest =
-    init.then(createClaimed(Stalled, 0)).then(tick)
+    init.then(create(Stalled)).then(dispatch(Stalled, 0, OnePerKey)).then(tick)
       .expect(claimable(Stalled) and not(selectable(Stalled, OnePerKey)))
       .then(create(Responsive)).then(report(Responsive))
       .then(dispatch(Responsive, 1, OnePerKey)).then(responsiveReturn(1))
       .expect(domain(Responsive).phase == "finished" and attempt(0).key == Stalled and isolatedSafety)
 
   run recoverBlockedClaimAfterRestartTest =
-    init.then(createClaimed(Stalled, 0)).then(restartPool)
+    init.then(create(Stalled)).then(dispatch(Stalled, 0, OnePerKey)).then(restartPool)
       .expect(not(claimable(Stalled)))
       .then(tick).then(dispatch(Stalled, 1, OnePerKey))
       .expect(attempt(1).key == Stalled and isolatedSafety)
 
   run blockedPoolTest =
-    init.then(createClaimed(Stalled, 0)).then(tick).then(dispatch(Stalled, 1, AllowDuplicates))
+    init.then(create(Stalled)).then(dispatch(Stalled, 0, AllowDuplicates)).then(tick).then(dispatch(Stalled, 1, AllowDuplicates))
       .then(create(Responsive)).then(report(Responsive))
       .expect(Workers.forall(w => attempt(w).key == Stalled) and claimable(Responsive) and safety)
 }

@@ -130,7 +130,7 @@ func (r queryFieldResolver) resolveResourceField(segs []string, want querysql.Ty
 		}
 	case "pauseReason":
 		if len(rest) == 0 {
-			return stringOrTimestamp(want, "f.pause_reason"), nil
+			return stringOrTimestamp(want, fulfillmentPauseReasonSQL), nil
 		}
 	case "generation":
 		if len(rest) == 0 {
@@ -197,9 +197,12 @@ func (r queryFieldResolver) resolveResourceField(segs []string, want querysql.Ty
 	return querysql.SQLExpr{}, fmt.Errorf("filter: %w: unsupported field \"resource.%s\"", domain.ErrInvalidArgument, strings.Join(segs, "."))
 }
 
-// apiStateSQL projects fulfillments.state (lowercase storage) to the
-// ProtoJSON enum name exposed on the query result.
-const apiStateSQL = `(CASE f.state WHEN 'creating' THEN 'CREATING' WHEN 'active' THEN 'ACTIVE' WHEN 'deleting' THEN 'DELETING' WHEN 'failed' THEN 'FAILED' ELSE f.state END)`
+const (
+	fulfillmentStateSQL       = "COALESCE(turn_rollout.state, f.state)"
+	fulfillmentPauseReasonSQL = "COALESCE(turn_rollout.pause_reason, f.pause_reason)"
+	// apiStateSQL projects the stored state to the ProtoJSON enum spelling.
+	apiStateSQL = "(CASE " + fulfillmentStateSQL + " WHEN 'creating' THEN 'CREATING' WHEN 'active' THEN 'ACTIVE' WHEN 'deleting' THEN 'DELETING' WHEN 'failed' THEN 'FAILED' ELSE " + fulfillmentStateSQL + " END)"
+)
 
 func stringOrTimestamp(want querysql.TypeHint, textSQL string) querysql.SQLExpr {
 	if want == querysql.TypeHintTimestamp {

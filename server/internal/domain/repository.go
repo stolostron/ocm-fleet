@@ -24,8 +24,33 @@ type TargetRepository interface {
 type FulfillmentRepository interface {
 	Create(ctx context.Context, f *Fulfillment) error
 	Get(ctx context.Context, id FulfillmentID) (*Fulfillment, error)
+	// GetForUpdate takes the write lock before reading mutable desired inputs.
+	GetForUpdate(ctx context.Context, id FulfillmentID) (*Fulfillment, error)
+	GetDesired(ctx context.Context, id FulfillmentID) (DesiredRollout, error)
 	Update(ctx context.Context, f *Fulfillment) error
 	Delete(ctx context.Context, id FulfillmentID) error
+}
+
+// RolloutRepository persists one independent Rollout per opted-in fulfillment.
+type RolloutRepository interface {
+	// Create writes the initial execution and unclaimed ready state.
+	Create(ctx context.Context, r *Rollout) error
+	Get(ctx context.Context, id RolloutID) (*Rollout, error)
+	// Claim returns a detached aggregate. After commit it can be advanced and
+	// saved in a new transaction with its original claim. ErrNotFound means
+	// there is no eligible work.
+	Claim(ctx context.Context, options ClaimOptions) (*Rollout, RolloutClaim, error)
+	// Update consumes the claim and preserves wakes newer than the claim's
+	// sample. Commit delivery admissions in the same transaction.
+	Update(ctx context.Context, r *Rollout, claim RolloutClaim) error
+	// Delete retires a loaded version and removes its scheduling obligation.
+	Delete(ctx context.Context, id RolloutID, version int64) error
+	// Wake schedules another turn. Missing or retired rollouts are a no-op.
+	Wake(ctx context.Context, id RolloutID) error
+	Release(ctx context.Context, claim RolloutClaim) error
+	// Owns identifies the turn engine even after completion or retirement.
+	Owns(ctx context.Context, id RolloutID) (bool, error)
+	Now(ctx context.Context) (time.Time, error)
 }
 
 // DeploymentRepository persists and retrieves the thin deployment
@@ -53,15 +78,32 @@ type InventoryRepository interface {
 // DeliveryRepository persists deliveries for each fulfillment-target pair.
 type DeliveryRepository interface {
 	Put(ctx context.Context, d Delivery) error
+	// Admit commits immutable inputs for a new operation. Re-admission of
+	// the same operation preserves its outcome and retry identity.
+	Admit(ctx context.Context, d Delivery) error
 	Get(ctx context.Context, id DeliveryID) (Delivery, error)
-	// GetForReport also identifies whether the durable rollout engine owns
-	// this delivery's fulfillment.
-	GetForReport(ctx context.Context, id DeliveryID) (delivery Delivery, durable bool, err error)
+	// GetForReport loads lifecycle state and the report's route without
+	// fetching immutable dispatch inputs. A durable report must wake the
+	// rollout before locking the delivery for update.
+	GetForReport(ctx context.Context, id DeliveryID, forUpdate bool) (Delivery, DeliveryReportOwner, error)
+	// SaveReport writes the delivery's outcome if its generation and prior
+	// state still match. Immutable dispatch inputs are untouched.
+	SaveReport(ctx context.Context, d Delivery, previous DeliveryState) (bool, error)
 	GetByFulfillmentTarget(ctx context.Context, fID FulfillmentID, tID TargetID) (Delivery, error)
 	ListByFulfillment(ctx context.Context, fID FulfillmentID) ([]Delivery, error)
+	ListOutcomes(ctx context.Context, id RolloutID) ([]DeliveryOutcome, error)
 	ListActive(ctx context.Context, targetIDs []TargetID) ([]Delivery, error)
 	DeleteByFulfillment(ctx context.Context, fID FulfillmentID) error
 }
+
+// DeliveryReportOwner identifies which engine should receive a delivery wake.
+type DeliveryReportOwner uint8
+
+const (
+	DeliveryReportRetired DeliveryReportOwner = iota
+	DeliveryReportWorkflow
+	DeliveryReportDurable
+)
 
 // ExtensionResourceRepository persists extension resource types,
 // versioned intents, instance records, and managed state. Grouped into

@@ -20,6 +20,7 @@ type CreateManagedResourceInput struct {
 	TypeDef      ExtensionResourceType
 	Provenance   *Provenance
 	Auth         DeliveryAuth
+	Durable      bool `json:",omitempty"`
 }
 
 // CreateManagedResourceWorkflowSpec persists a managed resource
@@ -101,13 +102,22 @@ func PersistManagedResource(ctx context.Context, tx Tx, in CreateManagedResource
 	f.AdvanceManifestStrategy(ms, now)
 	f.AdvancePlacementStrategy(ps, now)
 	f.AdvanceRolloutStrategy(rs, now)
-
 	if err := tx.Fulfillments().Create(ctx, f); err != nil {
 		return ExtensionResourceView{}, fmt.Errorf("create fulfillment: %w", err)
 	}
 
 	if err := tx.ExtensionResources().Create(ctx, er); err != nil {
 		return ExtensionResourceView{}, fmt.Errorf("create extension resource: %w", err)
+	}
+
+	if in.Durable {
+		rollout, err := NewRollout(f)
+		if err != nil {
+			return ExtensionResourceView{}, err
+		}
+		if err := tx.Rollouts().Create(ctx, rollout); err != nil {
+			return ExtensionResourceView{}, fmt.Errorf("create rollout: %w", err)
+		}
 	}
 
 	return ExtensionResourceView{

@@ -49,7 +49,7 @@ func TestMeasureDurableFulfillment(t *testing.T) {
 		require.Positive(t, n)
 	}
 	for _, dialect := range []string{"sqlite", "postgres"} {
-		for _, strategy := range []string{"workflows", "ready", "reserved"} {
+		for _, strategy := range []string{"workflows", "ready"} {
 			if mode != "recovery" {
 				t.Run(dialect+"/"+strategy+"/timing", func(t *testing.T) {
 					measureDurableFulfillment(t, dialect, strategy, n, mode == "traffic")
@@ -295,8 +295,8 @@ func openMeasurementSession(t *testing.T, database Database, store, createStore 
 		}
 	}
 
-	worker := application.DurableFulfillmentWorker{Store: store, Delivery: agent, Lease: lease, RetryDelay: retry}
-	executor := application.NewDurableExecutor(worker, 4, benchScan, strategy == "reserved", func(err error) {
+	worker := application.DurableRolloutWorker{Store: store, Delivery: agent, Lease: lease, RetryDelay: retry}
+	executor := application.NewDurableExecutor(worker, 4, benchScan, func(err error) {
 		t.Errorf("durable executor: %v", err)
 	})
 	return measurementSession{

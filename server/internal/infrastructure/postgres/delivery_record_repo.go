@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
+	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/deliverysql"
 )
 
 // DeliveryRepo implements [domain.DeliveryRepository] backed by Postgres.
@@ -26,19 +27,20 @@ func (r *DeliveryRepo) Put(ctx context.Context, d domain.Delivery) error {
 	}
 
 	_, err = r.DB.ExecContext(ctx,
-		`INSERT INTO delivery_records (id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`INSERT INTO delivery_records (id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at, result_message)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		 ON CONFLICT (fulfillment_id, target_id) DO UPDATE SET
 		   id = excluded.id,
 		   manifests = excluded.manifests,
 		   generation = excluded.generation,
 		   state = excluded.state,
 		   operation = excluded.operation,
-		   updated_at = excluded.updated_at`,
+		   updated_at = excluded.updated_at,
+		   result_message = excluded.result_message`,
 		string(s.ID), string(s.FulfillmentID), string(s.TargetID),
 		string(manifests), int64(s.Generation), s.State, string(s.Operation),
 		s.CreatedAt.UTC().Format(time.RFC3339),
-		s.UpdatedAt.UTC().Format(time.RFC3339),
+		s.UpdatedAt.UTC().Format(time.RFC3339Nano), s.ResultMessage,
 	)
 	if err != nil {
 		return fmt.Errorf("upsert delivery: %w", err)
@@ -46,31 +48,34 @@ func (r *DeliveryRepo) Put(ctx context.Context, d domain.Delivery) error {
 	return nil
 }
 
+func (r *DeliveryRepo) Admit(ctx context.Context, d domain.Delivery) error {
+	return deliverysql.Admit(ctx, r.DB, d)
+}
+
 func (r *DeliveryRepo) Get(ctx context.Context, id domain.DeliveryID) (domain.Delivery, error) {
 	row := r.DB.QueryRowContext(ctx,
-		`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at
+		`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at, result_message
 		 FROM delivery_records WHERE id = $1`,
 		string(id),
 	)
 	return scanDelivery(row)
 }
 
-func (r *DeliveryRepo) GetForReport(ctx context.Context, id domain.DeliveryID) (domain.Delivery, bool, error) {
-	var durable bool
-	row := r.DB.QueryRowContext(ctx, `
-		SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at,
-		       EXISTS(SELECT 1 FROM fulfillment_rollouts r WHERE r.fulfillment_id = d.fulfillment_id)
-		FROM delivery_records d WHERE d.id = $1`, string(id))
-	snap, err := scanDeliverySnapshot(row, &durable)
-	if err != nil {
-		return domain.Delivery{}, false, err
+func (r *DeliveryRepo) GetForReport(ctx context.Context, id domain.DeliveryID, forUpdate bool) (domain.Delivery, domain.DeliveryReportOwner, error) {
+	lock := ""
+	if forUpdate {
+		lock = " FOR UPDATE OF d"
 	}
-	return domain.DeliveryFromSnapshot(snap), durable, nil
+	return deliverysql.GetForReport(ctx, r.DB, id, lock)
+}
+
+func (r *DeliveryRepo) SaveReport(ctx context.Context, d domain.Delivery, previous domain.DeliveryState) (bool, error) {
+	return deliverysql.SaveReport(ctx, r.DB, d, previous)
 }
 
 func (r *DeliveryRepo) GetByFulfillmentTarget(ctx context.Context, fID domain.FulfillmentID, tgtID domain.TargetID) (domain.Delivery, error) {
 	row := r.DB.QueryRowContext(ctx,
-		`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at
+		`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at, result_message
 		 FROM delivery_records WHERE fulfillment_id = $1 AND target_id = $2`,
 		string(fID), string(tgtID),
 	)
@@ -79,7 +84,7 @@ func (r *DeliveryRepo) GetByFulfillmentTarget(ctx context.Context, fID domain.Fu
 
 func (r *DeliveryRepo) ListByFulfillment(ctx context.Context, fID domain.FulfillmentID) ([]domain.Delivery, error) {
 	rows, err := r.DB.QueryContext(ctx,
-		`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at
+		`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at, result_message
 		 FROM delivery_records WHERE fulfillment_id = $1`,
 		string(fID),
 	)
@@ -87,6 +92,10 @@ func (r *DeliveryRepo) ListByFulfillment(ctx context.Context, fID domain.Fulfill
 		return nil, fmt.Errorf("list deliveries: %w", err)
 	}
 	return collectRows(rows, scanDelivery)
+}
+
+func (r *DeliveryRepo) ListOutcomes(ctx context.Context, id domain.RolloutID) ([]domain.DeliveryOutcome, error) {
+	return deliverysql.ListOutcomes(ctx, r.DB, id)
 }
 
 func (r *DeliveryRepo) ListActive(ctx context.Context, targetIDs []domain.TargetID) ([]domain.Delivery, error) {
@@ -97,7 +106,7 @@ func (r *DeliveryRepo) ListActive(ctx context.Context, targetIDs []domain.Target
 	}
 
 	var q strings.Builder
-	q.WriteString(`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at
+	q.WriteString(`SELECT id, fulfillment_id, target_id, manifests, generation, state, operation, created_at, updated_at, result_message
 	      FROM delivery_records WHERE state IN ($1, $2, $3)`)
 	if len(targetIDs) > 0 {
 		q.WriteString(` AND target_id IN (`)
@@ -137,12 +146,11 @@ func scanDelivery(s scanner) (domain.Delivery, error) {
 	return domain.DeliveryFromSnapshot(snap), nil
 }
 
-func scanDeliverySnapshot(s scanner, extra ...any) (domain.DeliverySnapshot, error) {
+func scanDeliverySnapshot(s scanner) (domain.DeliverySnapshot, error) {
 	var snap domain.DeliverySnapshot
 	var id, fID, tgtID, manifestsJSON, stateStr, operationStr, createdAtStr, updatedAtStr string
 	var generation int64
-	columns := []any{&id, &fID, &tgtID, &manifestsJSON, &generation, &stateStr, &operationStr, &createdAtStr, &updatedAtStr}
-	if err := s.Scan(append(columns, extra...)...); err != nil {
+	if err := s.Scan(&id, &fID, &tgtID, &manifestsJSON, &generation, &stateStr, &operationStr, &createdAtStr, &updatedAtStr, &snap.ResultMessage); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return snap, domain.ErrNotFound
 		}

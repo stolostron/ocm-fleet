@@ -25,12 +25,12 @@ Read this when you need to understand how the platform computes target sets, pla
 ## Related docs
 
 - [../architecture.md](../architecture.md)
-- [Durable work items and fulfillment](durable_work.md) describes how a create schedules its first rollout step and how later workers resume from a checkpoint.
+- A committed create makes the first rollout turn due. Workers claim its stable Rollout, which advances from pinned inputs and delivery observations. [Rollout aggregates](rollout_aggregates.md) · [Durable scheduling](durable_work.md)
 - [../mcoa_migration.md](../mcoa_migration.md)
 
 ## Orchestration pipeline
 
-> **Implementation note.** The orchestration pipeline operates on the **Fulfillment** kernel primitive, not the user-facing Deployment directly. A Fulfillment owns the strategies, state, and generation that drive orchestration. User-facing concepts (deployments, managed resources) each hold a `FulfillmentID` reference. See [managed_resources.md](../managed_resources.md#architectural-layering) for the layering model.
+> **Implementation note.** The orchestration pipeline operates on the **Fulfillment** kernel primitive, not the user-facing Deployment directly. A Fulfillment owns the desired strategies and generation. Its Rollout owns execution, gates, admissions, and completion coverage. User-facing concepts (deployments, managed resources) each hold a `FulfillmentID` reference. See [managed_resources.md](../managed_resources.md#architectural-layering) for the layering model.
 
 The orchestration pipeline is always the same regardless of which concrete strategies are plugged in:
 
@@ -151,7 +151,7 @@ The built-in `immediate` strategy emits one remove step followed by one deliver 
 
 ### Generation-aware mid-rollout preemption
 
-Between rollout steps, the orchestration checks whether the fulfillment's generation has advanced since the current reconciliation started. If it has and the rollout strategy's `VersionConflictPolicy` is `restart`, the current reconciliation completes early so the next generation can be reconciled from scratch. This prevents stale deliveries when a new user mutation or invalidation arrives mid-rollout.
+An intent edit advances Fulfillment and makes its Rollout due. A future placement invalidation can wake the Rollout to revisit membership under the same intent generation. At a step boundary the Rollout observes the desired generation and applies the conflict policy pinned to its executing inputs. Under `restart`, an observed advance permits a switch at the strategy's safe handoff point. An edit that races a decision can be observed on the next turn. Issued deliveries keep their identities and recovery obligations. [Generation handoff and health observations](rollout_aggregates.md#what-a-turn-needs-to-read)
 
 ## DeploymentGroup
 

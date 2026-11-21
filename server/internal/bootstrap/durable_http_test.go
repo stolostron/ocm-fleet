@@ -29,7 +29,7 @@ func TestDurableFulfillmentHTTP(t *testing.T) {
 			target := newTestDeliveryTarget()
 			var reporter domain.DeliveryReporter
 			srv := startTestServerWithConfig(t, in,
-				WithDurableManagedResource(scripted.ResourceType, true),
+				WithDurableManagedResource(scripted.ResourceType),
 				WithAddonAssembly(func(_ context.Context, deps AddonDeps) ([]AddonSpec, error) {
 					reporter = deps.DeliveryReporter
 					return []AddonSpec{{

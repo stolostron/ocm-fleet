@@ -47,6 +47,33 @@ type FulfillmentSnapshot struct {
 	PendingStrategyRecords PendingStrategyRecords
 }
 
+// RolloutSnapshot is the persistence DTO for [Rollout]. DueAt is the
+// disposition of the current turn. Its absolute waits live in Plan.
+type RolloutSnapshot struct {
+	ID      RolloutID
+	Version int64
+	Plan    RolloutPlanSnapshot
+	Status  RolloutStatus
+	DueAt   time.Time
+}
+
+// RolloutPlanSnapshot stores the executing inputs and last completed coverage.
+type RolloutPlanSnapshot struct {
+	Executing  RolloutInputs
+	Observed   RolloutInputs
+	Intent     IntentRef
+	Targets    []TargetID
+	Policy     VersionConflictPolicy
+	Deliveries map[TargetID]RolloutDeliverySnapshot
+}
+
+// RolloutDeliverySnapshot references an admitted delivery by target and
+// generation. RetryAtMicros is zero until a dispatch arms a retry.
+type RolloutDeliverySnapshot struct {
+	Generation    Generation
+	RetryAtMicros int64
+}
+
 // DeploymentSnapshot is the persistence DTO for [Deployment].
 type DeploymentSnapshot struct {
 	Name          ResourceName
@@ -65,6 +92,7 @@ type DeliverySnapshot struct {
 	Generation    Generation
 	State         DeliveryState
 	Operation     DeliveryOperation
+	ResultMessage string `json:",omitempty"`
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
 }
@@ -368,6 +396,7 @@ func (d *Delivery) Snapshot() DeliverySnapshot {
 		Generation:    d.generation,
 		State:         d.state,
 		Operation:     d.operation,
+		ResultMessage: d.resultMessage,
 		CreatedAt:     d.createdAt,
 		UpdatedAt:     d.updatedAt,
 	}
@@ -602,6 +631,7 @@ func DeliveryFromSnapshot(s DeliverySnapshot) Delivery {
 		generation:    s.Generation,
 		state:         s.State,
 		operation:     s.Operation,
+		resultMessage: s.ResultMessage,
 		createdAt:     s.CreatedAt,
 		updatedAt:     s.UpdatedAt,
 	}

@@ -33,7 +33,6 @@ type Tx interface {
 	Targets() TargetRepository
 	Fulfillments() FulfillmentRepository
 	Rollouts() RolloutRepository
-	Work() WorkRepository
 	Deployments() DeploymentRepository
 	Deliveries() DeliveryRepository
 	Inventory() InventoryRepository
