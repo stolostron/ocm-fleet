@@ -151,3 +151,27 @@ func FillUsingOldHeader(valid ID) []ID {
 	}
 	return values // want "return may contain an empty zeroflow.ID"
 }
+
+func ClearNil(dst []ID) {
+	if dst == nil {
+		clear(dst)
+	}
+}
+
+func ClearNonempty(dst []ID) {
+	if len(dst) > 0 {
+		clear(dst) // want "empty zeroflow.ID"
+	}
+}
+
+func ReuseAllocatedAppend(valid ID) []ID {
+	values := append([]ID(nil), valid, valid)
+	_ = append(values[:1], "")
+	return values // want "return contains an empty zeroflow.ID at path .1."
+}
+
+func LimitAllocatedAppend(valid ID) []ID {
+	values := append([]ID(nil), valid, valid)
+	_ = append(values[:1:1], "")
+	return values
+}

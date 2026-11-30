@@ -84,8 +84,8 @@ func (use valueUse) forField(field structField) valueUse {
 }
 
 type decodeDestination struct {
-	value       ssa.Value // nil when a slot could not be recovered.
-	conditional bool
+	value ssa.Value // nil when a slot could not be recovered.
+	exact bool      // Only a destination established on every path can prove initialization.
 }
 
 // Only a declared root decoder establishes valid domain state on nil error.
@@ -128,7 +128,7 @@ func (c *zeroChecker) decoderInitializes(instruction ssa.CallInstruction, locati
 				if (boundary.DefaultJSONDecode && isDefinedPointer(destination.value.Type())) ||
 					!c.decoderEstablishes(pointer.Elem(), expected, boundary.Codec) {
 					conflicting = true
-				} else if !destination.conditional {
+				} else if destination.exact {
 					initialized = true
 				}
 			}
@@ -261,7 +261,7 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		agree := true
 		for _, edge := range value.Edges {
 			incoming := c.decodeDestinations(edge, point, defaultJSON, seen)
-			if len(incoming) != 1 || incoming[0].conditional || incoming[0].value == nil {
+			if len(incoming) != 1 || !incoming[0].exact || incoming[0].value == nil {
 				agree = false
 			} else if agree && len(destinations) != 0 {
 				agree = c.sameDecodeDestination(destinations[0].value, incoming[0].value)
@@ -275,29 +275,29 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 			return destinations[:1]
 		}
 		for index := range destinations {
-			destinations[index].conditional = true
+			destinations[index].exact = false
 		}
 		return destinations
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
 			if location, known := c.collectionAddress(value.X); known {
-				if origin := c.storedReference(location, instructionPoint(value)); origin != nil {
+				if origin := c.exactStoredReference(location, instructionPoint(value)); origin != nil {
 					return c.decodeDestinations(origin, point, defaultJSON, seen)
 				}
 			}
 		}
 	}
 	if pointer, ok := value.Type().Underlying().(*types.Pointer); ok {
-		destinations := []decodeDestination{{value: value}}
+		destinations := []decodeDestination{{value: value, exact: true}}
 		_, boxed := pointer.Elem().Underlying().(*types.Interface)
 		_, pointerSlot := pointer.Elem().Underlying().(*types.Pointer)
 		if defaultJSON && (boxed || pointerSlot) {
 			if location, known := c.collectionAddress(value); known {
-				origin, _ := c.referenceAt(location, point)
+				origin := c.possibleStoredReference(location, point)
 				for _, nested := range c.decodeDestinations(origin, point, defaultJSON, seen) {
 					// JSON may follow a stored pointer or replace the slot itself,
 					// for example when the input is null.
-					nested.conditional = true
+					nested.exact = false
 					destinations = append(destinations, nested)
 				}
 			}
@@ -329,7 +329,7 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		}
 		visited[index] = true
 		location := address{root: view.storage.root, path: slices.Clone(store.target.path)}
-		destinations = append(destinations, c.decodeDestinations(c.storedReference(location, point), point, defaultJSON, seen)...)
+		destinations = append(destinations, c.decodeDestinations(c.exactStoredReference(location, point), point, defaultJSON, seen)...)
 	}
 	if int64(len(visited)) != view.size() {
 		destinations = append(destinations, decodeDestination{})

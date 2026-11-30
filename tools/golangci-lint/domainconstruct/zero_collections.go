@@ -23,7 +23,7 @@ type collectionView struct {
 	start        int64
 	end          int64
 	shortestEnd  *int64
-	capEnd       int64
+	capacity     capacityBounds
 	length       ssa.Value
 	lengthBase   int64
 	dynamicStart bool
@@ -64,9 +64,17 @@ func (view *collectionView) setLengthBounds(shortest, longest int64) {
 // its minimum start and the original backing capacity.
 func (view collectionView) possibleEnd() int64 {
 	if view.dynamicStart && view.size() != 0 {
-		return view.capEnd
+		return view.capacity.max
 	}
 	return view.end
+}
+
+// Capacity bounds are exclusive offsets in the backing array. A maximum
+// of -1 is unbounded. Reslicing can shorten a view without losing its capacity.
+type capacityBounds struct{ min, max int64 }
+
+func exactCapacity(end int64) capacityBounds {
+	return capacityBounds{max(0, end), end}
 }
 
 type elementRange struct{ start, end int64 }
@@ -106,9 +114,12 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 		}
 		if builtin.Name() == "clear" {
 			if slice, ok := collectionOperandShape(call.Args[0].Type()).(*types.Slice); ok {
+				if c.valueTruth(call.Args[0], context, make(map[ssa.Value]bool)) == isZero {
+					return true
+				}
 				if problem := c.zeroType(slice.Elem(), "", wholeValue); problem != nil {
 					problem.reason = reasonCleared
-					c.report(zeroUse{pos: instruction.Pos(), call: call}, problem, "clear", call.Args[0])
+					c.report(zeroUse{pos: instruction.Pos(), call: call}, problem.withQueryCertainty(c.work, call.Args[0]), "clear", call.Args[0])
 				}
 			}
 		} else {
@@ -118,8 +129,9 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 				source, sourceKnown := c.collectionOfIn(argument, context)
 				if builtin.Name() == "copy" && destKnown && sourceKnown {
 					destination, source = boundedView(destination, context), boundedView(source, context)
-					count := minEnd(destination.size(), source.size())
-					definite := count >= 0 && copyGuaranteedEnd(destination, source)-destination.start >= count
+					writes := copyWriteView(destination, source)
+					count := writes.size()
+					definite := count >= 0 && writes.guaranteedSize() == count
 					source.end = endFromCount(source.start, count)
 					problem = c.collectionStorageProblem(source, point, context, make(map[valueVisit]bool), nil, make(map[collectionVisit]bool))
 					if !definite {
@@ -129,7 +141,7 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 					problem = c.problem(argument, nil, argument.Type(), point, context, make(map[valueVisit]bool))
 				}
 				if problem != nil {
-					c.report(zeroUse{pos: instruction.Pos(), call: call, argument: index + 1}, problem, "store-element", argument)
+					c.report(zeroUse{pos: instruction.Pos(), call: call, argument: index + 1}, problem.withQueryCertainty(c.work, argument), "store-element", argument)
 				}
 			}
 		}
@@ -172,7 +184,7 @@ func (c *zeroChecker) freshStorage(root ssa.Value) bool {
 		return true
 	case *ssa.Call, *ssa.Extract:
 		if call, ok := root.(*ssa.Call); ok {
-			if before, appended, known := c.appendViews(&call.Call, flowContext{}); known && before.end+appended.size() > before.capEnd {
+			if effect, known := c.appendEffect(&call.Call, flowContext{}); known && effect.backing == appendAllocates {
 				return true
 			}
 		}
@@ -266,12 +278,12 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 			return collectionView{storage: address{root: value}, element: slice.Elem(), value: value}, true
 		}
 	case *ssa.Call:
-		if before, appended, ok := c.appendViews(&value.Call, context); ok {
-			shortest, longest := before.size()+appended.guaranteedSize(), before.size()+appended.size()
-			if before.end+appended.size() > before.capEnd {
-				result := collectionView{storage: address{root: value}, element: before.element, capEnd: -1, value: value}
-				result.setLengthBounds(shortest, longest)
-				return result, true
+		if effect, ok := c.appendEffect(&value.Call, context); ok && effect.backing != appendMayAllocate {
+			before, added := effect.before, effect.added
+			shortest := before.size() + max(0, added.guaranteedSize())
+			longest := endFromCount(before.size(), added.size())
+			if effect.backing == appendAllocates {
+				before = collectionView{storage: address{root: value}, element: before.element, capacity: capacityBounds{shortest, -1}}
 			}
 			before.setLengthBounds(shortest, longest)
 			before.length, before.value = nil, value
@@ -284,7 +296,7 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 		}
 	case *ssa.Alloc:
 		if array, ok := value.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array); ok {
-			return collectionView{storage: address{root: value}, element: array.Elem(), end: array.Len(), capEnd: array.Len(), value: value}, true
+			return collectionView{storage: address{root: value}, element: array.Elem(), end: array.Len(), capacity: exactCapacity(array.Len()), value: value}, true
 		}
 	case *ssa.MakeSlice:
 		slice, ok := collectionOperandShape(value.Type()).(*types.Slice)
@@ -299,16 +311,16 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 		if !known {
 			capacity = -1
 		}
-		return collectionView{storage: address{root: value}, element: slice.Elem(), end: length, capEnd: capacity, length: value.Len, value: value}, true
+		return collectionView{storage: address{root: value}, element: slice.Elem(), end: length, capacity: exactCapacity(capacity), length: value.Len, value: value}, true
 	case *ssa.Parameter, *ssa.FreeVar:
 		switch t := value.Type().Underlying().(type) {
 		case *types.Slice:
-			return collectionView{storage: address{root: value}, element: t.Elem(), end: -1, capEnd: -1, value: value}, true
+			return collectionView{storage: address{root: value}, element: t.Elem(), end: -1, capacity: capacityBounds{max: -1}, value: value}, true
 		case *types.Array:
-			return collectionView{storage: address{root: value}, element: t.Elem(), end: t.Len(), capEnd: t.Len(), value: value}, true
+			return collectionView{storage: address{root: value}, element: t.Elem(), end: t.Len(), capacity: exactCapacity(t.Len()), value: value}, true
 		case *types.Pointer:
 			if array, ok := t.Elem().Underlying().(*types.Array); ok {
-				return collectionView{storage: address{root: value}, element: array.Elem(), end: array.Len(), capEnd: array.Len(), value: value}, true
+				return collectionView{storage: address{root: value}, element: array.Elem(), end: array.Len(), capacity: exactCapacity(array.Len()), value: value}, true
 			}
 		}
 	case *ssa.SliceToArrayPointer:
@@ -325,13 +337,15 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 			// The slice's remaining capacity is inaccessible through the pointer.
 			view.end, view.shortestEnd = view.start+array.Len(), nil
 			if !view.dynamicStart {
-				view.capEnd = view.end
+				view.capacity = exactCapacity(view.end)
 			}
 			view.length, view.value = nil, value
 			return view, true
 		}
 	case *ssa.Slice:
 		if view, ok := c.collectionOfIn(value.X, context); ok {
+			view = boundedView(view, context)
+			view.capacity.min = max(view.capacity.min, view.guaranteedEnd())
 			low := int64(0)
 			if value.Low != nil {
 				var known bool
@@ -346,7 +360,7 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 						}
 						view.dynamicStart = true
 						if sameLength(value.Max, value.Low) {
-							view.capEnd = view.end
+							view.capacity = exactCapacity(view.end)
 						}
 						return view, true
 					}
@@ -365,9 +379,9 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 			}
 			if value.Max != nil {
 				if !view.dynamicStart {
-					view.capEnd = -1
+					view.capacity = capacityBounds{max: -1}
 					if max, known := integerValue(value.Max); known {
-						view.capEnd = view.start + max
+						view.capacity = exactCapacity(view.start + max)
 					}
 				}
 			}
@@ -385,7 +399,7 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 		if value.Op == token.MUL {
 			if array, ok := value.Type().Underlying().(*types.Array); ok {
 				if storage, ok := addressOf(value.X); ok {
-					return collectionView{storage: storage, element: array.Elem(), end: array.Len(), capEnd: array.Len(), value: value}, true
+					return collectionView{storage: storage, element: array.Elem(), end: array.Len(), capacity: exactCapacity(array.Len()), value: value}, true
 				}
 				if view, ok := c.collectionOfIn(value.X, context); ok {
 					view.value = value
@@ -396,7 +410,7 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 				return c.collectionOfIn(origin, context)
 			}
 			if location, ok := c.collectionAddress(value.X); ok {
-				if origin := c.storedReference(location, instructionPoint(value)); origin != nil {
+				if origin := c.exactStoredReference(location, instructionPoint(value)); origin != nil {
 					return c.collectionOfIn(origin, context)
 				}
 			}
@@ -404,7 +418,7 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 	case *ssa.FieldAddr:
 		if array, ok := value.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array); ok {
 			if storage, ok := addressOf(value); ok {
-				return collectionView{storage: storage, element: array.Elem(), end: array.Len(), capEnd: array.Len(), value: value}, true
+				return collectionView{storage: storage, element: array.Elem(), end: array.Len(), capacity: exactCapacity(array.Len()), value: value}, true
 			}
 		}
 	}
@@ -462,7 +476,8 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		instruction := point.block.Instrs[index]
 		if allocation, ok := instruction.(ssa.Value); ok && allocation == view.storage.root {
 			if call, ok := allocation.(*ssa.Call); ok {
-				if prefix, appended, known := c.appendViews(&call.Call, context); known {
+				if effect, known := c.appendEffect(&call.Call, context); known && effect.backing == appendAllocates {
+					prefix, appended := effect.before, effect.added
 					before := flowPoint{point.block, index}
 					initial := intersectView(view, 0, prefix.size())
 					if problem := c.copiedCollectionProblem(prefix, initial, 0, before, use, context, values, covered, seen); problem != nil {
@@ -623,11 +638,12 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 							if destination.dynamicStart || source.dynamicStart {
 								continue
 							}
-							transferred := intersectView(view, destination.start, endFromCount(destination.start, minEnd(destination.size(), source.size())))
+							writes := copyWriteView(destination, source)
+							transferred := intersectView(view, writes.start, writes.end)
 							covers := !execution.conditional && copyCoversView(destination, source, view)
 							guaranteedEnd := destination.start
 							if !execution.conditional {
-								guaranteedEnd = copyGuaranteedEnd(destination, source)
+								guaranteedEnd = writes.guaranteedEnd()
 							}
 							definite := covers || transferred.end >= 0 && guaranteedEnd >= transferred.end
 							if problem := c.copiedCollectionProblem(source, transferred, destination.start, before, use, context, values, covered, seen); problem != nil {
@@ -658,17 +674,20 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 						}
 					}
 				case "append":
-					if destination, source, known := c.appendWriteViews(common, context); known &&
-						sameStorage(destination.storage, view.storage) && destination.size() != 0 {
+					if effect, known := c.appendEffect(common, context); known &&
+						sameStorage(effect.writes.storage, view.storage) && effect.writes.size() != 0 {
+						destination, source := effect.writes, effect.added
 						transferred := intersectView(view, destination.start, destination.end)
 						if problem := c.copiedCollectionProblem(source, transferred, destination.start, before, use, context, values, covered, seen); problem != nil {
-							if destination.guaranteedEnd() < transferred.end {
+							if execution.conditional || transferred.end < 0 || destination.guaranteedEnd() < transferred.end {
 								problem = problem.uncertain()
 							}
 							return problem
 						}
 						end := destination.guaranteedEnd()
-						if result, ok := view.value.(*ssa.Call); ok && &result.Call == common {
+						if execution.conditional {
+							end = destination.start
+						} else if result, ok := view.value.(*ssa.Call); ok && &result.Call == common {
 							// Each slot added to this result comes from the
 							// source, even when the result can be shorter.
 							end = destination.end
@@ -793,8 +812,11 @@ func copyCoversView(destination, source, view collectionView) bool {
 	return ok && builtin.Name() == "len" && (destination.value == view.value || sameLength(destination.length, view.length))
 }
 
-func copyGuaranteedEnd(destination, source collectionView) int64 {
-	return destination.start + max(0, min(destination.guaranteedSize(), source.guaranteedSize()))
+func copyWriteView(destination, source collectionView) collectionView {
+	least := max(0, min(destination.guaranteedSize(), source.guaranteedSize()))
+	destination.setLengthBounds(least, minEnd(destination.size(), source.size()))
+	destination.length = nil
+	return destination
 }
 
 // A direct branch merge can select different backing storage and lengths. Only
@@ -811,12 +833,12 @@ func (c *zeroChecker) branchCopyProblem(value ssa.Value, destination, view colle
 			end = destination.start
 			continue
 		}
-		writeEnd := destination.start + min(destination.size(), source.size())
-		transferred := intersectView(view, destination.start, writeEnd)
+		writes := copyWriteView(destination, source)
+		transferred := intersectView(view, writes.start, writes.end)
 		if problem := c.copiedCollectionProblem(source, transferred, destination.start, point, use, edge, values, covered, seen); problem != nil {
 			return problem.uncertain(), destination.start
 		}
-		end = min(end, copyGuaranteedEnd(destination, source))
+		end = min(end, writes.guaranteedEnd())
 	}
 	if !feasible || c.work.exhausted() {
 		return nil, destination.start
@@ -866,7 +888,8 @@ func (c *zeroChecker) collectionWriteProblem(execution executedCall, location ad
 	case "clear", "copy":
 		destination, ok = c.collectionOfIn(common.Args[0], context)
 	case "append":
-		destination, source, ok = c.appendWriteViews(common, context)
+		effect, known := c.appendEffect(common, context)
+		destination, source, ok = effect.writes, effect.added, known
 	default:
 		return nil, false, false
 	}
@@ -876,7 +899,7 @@ func (c *zeroChecker) collectionWriteProblem(execution executedCall, location ad
 	}
 	destination = boundedView(destination, context)
 	index := int64(location.path[base])
-	end := minEnd(destination.possibleEnd(), destination.capEnd)
+	end := minEnd(destination.possibleEnd(), destination.capacity.max)
 	if destination.size() == 0 || index < destination.start || end >= 0 && index >= end {
 		return nil, false, false
 	}
@@ -896,10 +919,11 @@ func (c *zeroChecker) collectionWriteProblem(execution executedCall, location ad
 			problem, covered, overlaps := c.branchCopyFieldProblem(common.Args[1], destination, location, t, execution, use, values, seen)
 			return problem, definite && covered, overlaps
 		}
+		source = boundedView(source, context)
+		definite = definite && index < copyWriteView(destination, source).guaranteedEnd()
 	}
-	source = boundedView(source, context)
 	problem, overlaps = c.copiedFieldProblem(source, destination, location, t, execution, use, values, seen)
-	return problem, definite && index-destination.start < source.guaranteedSize() && overlaps && !c.work.exhausted(), overlaps
+	return problem, definite && overlaps && !c.work.exhausted(), overlaps
 }
 
 func (c *zeroChecker) branchCopyFieldProblem(value ssa.Value, destination collectionView, location address, t types.Type, execution executedCall,
@@ -934,7 +958,7 @@ func (c *zeroChecker) copiedFieldProblem(source, destination collectionView, loc
 	base := len(destination.storage.path)
 	index := int64(location.path[base])
 	offset := source.start + index - destination.start
-	end := minEnd(source.end, source.capEnd)
+	end := minEnd(source.end, source.capacity.max)
 	if end >= 0 && offset >= end {
 		return nil, false
 	}
@@ -962,47 +986,57 @@ func (c *zeroChecker) copiedCollectionProblem(source, destination collectionView
 	return nil
 }
 
-func (c *zeroChecker) appendViews(call *ssa.CallCommon, context flowContext) (collectionView, collectionView, bool) {
-	before, added, known := c.appendOperands(call, context)
-	spare := before.capEnd - before.end
-	// Follow one backing allocation only when all lengths fit or all allocate.
-	known = known && added.size() >= 0 && (added.size() <= spare || added.guaranteedSize() > spare)
-	return before, added, known
+type appendBacking uint8
+
+const (
+	appendMayAllocate appendBacking = iota
+	appendReuses
+	appendAllocates
+)
+
+type appendEffect struct {
+	before, added collectionView
+	backing       appendBacking
+	writes        collectionView // Guaranteed prefix and possible extent on the original storage.
 }
 
-func (c *zeroChecker) appendOperands(call *ssa.CallCommon, context flowContext) (collectionView, collectionView, bool) {
+func (c *zeroChecker) appendEffect(call *ssa.CallCommon, context flowContext) (appendEffect, bool) {
 	builtin, ok := call.Value.(*ssa.Builtin)
 	if !ok || builtin.Name() != "append" || len(call.Args) != 2 {
-		return collectionView{}, collectionView{}, false
+		return appendEffect{}, false
 	}
 	before, beforeKnown := c.collectionOfIn(call.Args[0], context)
 	added, addedKnown := c.collectionOfIn(call.Args[1], context)
 	before, added = boundedView(before, context), boundedView(added, context)
-	known := beforeKnown && addedKnown && !before.dynamicStart && !added.dynamicStart &&
-		before.end >= 0 && before.end == before.guaranteedEnd() && before.capEnd >= before.end
-	return before, added, known
+	if !beforeKnown || !addedKnown || before.dynamicStart || added.dynamicStart ||
+		before.end < 0 || before.end != before.guaranteedEnd() || before.capacity.max >= 0 && before.end > before.capacity.max {
+		return appendEffect{}, false
+	}
+	return appendToBacking(before, added), true
 }
 
-// An append that may allocate has no guaranteed write on the old backing
-// storage. A possible write is limited to the elements that fit there.
-func (c *zeroChecker) appendWriteViews(call *ssa.CallCommon, context flowContext) (destination, source collectionView, known bool) {
-	destination, source, known = c.appendOperands(call, context)
-	if !known {
-		return destination, source, false
+// A lower capacity bound can prove reuse. Only an upper bound can prove
+// allocation. When either outcome is possible, no old slot must change.
+func appendToBacking(before, added collectionView) appendEffect {
+	writes := before
+	writes.start, writes.length = before.end, nil
+	least, most := max(0, added.guaranteedSize()), added.size()
+	minSpare := max(0, before.capacity.min-before.end)
+	maxSpare := int64(-1)
+	if before.capacity.max >= 0 {
+		maxSpare = max(0, before.capacity.max-before.end)
 	}
-	destination.start = destination.end
-	spare := destination.capEnd - destination.start
-	added := source.size()
+	backing := appendMayAllocate
 	switch {
-	case source.guaranteedSize() > spare:
-		destination.setLengthBounds(0, 0)
-	case added >= 0 && added <= spare:
-		destination.setLengthBounds(max(0, source.guaranteedSize()), added)
+	case most >= 0 && most <= minSpare:
+		backing = appendReuses
+	case maxSpare >= 0 && least > maxSpare:
+		backing, least, most = appendAllocates, 0, 0
 	default:
-		destination.setLengthBounds(0, spare)
+		least, most = 0, minEnd(most, maxSpare)
 	}
-	destination.length = nil
-	return destination, source, true
+	writes.setLengthBounds(least, most)
+	return appendEffect{before: before, added: added, backing: backing, writes: writes}
 }
 
 // Even with an unresolved low bound, an append can only write between the
@@ -1028,7 +1062,7 @@ func (c *zeroChecker) unresolvedAppendWriteView(call *ssa.CallCommon) (collectio
 		start += high
 		exactStart = true
 	}
-	end := base.capEnd
+	end := base.capacity.max
 	if limit, fixed := integerValue(slice.Max); fixed {
 		end = minEnd(end, base.start+limit)
 	}
@@ -1043,33 +1077,38 @@ func (c *zeroChecker) unresolvedAppendWriteView(call *ssa.CallCommon) (collectio
 			end = minEnd(end, start+source.size())
 		}
 	}
-	return collectionView{storage: base.storage, element: base.element, start: start, end: end, capEnd: end, value: slice}, true
+	view := collectionView{storage: base.storage, element: base.element, start: start, capacity: base.capacity, value: slice}
+	view.end, view.shortestEnd = end, new(start)
+	return view, true
 }
 
 // Only the transferred slots can change.
 func (c *zeroChecker) builtinWriteView(call *ssa.CallCommon) (collectionView, bool) {
 	name := call.Value.(*ssa.Builtin).Name()
 	if name == "append" {
-		if destination, _, known := c.appendWriteViews(call, flowContext{}); known {
-			return destination, true
+		if effect, known := c.appendEffect(call, flowContext{}); known {
+			return effect.writes, true
 		}
 	}
 	destination, known := c.collectionOf(call.Args[0])
 	if !known {
+		if name == "append" {
+			return c.unresolvedAppendWriteView(call)
+		}
 		return collectionView{}, false
 	}
 	switch name {
 	case "copy":
 		if source, known := c.collectionOf(call.Args[1]); known {
-			destination.end = endFromCount(destination.start, minEnd(destination.size(), source.size()))
-			destination.shortestEnd = nil
+			return copyWriteView(destination, source), true
 		}
+		destination.shortestEnd = new(destination.start)
 	case "append":
 		if !destination.dynamicStart {
 			destination.start = max(destination.start, destination.guaranteedEnd())
 		}
-		destination.end = destination.capEnd
-		destination.shortestEnd = nil
+		destination.end, destination.shortestEnd = destination.capacity.max, new(destination.start)
+		destination.length = nil
 	}
 	return destination, true
 }

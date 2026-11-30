@@ -290,3 +290,32 @@ func EncodeShiftedBoxedSlice(bad encodingvalues.Unsupported, index int) {
 	json.Marshal(values[:1])
 	json.Marshal(values[index:index])
 }
+
+type Box any
+
+func EncodeConvertedBox(value encodingvalues.Unsupported) {
+	box := Box(value)
+	json.Marshal(box) // want "does not declare json serialization"
+}
+
+type DecodeHook struct{}
+
+func (*DecodeHook) UnmarshalJSON([]byte) error { return nil }
+
+func UnnamedNestedValue(data []byte) error {
+	var envelope struct {
+		Inner struct {
+			DecodeHook
+			Hidden encodingvalues.Unsupported `json:"-"`
+		}
+	}
+	return json.Unmarshal(data, &envelope)
+}
+
+func UnnamedPointer(data []byte) error {
+	var inner struct {
+		DecodeHook
+		Hidden encodingvalues.Unsupported `json:"-"`
+	}
+	return json.Unmarshal(data, &inner) // want "does not declare json serialization"
+}

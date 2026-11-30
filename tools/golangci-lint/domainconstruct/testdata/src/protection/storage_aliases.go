@@ -209,3 +209,40 @@ func ConvertConstrainedSliceToArray[S ~[]int](record Record) (*[1]int, [1]int, *
 	var items S = record.items
 	return (*[1]int)(items), [1]int(items), (*[0]int)(items) // want "do not expose mutable representation of protection.Record"
 }
+
+func UnrelatedClosure(record Record) {
+	items := record.items
+	_ = func() {}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func ReadOnlyClosure(record Record) {
+	items := record.items
+	observe := func() { _ = len(items) }
+	observe()
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func ZeroCapacityArray(record Record) []int {
+	return record.array[:0:0]
+}
+
+func ArrayRead(record Record) {
+	dst := make([]int, 1)
+	copy(dst, record.array[:])
+	_ = len(record.array[:])
+	_ = cap((record.array[:]))
+}
+
+func RetainArrayExposure(record Record) []int {
+	return record.array[:] // want "do not expose mutable contents of protection.Record"
+}
+
+//domain:constructors newPointerTable
+type pointerTable [1]*int // want pointerTable:"requires constructors"
+
+func newPointerTable(p *int) pointerTable { return pointerTable{p} }
+
+func CopyProtectedPointers(table *pointerTable, dst []*int) {
+	copy(dst, table[:]) // want "do not expose mutable contents of protection.pointerTable"
+}

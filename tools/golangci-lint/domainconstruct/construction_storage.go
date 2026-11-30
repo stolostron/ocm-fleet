@@ -58,6 +58,37 @@ func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
 	c.storageAliases = outer
 }
 
+// A closure may execute after an outer binding changes. Check its body with
+// fresh bindings, and invalidate only outer descriptors the closure can replace.
+func (c *checker) checkClosure(literal *ast.FuncLit, ancestors []ast.Node) {
+	outer := c.storageAliases
+	forget := func(expr ast.Expr) {
+		if name, ok := ast.Unparen(expr).(*ast.Ident); ok {
+			delete(outer, c.localStorageVariable(name))
+		}
+	}
+	for node := range ast.Preorder(literal.Body) {
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			for _, target := range n.Lhs {
+				forget(target)
+			}
+		case *ast.RangeStmt:
+			forget(n.Key)
+			forget(n.Value)
+		case *ast.UnaryExpr:
+			if n.Op == token.AND {
+				forget(n.X)
+			}
+		}
+	}
+	c.storageAliases = nil
+	ancestors = append(ancestors, literal)
+	c.walk(literal.Type, ancestors)
+	c.walk(literal.Body, ancestors)
+	c.storageAliases = outer
+}
+
 func retainUnchangedAliases(outer, remaining map[*types.Var]*policy) {
 	for variable, owner := range outer {
 		if remaining[variable] != owner {

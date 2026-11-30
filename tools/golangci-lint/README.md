@@ -157,11 +157,13 @@ including named results at a bare return. An `if` branch sees bindings created
 by its initializer and its own assignments. An outer binding survives a bare
 block or the join of an `if` statement when its owner stays the same along each
 path. Each specification in a local `var` group is bound before the next
-initializer is checked. A closure or address-taking can invalidate earlier
-bindings, and later assignments can establish new ones. Slice and map
+initializer is checked. A closure that reassigns a descriptor or takes its
+address can invalidate that binding. Read-only captures preserve the outer
+binding. Later assignments can establish new ones. Slice and map
 conversions preserve the owner when they share the original storage. The owner
 check covers constrained slice views and exact generic pointers to protected
-arrays. Converting a protected slice to a nonempty array pointer exposes the
+arrays. A zero-capacity array view, a direct length or capacity observation,
+and copying scalar elements into another slice keep the array private. Converting a protected slice to a nonempty array pointer exposes the
 same storage. Rebinding a local to fresh storage clears its prior owner.
 Appending into reusable capacity can modify protected storage. A full slice
 expression forces allocation when it leaves less spare capacity than the
@@ -279,6 +281,7 @@ selection follows the encoder's breadth-first embedding and tag rules when the
 traversal completes within its budget. Boxed payloads in package initializers
 and their closures are checked alongside function bodies. Field selectors and
 constant array indexes can retain boxed payloads when the stored value is known.
+Conversion between interface types also preserves a known concrete payload.
 
 Decoder destinations accept zero output storage. A parameter selected for both
 encoding and decoding must already be valid. After the error is checked,
@@ -289,12 +292,15 @@ proof when they agree on the storage and runtime pointer type. An overlapping
 write through a merged pointer or a helper can invalidate the supplying slot's
 earlier origin. This includes writes through pointer-slot addresses boxed in an
 interface, possible appends to the slot's backing array, and handoffs that can
-reassign a captured pointer slot. For a local slot, a helper that writes through
+reassign a captured pointer slot. A call can reach a slot through a selected
+closure or through an address previously published to shared storage. For a
+private slot, a helper that writes through
 a disjoint argument or only reads the supplying slot can leave its origin
 intact. The checker keeps tracking required fields in an ordinary envelope.
 A custom `UnmarshalJSON` hook or a text decoder for quoted input can write
 fields omitted by default JSON decoding, so its destination gets a whole-value
-codec check. Default JSON decoding replaces non-pointer and nil pointer
+codec check. For a nested struct value, the decoder takes the address to find
+a pointer-only hook when the struct type is named. Default JSON decoding replaces non-pointer and nil pointer
 interface payloads. It can
 follow an existing non-nil pointer in an interface or pointer slot. Its pointee
 is a possible write target because inputs such as `null` can replace the slot.
@@ -639,6 +645,9 @@ summarized slice allocations. A field written by a copy or by append into spare
 capacity is traced to its source at the write. An append with an uncertain source
 length can write into available spare capacity. When the append may allocate,
 its possible writes cannot establish initialization on the original storage.
+An allocating append provides a minimum capacity equal to its result length.
+A subsequent append into a shortened view can therefore prove an overwrite,
+even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Exact indexed reads
@@ -723,7 +732,8 @@ rounds. Nested substitutions share a work budget and caps apply to the expanded
 facts before export. Independent facts can settle while unresolved contracts
 continue to converge. SSA queries share a work budget across paths, field
 traversals, and related lookups. Later call arguments share a small additional
-allowance after that budget is exhausted. Direct scalar zeros can still be
+allowance after that budget is exhausted. Each operand retains the certainty
+established with its own allowance. Direct scalar zeros can still be
 checked in call arguments, map values, or return results after those limits.
 An incomplete proof leaves unknown state and can miss cases beyond that limit.
 Completed type, reference, and boxed-value traversals can reuse results at the

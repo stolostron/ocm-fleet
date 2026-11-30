@@ -128,6 +128,11 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 		}
 		c.checkBoxedValue(value.X, operand, point, walk)
 		return
+	case *ssa.ChangeType:
+		if interfaceValueType(value.X.Type()) && interfaceValueType(value.Type()) {
+			c.checkBoxedValue(value.X, operand, point, walk)
+			return
+		}
 	case *ssa.ChangeInterface:
 		c.checkBoxedValue(value.X, operand, point, walk)
 		return
@@ -206,10 +211,10 @@ func (c *serializationChecker) checkBoxedStorage(location address, t types.Type,
 			}
 		}
 	case *types.Array:
-		view := collectionView{storage: location, element: shape.Elem(), end: shape.Len(), capEnd: shape.Len()}
+		view := collectionView{storage: location, element: shape.Elem(), end: shape.Len(), capacity: exactCapacity(shape.Len())}
 		c.checkBoxedCollection(view, operand, point, use, walk)
 	default:
-		if value := storage.storedReference(location, point); value != nil {
+		if value := storage.exactStoredReference(location, point); value != nil {
 			c.checkBoxedValue(value, operand, use, walk)
 		}
 	}

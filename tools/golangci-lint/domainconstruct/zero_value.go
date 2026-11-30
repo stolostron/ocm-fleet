@@ -495,7 +495,7 @@ func (c *zeroChecker) failedResultProblem(t types.Type, reason zeroReason, use v
 		return c.failedResultProblem(shape.Elem(), reason, use, seen)
 	case *types.Struct:
 		for selected := range c.jsonShape.fields(t, use.json()) {
-			if problem := c.failedResultProblem(selected.field.Type(), reason, use, seen); problem != nil {
+			if problem := c.failedResultProblem(selected.field.Type(), reason, use.forField(selected), seen); problem != nil {
 				problem.path = fieldPath(selected.path, problem.path)
 				return problem
 			}
@@ -571,7 +571,7 @@ func (c *zeroChecker) fieldStorage(location address, shape *types.Struct, field 
 		location.path = append(location.path, index)
 		t := shape.Field(index).Type()
 		if pointer, ok := t.Underlying().(*types.Pointer); ok {
-			origin := c.storedReference(location, point)
+			origin := c.exactStoredReference(location, point)
 			root, known := c.collectionAddress(origin)
 			if !known {
 				return address{}, flowPoint{}, false

@@ -32,6 +32,7 @@ type zeroChecker struct {
 	mutations        map[mutationQuery]mutationKind
 	reads            map[ssa.Value]storageRead
 	stores           map[ssa.Value][]storageWrite
+	publications     map[ssa.Value][]slotPublication
 	collectionWrites map[ssa.Value][]mutationTarget
 	zeroStorage      map[valueVisit]bool
 	zeroTypes        map[zeroTypeVisit]*zeroProblem
@@ -216,7 +217,7 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 	case *ssa.Select:
 		for _, state := range instruction.States {
 			if state.Dir == types.SendOnly && c.valueTruth(state.Chan, context, make(map[ssa.Value]bool)) != isZero {
-				if problem := c.problem(state.Send, nil, state.Send.Type(), point, context, make(map[valueVisit]bool)); problem != nil {
+				if problem := c.operandProblem(state.Send, point, context); problem != nil {
 					c.report(zeroUse{pos: state.Pos}, problem, "send", state.Send)
 				}
 			}
@@ -303,7 +304,7 @@ func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint
 
 func (c *zeroChecker) operandProblem(value ssa.Value, point flowPoint, context flowContext) *zeroProblem {
 	if !c.work.exhausted() {
-		return c.problem(value, nil, value.Type(), point, context, make(map[valueVisit]bool))
+		return c.problem(value, nil, value.Type(), point, context, make(map[valueVisit]bool)).withQueryCertainty(c.work, value)
 	}
 	// A literal needs no storage or path search. Keep this check available
 	// when an earlier operand has used the instruction's flow allowance.
@@ -396,6 +397,14 @@ func (problem *zeroProblem) uncertain() *zeroProblem {
 	copy := *problem
 	copy.possible = true
 	return &copy
+}
+
+// Finalize certainty with the allowance used to obtain this evidence.
+func (problem *zeroProblem) withQueryCertainty(work *workBudget, value ssa.Value) *zeroProblem {
+	if problem != nil && work.exhausted() && (problem.reason != reasonZeroValue || !scalarZero(value)) {
+		return problem.uncertain()
+	}
+	return problem
 }
 
 // afterUnknownMutation preserves an existing zero concern. The call may

@@ -159,7 +159,7 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 		}
 	case *ssa.Slice:
 		if view, ok := c.collectionOf(value); ok {
-			view.end = view.capEnd
+			view.end = view.capacity.max
 			return c.collectionMayReference(view, storage, point, seen)
 		}
 		return c.mayReferenceStorage(value.X, storage, point, seen)
@@ -198,7 +198,7 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 	}
 	if view, ok := c.collectionOf(value); ok {
 		if _, slice := value.Type().Underlying().(*types.Slice); slice {
-			view.end = view.capEnd
+			view.end = view.capacity.max
 		}
 		if c.collectionMayReference(view, storage, point, seen) {
 			return true
@@ -231,7 +231,7 @@ func (c *zeroChecker) memoryMayReference(location address, t types.Type, storage
 	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Interface, *types.Signature, *types.Slice, *types.Map:
-		if origin, _ := c.referenceAt(location, point); origin != nil {
+		if origin := c.possibleStoredReference(location, point); origin != nil {
 			return c.mayReferenceStorage(origin, storage, use, seen)
 		}
 		if borrowedRoot(location.root) {
@@ -342,7 +342,8 @@ func (c *zeroChecker) writtenReferenceSource(call *ssa.CallCommon, observed coll
 	var destination, source collectionView
 	var known bool
 	if call.Value.(*ssa.Builtin).Name() == "append" {
-		destination, source, known = c.appendWriteViews(call, flowContext{})
+		effect, ok := c.appendEffect(call, flowContext{})
+		destination, source, known = effect.writes, effect.added, ok
 	} else if destination, known = c.builtinWriteView(call); known {
 		source, known = c.collectionOf(call.Args[1])
 	}

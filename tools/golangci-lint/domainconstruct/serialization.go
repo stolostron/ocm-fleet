@@ -353,8 +353,12 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 }
 
 func hasJSONDecoder(t types.Type) bool {
-	if _, pointer := t.Underlying().(*types.Pointer); !pointer {
-		t = types.NewPointer(t)
+	// encoding/json takes the address of a named non-pointer value when
+	// looking for pointer-receiver methods on a nested destination.
+	if _, named := types.Unalias(t).(*types.Named); named {
+		if _, pointer := t.Underlying().(*types.Pointer); !pointer {
+			t = types.NewPointer(t)
+		}
 	}
 	return hasJSONDecodeMethod(t, "UnmarshalJSON") || hasJSONDecodeMethod(t, "UnmarshalText")
 }

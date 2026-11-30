@@ -622,3 +622,68 @@ func DecodeMayReplaceBoxedPointer() (encodingvalues.ID, error) {
 	}
 	return value, nil // want "return .*empty encodingvalues.ID"
 }
+
+var escapedSlots *[1]*encodingvalues.ID
+var replacementID *encodingvalues.ID
+
+func resetEscapedSlots() {
+	if escapedSlots != nil {
+		escapedSlots[0] = replacementID
+	}
+}
+
+func DecodeThroughGloballyReboundSlot(data []byte, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	id := valid
+	slots := [1]*encodingvalues.ID{&id}
+	escapedSlots = &slots
+	replacementID = &valid
+	resetEscapedSlots()
+	id = ""
+	if err := json.Unmarshal(data, slots[0]); err != nil {
+		return "", err
+	}
+	return id, nil // want "return .* an empty encodingvalues.ID"
+}
+
+func keepSlotUnchanged() {}
+
+func DecodeAfterSelectedClosure(data []byte, valid encodingvalues.ID, replace bool) (encodingvalues.ID, error) {
+	id := valid
+	slots := [1]*encodingvalues.ID{&id}
+	write := keepSlotUnchanged
+	if replace {
+		write = func() { slots[0] = &valid }
+	}
+	write()
+	id = ""
+	if err := json.Unmarshal(data, slots[0]); err != nil {
+		return "", err
+	}
+	return id, nil // want "return .* an empty encodingvalues.ID"
+}
+
+var escapedSibling **encodingvalues.ID
+
+func replaceEscapedSibling(next *encodingvalues.ID) { *escapedSibling = next }
+
+func DecodeWithPublishedSibling(data []byte, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	var id encodingvalues.ID
+	slots := [2]*encodingvalues.ID{&id, &valid}
+	escapedSibling = &slots[1]
+	replaceEscapedSibling(&valid)
+	if err := json.Unmarshal(data, slots[0]); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func DecodeBeforePublishingSlot(data []byte) (encodingvalues.ID, error) {
+	var id encodingvalues.ID
+	slots := [1]*encodingvalues.ID{&id}
+	resetEscapedSlots()
+	if err := json.Unmarshal(data, slots[0]); err != nil {
+		return "", err
+	}
+	escapedSlots = &slots
+	return id, nil
+}

@@ -54,6 +54,10 @@ func UseCollection(valid ID, found bool) {
 	collection(Wide{%s}, []ID{id}) // want "argument may contain an empty callbudget.ID"
 }
 
+func UseKnownCollection(valid ID) {
+	collection(Wide{%s}, []ID{""}) // want "argument contains an empty callbudget.ID"
+}
+
 func Store(m map[Wide]ID, valid ID) {
 	m[Wide{%s}] = "" // want "map value is an empty callbudget.ID"
 }
@@ -65,7 +69,7 @@ func Return(valid ID) (Wide, ID) {
 func ReturnReverse(valid ID) (ID, Wide) {
 	return "", Wide{%s} // want "return produces an empty callbudget.ID"
 }
-`, declarations.String(), values, values, values, values, values, values)
+`, declarations.String(), values, values, values, values, values, values, values)
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"callbudget/callbudget.go": source})
 	if err != nil {
 		t.Fatal(err)

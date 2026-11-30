@@ -154,14 +154,8 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 			if _, slice := operandUnderlying(info.TypeOf(base.X)).(*types.Slice); !slice {
 				return nil // Slicing a protected array is already checked at the expression.
 			}
-			if base.Max != nil {
-				low := constant.MakeInt64(0)
-				if base.Low != nil {
-					low = info.Types[base.Low].Value
-				}
-				if limit := info.Types[base.Max].Value; low != nil && limit != nil && constant.Compare(low, token.EQL, limit) {
-					return nil // Nothing in the backing storage is accessible through this view.
-				}
+			if c.emptyCapacity(base) {
+				return nil
 			}
 			value = base.X
 		case *ast.CallExpr:
@@ -174,6 +168,47 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 			return base
 		}
 	}
+}
+
+// A full slice with equal low and maximum bounds exposes no backing storage.
+func (c *checker) emptyCapacity(view *ast.SliceExpr) bool {
+	if view.Max == nil {
+		return false
+	}
+	info := c.pass.TypesInfo
+	low := constant.MakeInt64(0)
+	if view.Low != nil {
+		low = info.Types[view.Low].Value
+	}
+	limit := info.Types[view.Max].Value
+	return low != nil && limit != nil && constant.Compare(low, token.EQL, limit)
+}
+
+func (c *checker) observedSlice(view *ast.SliceExpr, element types.Type, ancestors []ast.Node) bool {
+	for _, ancestor := range slices.Backward(ancestors) {
+		if _, paren := ancestor.(*ast.ParenExpr); paren {
+			continue
+		}
+		call, ok := ancestor.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin)
+		if !ok {
+			return false
+		}
+		switch builtin.Name() {
+		case "len", "cap":
+			return true
+		case "copy":
+			// Copying scalar elements detaches them. A shallow copy of
+			// references can still expose the protected representation.
+			basic, scalar := operandUnderlying(element).(*types.Basic)
+			return scalar && basic.Kind() != types.UnsafePointer && ast.Unparen(call.Args[1]) == view
+		}
+		break
+	}
+	return false
 }
 
 func (c *checker) checkRangeTransfers(statement *ast.RangeStmt, ancestors []ast.Node) {

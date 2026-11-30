@@ -72,8 +72,10 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		c.checkIf(node, ancestors)
 		return false
 	case *ast.FuncLit:
-		// A closure can retain and reassign a local slice or map descriptor.
-		clear(c.storageAliases)
+		if len(c.storageAliases) != 0 {
+			c.checkClosure(node, ancestors)
+			return false
+		}
 	case *ast.CallExpr:
 		if c.pass.TypesInfo.Types[node.Fun].IsType() {
 			if !c.checkConversion(node, ancestors) {
@@ -143,7 +145,7 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		if pointer, ok := t.Underlying().(*types.Pointer); ok {
 			t = pointer.Elem()
 		}
-		if _, array := t.Underlying().(*types.Array); array {
+		if array, ok := t.Underlying().(*types.Array); ok && !c.emptyCapacity(node) && !c.observedSlice(node, array.Elem(), ancestors) {
 			p := c.policy(t)
 			if p == nil || c.approved(p, ancestors) {
 				p = c.unapprovedOwner(node.X, ancestors)

@@ -201,7 +201,7 @@ func (c *zeroChecker) sourceSliceView(call *ssa.Call, result int, value ssa.Valu
 	}
 	// A successful result's allocation may have a different length and
 	// capacity from a failed or absent result. Header facts cover every return.
-	view.capEnd, view.length, view.lengthBase = -1, nil, 0
+	view.capacity, view.length, view.lengthBase = capacityBounds{max: -1}, nil, 0
 	view.setLengthBounds(0, -1)
 	if length, known := c.callResultLength(call, result); known {
 		view = c.sliceViewWithLength(view, call, length, context)
@@ -244,10 +244,11 @@ func (c *zeroChecker) sliceSourceView(source valueSource, call *ssa.Call, value 
 				longest = max(view.size(), child.size())
 			}
 			view.setLengthBounds(min(view.guaranteedSize(), child.guaranteedSize()), longest)
-			if view.capEnd < 0 || child.capEnd < 0 {
-				view.capEnd = -1
+			view.capacity.min = min(view.capacity.min, child.capacity.min)
+			if view.capacity.max < 0 || child.capacity.max < 0 {
+				view.capacity.max = -1
 			} else {
-				view.capEnd = max(view.capEnd, child.capEnd)
+				view.capacity.max = max(view.capacity.max, child.capacity.max)
 			}
 			if !sameLength(view.length, child.length) || view.lengthBase != child.lengthBase {
 				view.length = nil
@@ -269,7 +270,7 @@ func (c *zeroChecker) sliceSourceView(source valueSource, call *ssa.Call, value 
 			length = bound
 		}
 	}
-	view.capEnd = -1
+	view.capacity.max = -1
 	return c.sliceViewWithLength(view, call, length, context), true
 }
 

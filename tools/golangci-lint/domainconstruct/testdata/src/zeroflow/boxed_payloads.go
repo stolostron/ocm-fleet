@@ -189,3 +189,25 @@ func EncodeBoxedNamedMaps() {
 	opaque, _ := invalidOpaqueBoxedIDMap()
 	json.Marshal(opaque)
 }
+
+type Child struct {
+	Hidden ID `json:"-"`
+}
+
+func (c *Child) MarshalJSON() ([]byte, error) {
+	return json.Marshal(string(c.Hidden))
+}
+
+type Embedded struct{ Child Child }
+type EmbedPointer struct{ *Embedded }
+type EmbedValue struct{ Embedded }
+
+func MarshalUncheckedEmbeddedPointer(load func() (EmbedPointer, error)) {
+	envelope, _ := load()
+	json.Marshal(envelope) // want "empty zeroflow.ID"
+}
+
+func MarshalUncheckedEmbeddedValue(load func() (EmbedValue, error)) {
+	envelope, _ := load()
+	json.Marshal(envelope)
+}

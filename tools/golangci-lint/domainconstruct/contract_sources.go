@@ -367,10 +367,7 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 			return projectSource(e.expression(expression.X, state), selection.Index())
 		}
 	case *ast.StarExpr:
-		pointer := e.expression(expression.X, state)
-		if pointer.Kind == sourcePointer && len(pointer.Values) == 1 {
-			return pointer.Values[0]
-		}
+		return e.dereference(e.expression(expression.X, state))
 	case *ast.UnaryExpr:
 		if expression.Op == token.AND {
 			return valueSource{Kind: sourcePointer, Values: []valueSource{e.expression(expression.X, state)}}
@@ -496,6 +493,24 @@ func (e *sourceEvaluator) inferredSource(call *ast.CallExpr, result int, state s
 				}
 			}
 		}
+	}
+	return valueSource{}
+}
+
+func (e *sourceEvaluator) dereference(source valueSource) valueSource {
+	if source.Kind == sourceChoice {
+		alternatives := make([]valueSource, 0, len(source.Values))
+		for _, child := range source.Values {
+			if !e.work.take() {
+				e.complete = false
+				return valueSource{}
+			}
+			alternatives = append(alternatives, e.dereference(child))
+		}
+		return combineSources(alternatives)
+	}
+	if source.Kind == sourcePointer && len(source.Values) == 1 {
+		return source.Values[0]
 	}
 	return valueSource{}
 }

@@ -44,7 +44,7 @@ func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[v
 				location.path = append(slices.Clone(location.path), path...)
 				point := instructionPoint(value)
 				if search == nil {
-					return c.storedReference(location, point)
+					return c.exactStoredReference(location, point)
 				}
 				if origin, known := c.referenceOrigin(location, point, search); known {
 					return origin
@@ -55,11 +55,12 @@ func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[v
 	return nil
 }
 
-// storedReference recovers a local header or pointer without interpreting the
+// exactStoredReference recovers a local header or pointer without interpreting the
 // referenced contents at assignment time. Multiple predecessors must agree;
 // unknown effects and loop-carried mutations retain no assumed origin.
-func (c *zeroChecker) storedReference(location address, point flowPoint) ssa.Value {
-	if value, known := c.referenceAt(location, point); known {
+func (c *zeroChecker) exactStoredReference(location address, point flowPoint) ssa.Value {
+	search := &referenceSearch{active: make(map[memoryVisit]bool)}
+	if value, known := c.referenceOrigin(location, point, search); known {
 		return value
 	}
 	return nil
@@ -67,9 +68,10 @@ func (c *zeroChecker) storedReference(location address, point flowPoint) ssa.Val
 
 // A possible origin only supplies reachability. It cannot prove where a later
 // successful output write lands.
-func (c *zeroChecker) referenceAt(location address, point flowPoint) (ssa.Value, bool) {
+func (c *zeroChecker) possibleStoredReference(location address, point flowPoint) ssa.Value {
 	search := &referenceSearch{active: make(map[memoryVisit]bool)}
-	return c.referenceOrigin(location, point, search)
+	value, _ := c.referenceOrigin(location, point, search)
+	return value
 }
 
 func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search *referenceSearch) (origin ssa.Value, known bool) {
@@ -151,9 +153,6 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 				switch builtin.Name() {
 				case "append", "clear", "copy":
 					destination, known := c.builtinWriteView(common)
-					if !known && pointerSlot && builtin.Name() == "append" {
-						destination, known = c.unresolvedAppendWriteView(common)
-					}
 					if known && destination.storage.root == location.root &&
 						storagePathsOverlap(destination.storage.path, location.path) && destination.size() != 0 {
 						if len(location.path) <= len(destination.storage.path) {
@@ -166,6 +165,18 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 					}
 				}
 				continue
+			}
+			// An ordinary call can replace a published slot without receiving an
+			// argument. A selected closure can also reach it through a capture.
+			if pointerSlot && !possiblyChanged {
+				before := flowPoint{point.block, index}
+				target := mutationTarget{address: location}
+				if common.StaticCallee() == nil {
+					possiblyChanged = c.mayReferenceStorage(common.Value, target, before, make(map[ssa.Value]bool))
+				}
+				if !possiblyChanged {
+					possiblyChanged = c.slotPublishedBefore(location, before)
+				}
 			}
 			if closure, ok := common.Value.(*ssa.MakeClosure); ok {
 				for _, binding := range closure.Bindings {
@@ -208,6 +219,20 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 		result = incoming
 	}
 	return result, len(point.block.Preds) != 0 && !possiblyChanged
+}
+
+func (c *zeroChecker) slotPublishedBefore(location address, before flowPoint) bool {
+	for _, site := range c.publications[location.root] {
+		if !c.work.take() {
+			return true
+		}
+		if storagePathsOverlap(location.path, site.location.path) &&
+			(site.point.block == before.block && site.point.index < before.index ||
+				c.blockReachedFromPredecessors(site.point.block, before.block.Preds) != isZero) {
+			return true
+		}
+	}
+	return false
 }
 
 func unboxSlotArgument(value ssa.Value) ssa.Value {
@@ -276,7 +301,7 @@ func (c *zeroChecker) sliceArgumentMayWriteSlot(call *ssa.CallCommon, location a
 		// The helper can reslice the argument up to its capacity. Check the
 		// slot directly to avoid recursion through a full mutation query.
 		offset := int64(location.path[len(view.storage.path)])
-		if offset >= view.start && (view.capEnd < 0 || offset < view.capEnd) &&
+		if offset >= view.start && (view.capacity.max < 0 || offset < view.capacity.max) &&
 			c.callContract(call).effectForParameter(index-callArgumentIndex(call, 0)).Kind != mutationReadOnly {
 			return true
 		}

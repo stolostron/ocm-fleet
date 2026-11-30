@@ -2,6 +2,7 @@ package domainconstruct
 
 import (
 	"go/token"
+	"iter"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -122,48 +123,12 @@ func (c *zeroChecker) storageSharedBefore(storage mutationTarget, point flowPoin
 				return true
 			}
 			before := flowPoint{point.block, index}
-			switch instruction := point.block.Instrs[index].(type) {
-			case *ssa.Go:
-				if c.mutationIn(instruction.Common(), storage, before) != mutationReadOnly {
-					return true
-				}
-			case *ssa.Call:
-				common := instruction.Common()
-				if receiver, method := synchronizationMethod(common); receiver == "WaitGroup" && method == "Go" {
-					if callback := contractArgument(common, 0); callback != nil &&
-						c.mayReferenceStorage(callback, storage, before, make(map[ssa.Value]bool)) {
-						return true
-					}
-				}
-				if fact := c.callContract(common); fact != nil {
-					for _, effect := range fact.Effects {
-						if effect.Publishes {
-							if value := contractArgument(common, effect.Parameter); value != nil &&
-								c.mayReferenceStorage(value, storage, before, make(map[ssa.Value]bool)) {
-								return true
-							}
-						}
-					}
-				}
-			case *ssa.Send:
-				if c.mayReferenceStorage(instruction.X, storage, before, make(map[ssa.Value]bool)) {
-					return true
-				}
-			case *ssa.Select:
-				for _, state := range instruction.States {
-					if state.Send != nil && c.mayReferenceStorage(state.Send, storage, before, make(map[ssa.Value]bool)) {
-						return true
-					}
-				}
-			case *ssa.Store:
-				if target, known := addressOf(instruction.Addr); known && borrowedRoot(target.root) &&
-					c.mayReferenceStorage(instruction.Val, storage, before, make(map[ssa.Value]bool)) {
-					return true
-				}
-			case *ssa.MapUpdate:
-				if borrowedMap(instruction.Map) &&
-					(c.mayReferenceStorage(instruction.Value, storage, before, make(map[ssa.Value]bool)) ||
-						c.mayReferenceStorage(instruction.Key, storage, before, make(map[ssa.Value]bool))) {
+			instruction := point.block.Instrs[index]
+			if launch, ok := instruction.(*ssa.Go); ok && c.mutationIn(launch.Common(), storage, before) != mutationReadOnly {
+				return true
+			}
+			for value := range c.publishedValues(instruction) {
+				if c.mayReferenceStorage(value, storage, before, make(map[ssa.Value]bool)) {
 					return true
 				}
 			}
@@ -173,6 +138,47 @@ func (c *zeroChecker) storageSharedBefore(storage mutationTarget, point flowPoin
 		}
 	}
 	return false
+}
+
+// publishedValues yields values made accessible outside the current function.
+func (c *zeroChecker) publishedValues(instruction ssa.Instruction) iter.Seq[ssa.Value] {
+	return func(yield func(ssa.Value) bool) {
+		switch i := instruction.(type) {
+		case *ssa.Call:
+			common := i.Common()
+			if receiver, method := synchronizationMethod(common); receiver == "WaitGroup" && method == "Go" {
+				if callback := contractArgument(common, 0); callback != nil && !yield(callback) {
+					return
+				}
+			}
+			if fact := c.callContract(common); fact != nil {
+				for _, effect := range fact.Effects {
+					if !effect.Publishes {
+						continue
+					}
+					if value := contractArgument(common, effect.Parameter); value != nil && !yield(value) {
+						return
+					}
+				}
+			}
+		case *ssa.Send:
+			yield(i.X)
+		case *ssa.Select:
+			for _, state := range i.States {
+				if state.Send != nil && !yield(state.Send) {
+					return
+				}
+			}
+		case *ssa.Store:
+			if target, known := addressOf(i.Addr); known && borrowedRoot(target.root) {
+				yield(i.Val)
+			}
+		case *ssa.MapUpdate:
+			if borrowedMap(i.Map) && yield(i.Key) {
+				yield(i.Value)
+			}
+		}
+	}
 }
 
 func borrowedMap(value ssa.Value) bool {

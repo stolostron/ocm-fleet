@@ -13,14 +13,30 @@ type storageWrite struct {
 	value  ssa.Value
 }
 
+type slotPublication struct {
+	location address
+	point    flowPoint
+}
+
 // Index destinations used by backward storage tracing. Copy and append can
 // also write a new concrete payload into existing backing storage.
 func (c *zeroChecker) indexStores(functions []*ssa.Function) {
 	c.stores = make(map[ssa.Value][]storageWrite)
+	c.publications = make(map[ssa.Value][]slotPublication)
 	for _, function := range functions {
 		var collectionWrites []*ssa.CallCommon
 		for _, block := range function.Blocks {
-			for _, instruction := range block.Instrs {
+			for index, instruction := range block.Instrs {
+				// Once a local address is published, an ordinary call can reach it
+				// without receiving it as an argument. Index direct publications
+				// by root so private pointer slots need no additional path search.
+				for value := range c.publishedValues(instruction) {
+					location, known := addressOf(unboxSlotArgument(value))
+					if known && localStorageRoot(location.root) {
+						site := slotPublication{location, flowPoint{block, index}}
+						c.publications[location.root] = append(c.publications[location.root], site)
+					}
+				}
 				if value, ok := instruction.(ssa.Value); ok && localStorageRoot(value) {
 					if _, indexed := c.stores[value]; !indexed {
 						c.stores[value] = nil

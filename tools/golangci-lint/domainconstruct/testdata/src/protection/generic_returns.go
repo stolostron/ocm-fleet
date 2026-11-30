@@ -90,3 +90,18 @@ func UseConvertedPointer(value *int) {
 	_ = nilPointer[*Count]()
 	_ = castPointer[*Count](value) // want "construct protection.Count through NewCount"
 }
+
+func pickPointer[T ~int](raw int, convert bool) *T {
+	if convert {
+		return new(T(raw))
+	}
+	return new(T)
+}
+
+func loadPointer[T ~int](raw int, convert bool) T {
+	return *pickPointer[T](raw, convert)
+}
+
+func DereferenceChoice(raw int, convert bool) Count {
+	return loadPointer[Count](raw, convert) // want "construct protection.Count through NewCount"
+}
