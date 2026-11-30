@@ -306,6 +306,9 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 		}
 		return c.encodingProblem(shape.Elem(), operand, seen)
 	case *types.Array:
+		if shape.Len() == 0 && operand.use.json() {
+			return nil
+		}
 		return c.encodingProblem(shape.Elem(), operand, seen)
 	case *types.Map:
 		key := operand

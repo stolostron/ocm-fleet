@@ -93,11 +93,11 @@ type decodeDestination struct {
 // envelope cannot provide the same guarantee. Failure can leave partial writes.
 func (c *zeroChecker) decoderInitializes(instruction ssa.CallInstruction, location address, t types.Type, before flowPoint, context flowContext) bool {
 	call := instruction.Common()
+	initialized, conflicting := false, false
 	for _, boundary := range c.contracts.boundariesFor(callObject(call), c.policies) {
 		if len(boundary.Decode) == 0 || !c.decodingSucceeded(instruction, boundary.ErrorResult, context) {
 			continue
 		}
-		initialized, conflicting := false, false
 		for _, index := range boundary.Decode {
 			argument := contractArgument(call, index)
 			for _, destination := range c.decodeDestinations(argument, before, boundary.DefaultJSONDecode, make(map[ssa.Value]bool)) {
@@ -133,11 +133,8 @@ func (c *zeroChecker) decoderInitializes(instruction ssa.CallInstruction, locati
 				}
 			}
 		}
-		if initialized && !conflicting {
-			return true
-		}
 	}
-	return false
+	return initialized && !conflicting
 }
 
 func (c *zeroChecker) decoderEstablishes(decoded, expected types.Type, codec string) bool {
@@ -297,11 +294,11 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		_, pointerSlot := pointer.Elem().Underlying().(*types.Pointer)
 		if defaultJSON && (boxed || pointerSlot) {
 			if location, known := c.collectionAddress(value); known {
-				origins, exact := c.possibleStoredReferences(location, point)
-				if !exact {
+				references := c.storedReferences(location, point, true)
+				if references.exact() == nil {
 					destinations = append(destinations, decodeDestination{})
 				}
-				for _, origin := range origins {
+				for origin := range references.origins {
 					for _, nested := range c.decodeDestinations(origin, point, defaultJSON, seen) {
 						// JSON may follow a stored pointer or replace the slot itself,
 						// for example when the input is null.
@@ -330,7 +327,7 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 			continue
 		}
 		index := int64(store.target.path[len(view.storage.path)])
-		if index < view.start || view.end >= 0 && index >= view.end {
+		if index < view.start || index >= view.end {
 			continue
 		}
 		if visited[index] {
@@ -338,7 +335,10 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		}
 		visited[index] = true
 		location := address{root: view.storage.root, path: slices.Clone(store.target.path)}
-		destinations = append(destinations, c.decodeDestinations(c.exactStoredReference(location, point), point, defaultJSON, seen)...)
+		for _, destination := range c.decodeDestinations(c.exactStoredReference(location, point), point, defaultJSON, seen) {
+			destination.exact = destination.exact && index < view.guaranteedEnd()
+			destinations = append(destinations, destination)
+		}
 	}
 	if int64(len(visited)) != view.size() {
 		destinations = append(destinations, decodeDestination{})

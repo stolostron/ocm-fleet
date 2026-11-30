@@ -127,18 +127,13 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		c.checkRangeTransfers(node, ancestors)
 	case *ast.SendStmt:
 		c.checkSend(node, ancestors)
+	case *ast.SelectorExpr:
+		if implicitlyAddressedVariable(c.pass.TypesInfo, node) != nil && !c.checkAddressExposure(node, node.X, ancestors) {
+			return false
+		}
 	case *ast.UnaryExpr:
-		if node.Op == token.AND {
-			p := c.unapprovedOwner(node.X, ancestors)
-			if id, ok := ast.Unparen(node.X).(*ast.Ident); ok {
-				// The descriptor can now be reassigned through its address.
-				delete(c.storageAliases, c.localStorageVariable(id))
-			}
-			if p != nil {
-				c.reportProtected(node, p, "domainconstruct.mutable-exposure", "address", "mutable-contents",
-					fmt.Sprintf("do not expose mutable contents of %s", p.name))
-				return false
-			}
+		if node.Op == token.AND && !c.checkAddressExposure(node, node.X, ancestors) {
+			return false
 		}
 	case *ast.SliceExpr:
 		t := exactOperandType(c.pass.TypesInfo.TypeOf(node.X))
@@ -248,6 +243,20 @@ func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node) bool {
 		}
 	}
 	return true
+}
+
+func (c *checker) checkAddressExposure(expression, target ast.Expr, ancestors []ast.Node) bool {
+	p := c.unapprovedOwner(target, ancestors)
+	if id, ok := ast.Unparen(target).(*ast.Ident); ok {
+		// The descriptor can now be reassigned through its address.
+		delete(c.storageAliases, c.localStorageVariable(id))
+	}
+	if p == nil {
+		return true
+	}
+	c.reportProtected(expression, p, "domainconstruct.mutable-exposure", "address", "mutable-contents",
+		fmt.Sprintf("do not expose mutable contents of %s", p.name))
+	return false
 }
 
 func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {

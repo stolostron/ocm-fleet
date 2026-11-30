@@ -40,6 +40,90 @@ func AssertedMutationOfUnrelatedPointer(raw string, valid ID) ID {
 	return valid
 }
 
+func MutationThroughMapLookup(raw string, valid ID) ID {
+	targets := map[int]*string{0: &raw}
+	target := targets[0]
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughCheckedMapLookup(raw, other string, choose bool, valid ID) ID {
+	targets := make(map[int]*string)
+	if choose {
+		targets[0] = &raw
+	} else {
+		targets[0] = &other
+	}
+	if target, ok := targets[0]; ok && raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MapLookupOfDisjointKey(raw, other string, valid ID) ID {
+	targets := map[int]*string{0: &other, 1: &raw}
+	target := targets[0]
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw)
+	}
+	return valid
+}
+
+func MapUpdateAfterLookup(raw, other string, valid ID) ID {
+	targets := map[int]*string{0: &other}
+	target := targets[0]
+	targets[0] = &raw
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw)
+	}
+	return valid
+}
+
+func MutationThroughBranchSelectedSlot(raw, other string, choose bool, valid ID) ID {
+	slot := &other
+	if choose {
+		slot = &raw
+	}
+	if raw != "" {
+		clearStringSlot(&slot)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughDisjointBranchSlots(raw *string, first, second string, choose bool, valid ID) ID {
+	slot := &first
+	if choose {
+		slot = &second
+	}
+	if *raw != "" {
+		clearStringSlot(&slot)
+		return ID(*raw)
+	}
+	return valid
+}
+
+func MutationThroughPartiallyKnownSlot(raw *string, choose bool, rebind func(**string, *string), valid ID) ID {
+	var other string
+	slot := &other
+	if choose {
+		rebind(&slot, raw)
+	}
+	if *raw != "" {
+		clearStringSlot(&slot)
+		return ID(*raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func clearStringSlot(slot **string) { **slot = "" }
+
 func StoreThroughMergedBorrowedPointers(first, second *ID, choose bool) {
 	destination := first
 	if choose {

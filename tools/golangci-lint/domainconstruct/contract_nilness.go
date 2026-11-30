@@ -131,15 +131,7 @@ func (e *nilnessEvaluator) statement(statement ast.Stmt, state nilnessEnv) []nil
 	case *ast.AssignStmt:
 		var values []truth
 		for index, target := range statement.Lhs {
-			value := unknown
-			if len(statement.Rhs) == len(statement.Lhs) {
-				value = e.converted(statement.Rhs[index], e.builder.pass.TypesInfo.TypeOf(target), state)
-			} else if len(statement.Rhs) == 1 {
-				if call, ok := ast.Unparen(statement.Rhs[0]).(*ast.CallExpr); ok {
-					actual := e.builder.pass.TypesInfo.TypeOf(call).(*types.Tuple).At(index).Type()
-					value = e.convertedResult(call, index, actual, e.builder.pass.TypesInfo.TypeOf(target), state)
-				}
-			}
+			value, _ := e.bindingTruth(statement.Rhs, index, len(statement.Lhs), e.builder.pass.TypesInfo.TypeOf(target), state)
 			values = append(values, value)
 		}
 		for index, target := range statement.Lhs {
@@ -165,10 +157,10 @@ func (e *nilnessEvaluator) statement(statement ast.Stmt, state nilnessEnv) []nil
 			for index, name := range spec.Names {
 				variable := e.builder.pass.TypesInfo.Defs[name].(*types.Var)
 				state[variable] = isZero
-				if len(spec.Values) == len(spec.Names) {
-					state[variable] = e.converted(spec.Values[index], variable.Type(), state)
-				} else if len(spec.Values) != 0 {
-					e.complete = false
+				if len(spec.Values) != 0 {
+					value, supported := e.bindingTruth(spec.Values, index, len(spec.Names), variable.Type(), state)
+					state[variable] = value
+					e.complete = e.complete && supported
 				}
 			}
 		}
@@ -183,6 +175,19 @@ func (e *nilnessEvaluator) statement(statement ast.Stmt, state nilnessEnv) []nil
 		e.complete = false
 	}
 	return []nilnessEnv{state}
+}
+
+func (e *nilnessEvaluator) bindingTruth(values []ast.Expr, index, bindings int, target types.Type, state nilnessEnv) (truth, bool) {
+	if len(values) == bindings {
+		return e.converted(values[index], target, state), true
+	}
+	if len(values) == 1 {
+		if call, ok := ast.Unparen(values[0]).(*ast.CallExpr); ok {
+			results := e.builder.pass.TypesInfo.TypeOf(call).(*types.Tuple)
+			return e.convertedResult(call, index, results.At(index).Type(), target, state), true
+		}
+	}
+	return unknown, false
 }
 
 func (e *nilnessEvaluator) converted(expression ast.Expr, target types.Type, state nilnessEnv) truth {

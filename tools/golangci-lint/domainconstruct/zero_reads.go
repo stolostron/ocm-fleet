@@ -4,6 +4,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -223,7 +224,17 @@ func storageHandoff(instruction ssa.Instruction) bool {
 	if !ok {
 		return false
 	}
-	receiver, name := synchronizationMethod(call.Common())
+	common := call.Common()
+	if function := callObject(common); function != nil && function.Pkg() != nil && function.Pkg().Path() == "sync/atomic" {
+		// Loads and read-modify-write operations can observe a handoff.
+		for _, operation := range [...]string{"Load", "Swap", "CompareAndSwap", "Add", "And", "Or"} {
+			if strings.HasPrefix(function.Name(), operation) {
+				return true
+			}
+		}
+		return false
+	}
+	receiver, name := synchronizationMethod(common)
 	switch receiver {
 	case "WaitGroup", "Cond":
 		return name == "Wait"

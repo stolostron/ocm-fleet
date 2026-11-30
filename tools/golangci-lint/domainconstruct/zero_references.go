@@ -19,14 +19,37 @@ type referenceSearch struct {
 
 type referenceResult struct {
 	value        ssa.Value
-	known        bool
 	alternatives []ssa.Value
+	complete     bool
+}
+
+func (result referenceResult) exact() ssa.Value {
+	if result.complete && len(result.alternatives) == 0 {
+		return result.value
+	}
+	return nil
+}
+
+func (result referenceResult) origins(yield func(ssa.Value) bool) {
+	if result.value == nil || !yield(result.value) {
+		return
+	}
+	for _, value := range result.alternatives {
+		if !yield(value) {
+			return
+		}
+	}
 }
 
 func (result *referenceResult) addAlternative(value ssa.Value) {
-	if value != result.value && len(result.alternatives) < maxStoredReferenceOrigins-1 && !slices.Contains(result.alternatives, value) {
-		result.alternatives = append(result.alternatives, value)
+	if value == result.value || slices.Contains(result.alternatives, value) {
+		return
 	}
+	if len(result.alternatives) >= maxStoredReferenceOrigins-1 {
+		result.complete = false
+		return
+	}
+	result.alternatives = append(result.alternatives, value)
 }
 
 func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[valueVisit]bool, search *referenceSearch) ssa.Value {
@@ -56,9 +79,7 @@ func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[v
 				if search == nil {
 					return c.exactStoredReference(location, point)
 				}
-				if result := c.referenceOrigin(location, point, search); result.known {
-					return result.value
-				}
+				return c.referenceOrigin(location, point, search).exact()
 			}
 		}
 	}
@@ -69,29 +90,17 @@ func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[v
 // referenced contents at assignment time. Multiple predecessors must agree;
 // unknown effects and loop-carried mutations retain no assumed origin.
 func (c *zeroChecker) exactStoredReference(location address, point flowPoint) ssa.Value {
-	search := &referenceSearch{active: make(map[memoryVisit]bool)}
-	if result := c.referenceOrigin(location, point, search); result.known {
-		return result.value
-	}
-	return nil
+	return c.storedReferences(location, point, false).exact()
 }
 
-// A possible origin only supplies reachability. It cannot prove where a later
-// successful output write lands.
-func (c *zeroChecker) possibleStoredReference(location address, point flowPoint) ssa.Value {
-	search := &referenceSearch{active: make(map[memoryVisit]bool)}
-	return c.referenceOrigin(location, point, search).value
-}
-
-// A decoder may follow any pointer stored on an incoming branch. Keep a
-// bounded set of concrete candidates even when another branch is unresolved.
-func (c *zeroChecker) possibleStoredReferences(location address, point flowPoint) ([]ssa.Value, bool) {
-	search := &referenceSearch{active: make(map[memoryVisit]bool), collectAlternatives: localStorageRoot(location.root)}
-	result := c.referenceOrigin(location, point, search)
-	if result.value == nil {
-		return nil, false
+// Keep concrete candidates for a local slot even when another branch is
+// unresolved. An exact origin requires a complete search and agreement.
+func (c *zeroChecker) storedReferences(location address, point flowPoint, collectAlternatives bool) referenceResult {
+	search := &referenceSearch{
+		active:              make(map[memoryVisit]bool),
+		collectAlternatives: collectAlternatives && localStorageRoot(location.root),
 	}
-	return append([]ssa.Value{result.value}, result.alternatives...), result.known
+	return c.referenceOrigin(location, point, search)
 }
 
 func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search *referenceSearch) (result referenceResult) {
@@ -104,7 +113,7 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 	}
 	if search.active[visit] {
 		search.cycles++
-		return referenceResult{known: true} // No header write was found on this cycle.
+		return referenceResult{complete: true} // No header write was found on this cycle.
 	}
 	if !c.work.take() {
 		return referenceResult{}
@@ -131,7 +140,7 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 		instruction := point.block.Instrs[index]
 		if value, ok := instruction.(ssa.Value); ok && value == location.root {
 			value := zeroStoredReference(location)
-			return referenceResult{value: value, known: value != nil && !possiblyChanged}
+			return referenceResult{value: value, complete: value != nil && !possiblyChanged}
 		}
 		if store, ok := instruction.(*ssa.Store); ok {
 			target, known := c.collectionAddress(store.Addr)
@@ -145,12 +154,12 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 					return referenceResult{}
 				}
 				if sameStorage(target, location) {
-					return referenceResult{value: store.Val, known: !possiblyChanged}
+					return referenceResult{value: store.Val, complete: !possiblyChanged}
 				}
 				if pathPrefix(location.path, target.path) {
 					path := location.path[len(target.path):]
 					value := c.projectedReference(store.Val, path, make(map[valueVisit]bool), search)
-					return referenceResult{value: value, known: value != nil && !possiblyChanged}
+					return referenceResult{value: value, complete: value != nil && !possiblyChanged}
 				}
 				if storagePathsOverlap(target.path, location.path) {
 					return referenceResult{}
@@ -224,16 +233,14 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 	if len(point.block.Preds) > 1 && search.completed == nil {
 		search.completed = make(map[memoryVisit]referenceResult)
 	}
-	result.known = len(point.block.Preds) != 0 && !possiblyChanged
+	result.complete = len(point.block.Preds) != 0 && !possiblyChanged
 	for _, predecessor := range point.block.Preds {
 		incoming := c.referenceOrigin(location, flowPoint{predecessor, len(predecessor.Instrs)}, search)
 		different := result.value != nil && incoming.value != nil && result.value != incoming.value
-		if !incoming.known || different {
-			if !search.collectAlternatives {
-				return referenceResult{}
-			}
-			result.known = false
+		if !search.collectAlternatives && (!incoming.complete || different) {
+			return referenceResult{}
 		}
+		result.complete = result.complete && incoming.complete
 		if result.value == nil {
 			result.value = incoming.value
 		} else if different {

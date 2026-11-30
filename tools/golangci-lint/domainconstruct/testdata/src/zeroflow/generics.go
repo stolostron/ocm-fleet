@@ -192,6 +192,32 @@ func CheckAlternativeLengthBases(n int, chooseFirst bool, valid ID, use func([]I
 
 func Zero[T any]() (value T) { return }
 
+func DiscardGenericError[T any](valid T, found bool) T {
+	value, _ := findGenericValue(valid, found)
+	return value
+}
+
+func DiscardGenericErrorInDeclaration[T any](valid T, found bool) T {
+	var value, _ = findGenericValue(valid, found)
+	return value
+}
+
+func CheckGenericError[T any](valid T, found bool) T {
+	value, err := findGenericValue(valid, found)
+	if err != nil {
+		return valid
+	}
+	return value
+}
+
+func findGenericValue[T any](valid T, found bool) (T, error) {
+	if found {
+		return valid, nil
+	}
+	var zero T
+	return zero, ErrMissing
+}
+
 func LocalZero[T any]() T {
 	var value T
 	return value

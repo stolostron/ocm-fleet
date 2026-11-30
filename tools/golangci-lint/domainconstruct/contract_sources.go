@@ -93,6 +93,7 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 	if !e.complete || len(remaining) != 0 || len(e.returns) == 0 {
 		return nil, nil
 	}
+	hasErrorResult := errorResult(signature) >= 0
 	for index := range signature.Results().Len() {
 		if isErrorType(signature.Results().At(index).Type()) {
 			continue
@@ -107,7 +108,8 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 			}
 			if returned.successful {
 				accepted = append(accepted, value)
-			} else if value.hasConversion() {
+			} else if value.hasConversion() || hasErrorResult && value.Kind == sourceZero {
+				// A wrapper can expose a zero on failure by discarding the error.
 				rejected = append(rejected, value)
 			}
 		}
@@ -224,11 +226,18 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}
 		return next
 	case *ast.AssignStmt:
+		unchecked := e.callWithDiscardedError(statement.Rhs, len(statement.Lhs), func(index int) bool {
+			identifier, ok := ast.Unparen(statement.Lhs[index]).(*ast.Ident)
+			return ok && identifier.Name == "_"
+		})
 		values := make([]valueSource, len(statement.Lhs))
 		for index := range values {
-			if len(statement.Rhs) == len(values) {
+			switch {
+			case len(statement.Rhs) == len(values):
 				values[index] = e.expression(statement.Rhs[index], state)
-			} else if len(statement.Rhs) == 1 {
+			case unchecked != nil:
+				values[index] = e.uncheckedCallSource(unchecked, index, state)
+			case len(statement.Rhs) == 1:
 				if call, ok := ast.Unparen(statement.Rhs[0]).(*ast.CallExpr); ok {
 					values[index] = e.call(call, index, state)
 				}
@@ -259,12 +268,18 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}
 		for _, spec := range declaration.Specs {
 			spec := spec.(*ast.ValueSpec)
+			unchecked := e.callWithDiscardedError(spec.Values, len(spec.Names), func(index int) bool {
+				return spec.Names[index].Name == "_"
+			})
 			for index, name := range spec.Names {
 				variable := e.builder.pass.TypesInfo.Defs[name].(*types.Var)
 				value := implicitZeroSource(variable.Type())
-				if len(spec.Values) == len(spec.Names) {
+				switch {
+				case len(spec.Values) == len(spec.Names):
 					value = e.expression(spec.Values[index], state)
-				} else if len(spec.Values) != 0 {
+				case unchecked != nil:
+					value = e.uncheckedCallSource(unchecked, index, state)
+				case len(spec.Values) != 0:
 					e.complete = false
 				}
 				state.values[variable] = value
@@ -283,6 +298,33 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		e.complete = false
 	}
 	return []sourceState{state}
+}
+
+func (e *sourceEvaluator) callWithDiscardedError(values []ast.Expr, bindings int, blank func(int) bool) *ast.CallExpr {
+	if len(values) != 1 || bindings < 2 {
+		return nil
+	}
+	call, ok := ast.Unparen(values[0]).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	signature, ok := e.builder.pass.TypesInfo.TypeOf(call.Fun).Underlying().(*types.Signature)
+	if !ok {
+		return nil
+	}
+	if status := errorResult(signature); status >= 0 && status < bindings && blank(status) {
+		return call
+	}
+	return nil
+}
+
+func (e *sourceEvaluator) uncheckedCallSource(call *ast.CallExpr, result int, state sourceState) valueSource {
+	success := e.call(call, result, state)
+	failure := e.inferredSource(call, result, state, true)
+	if failure.Kind == sourceUnknown {
+		return success
+	}
+	return combineSources([]valueSource{success, failure})
 }
 
 func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceState, nilness *nilnessEvaluator) {

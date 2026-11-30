@@ -1,6 +1,7 @@
 package domainconstruct
 
 import (
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -146,16 +147,10 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 	case *ssa.ChangeType:
 		return c.mayReferenceStorage(value.X, storage, point, seen)
 	case *ssa.MakeMap:
-		for _, reference := range *value.Referrers() {
-			if !c.work.take() {
-				return true
-			}
-			update, ok := reference.(*ssa.MapUpdate)
-			if ok && update.Map == value && update.Block() == point.block && instructionPoint(update).index < point.index {
-				if c.mayReferenceStorage(update.Value, storage, point, seen) || c.mayReferenceStorage(update.Key, storage, point, seen) {
-					return true
-				}
-			}
+		return c.mapEntriesMayReference(value, nil, storage, point, point, seen)
+	case *ssa.Lookup:
+		if referenceValueType(value.Type()) {
+			return c.lookupMayReference(value, storage, point, seen)
 		}
 	case *ssa.Slice:
 		if view, ok := c.collectionOf(value); ok {
@@ -194,6 +189,10 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 				if value.Index == 0 {
 					return c.mayReferenceStorage(tuple.X, storage, point, seen)
 				}
+			case *ssa.Lookup:
+				if value.Index == 0 {
+					return c.lookupMayReference(tuple, storage, point, seen)
+				}
 			}
 		}
 	case *ssa.Call:
@@ -218,6 +217,42 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 		}
 	}
 	return false
+}
+
+func (c *zeroChecker) lookupMayReference(lookup *ssa.Lookup, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
+	if mapping, known := lookup.X.(*ssa.MakeMap); known {
+		return c.mapEntriesMayReference(mapping, lookup.Index, storage, instructionPoint(lookup), use, seen)
+	}
+	return false
+}
+
+// A lookup takes its value from a possible write before the lookup. A map
+// passed directly can expose the keys as well as the values.
+func (c *zeroChecker) mapEntriesMayReference(mapping *ssa.MakeMap, key ssa.Value, storage mutationTarget, before, use flowPoint, seen map[ssa.Value]bool) bool {
+	for _, reference := range *mapping.Referrers() {
+		if !c.work.take() {
+			return true
+		}
+		update, ok := reference.(*ssa.MapUpdate)
+		if !ok || update.Map != mapping || differentMapKeys(key, update.Key) {
+			continue
+		}
+		if update.Block() == before.block && instructionPoint(update).index < before.index ||
+			c.blockReachedFromPredecessors(update.Block(), before.block.Preds) != isZero {
+			if c.mayReferenceStorage(update.Value, storage, use, seen) ||
+				key == nil && c.mayReferenceStorage(update.Key, storage, use, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func differentMapKeys(first, second ssa.Value) bool {
+	left, leftConstant := first.(*ssa.Const)
+	right, rightConstant := second.(*ssa.Const)
+	return leftConstant && rightConstant && left.Value != nil && right.Value != nil &&
+		left.Value.Kind() == right.Value.Kind() && !constant.Compare(left.Value, token.EQL, right.Value)
 }
 
 func referenceValueType(t types.Type) bool {
@@ -247,8 +282,21 @@ func (c *zeroChecker) memoryMayReference(location address, t types.Type, storage
 	}
 	switch t.Underlying().(type) {
 	case *types.Pointer, *types.Interface, *types.Signature, *types.Slice, *types.Map:
-		if origin := c.possibleStoredReference(location, point); origin != nil {
-			return c.mayReferenceStorage(origin, storage, use, seen)
+		_, pointer := t.Underlying().(*types.Pointer)
+		_, allocated := location.root.(*ssa.Alloc)
+		// Direct local pointer slots can have several explicit origins.
+		// Walking alternatives for every field would consume the budget for
+		// the surrounding aggregate.
+		localPointerSlot := pointer && allocated && len(location.path) == 0
+		references := c.storedReferences(location, point, localPointerSlot)
+		for origin := range references.origins {
+			if c.mayReferenceStorage(origin, storage, use, seen) {
+				return true
+			}
+		}
+		if references.value != nil {
+			// A partial list of local origins cannot prove disjointness.
+			return localPointerSlot && !references.complete
 		}
 		if borrowedRoot(location.root) {
 			// An intervening borrowed write can make the origin uncertain

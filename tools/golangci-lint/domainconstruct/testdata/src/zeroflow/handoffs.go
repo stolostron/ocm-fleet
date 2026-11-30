@@ -4,7 +4,63 @@ import (
 	"errors"
 	"iter"
 	"sync"
+	"sync/atomic"
 )
+
+func GuardedReadAfterAtomicHandoff(raw string, valid ID) ID {
+	var start, done atomic.Bool
+	go clearAfterAtomicSignal(&raw, &start, &done)
+	if raw == "" {
+		start.Store(true)
+		return valid
+	}
+	start.Store(true)
+	if done.Load() {
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func GuardedReadPrivateDuringAtomicHandoff(raw string, valid ID) ID {
+	var start, done atomic.Bool
+	other := ""
+	go clearAfterAtomicSignal(&other, &start, &done)
+	if raw == "" {
+		start.Store(true)
+		return valid
+	}
+	start.Store(true)
+	if done.Load() {
+		return ID(raw)
+	}
+	return valid
+}
+
+func GuardedReadAfterAtomicFunction(raw string, valid ID) ID {
+	var start, done uint32
+	go func() {
+		for atomic.LoadUint32(&start) == 0 {
+		}
+		raw = ""
+		atomic.StoreUint32(&done, 1)
+	}()
+	if raw == "" {
+		atomic.StoreUint32(&start, 1)
+		return valid
+	}
+	atomic.StoreUint32(&start, 1)
+	if atomic.SwapUint32(&done, 0) == 1 {
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func clearAfterAtomicSignal(raw *string, start, done *atomic.Bool) {
+	for !start.Load() {
+	}
+	*raw = ""
+	done.Store(true)
+}
 
 func CollectionAfterHandoff(valid ID) []ID {
 	values := []ID{valid}

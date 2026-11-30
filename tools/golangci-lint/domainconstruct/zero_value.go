@@ -673,20 +673,10 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 				if pathPrefix(location.path, destination.path) && !slices.Contains(destination.path, -1) {
 					remaining := location.path[len(destination.path):]
 					problem := c.problem(store.Val, remaining, t, use, context, values)
-					if len(fields.paths) != 0 {
-						if problem == nil {
-							// The whole value's contract does not identify which fields
-							// were nonzero before the intervening field writes.
-							problem = c.conditionalProblem(t, reasonInputMayBeZero, context.use).
-								step("mutation", fields.latest, "a later field write can overwrite the nonzero contents")
-						} else if fields.possiblyNonzero {
-							problem = problem.uncertain()
-						}
+					if problem = c.afterFieldWrites(problem, fields, t, context.use); problem != nil {
+						return problem.step("assignment", store.Pos(), "assign to "+c.storageName(location.root, location.path))
 					}
-					if problem == nil {
-						return nil
-					}
-					return problem.step("assignment", store.Pos(), "assign to "+c.storageName(location.root, location.path))
+					return nil
 				}
 				if len(destination.path) <= len(location.path) && storagePathsOverlap(location.path, destination.path) {
 					remaining := location.path[len(destination.path):]
@@ -749,7 +739,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 			conditional := execution.conditional || asynchronous
 			pos := mutationPosition(call, before)
 			if !conditional && c.decoderInitializes(call, location, t, before, context) {
-				return nil
+				return c.afterFieldWrites(nil, fields, t, context.use)
 			}
 			if reason, _ := c.decoderInvalidation(call, mutationTarget{address: location}, t, before, context); reason != "" {
 				problem := c.failedResultProblem(t, reason, context.use, make(map[types.Type]valueUse))
@@ -822,6 +812,22 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 		}
 	}
 	return alternatives.problem()
+}
+
+func (c *zeroChecker) afterFieldWrites(problem *zeroProblem, fields fieldWrites, t types.Type, use valueUse) *zeroProblem {
+	if len(fields.paths) == 0 {
+		return problem
+	}
+	if problem == nil {
+		// A whole-value proof leaves the nonzero fields unknown. A later
+		// write can replace the fields that supported the proof.
+		return c.conditionalProblem(t, reasonInputMayBeZero, use).
+			step("mutation", fields.latest, "a later field write can overwrite the nonzero contents")
+	}
+	if fields.possiblyNonzero {
+		return problem.uncertain()
+	}
+	return problem
 }
 
 func mutationPosition(call ssa.CallInstruction, point flowPoint) token.Pos {

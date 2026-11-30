@@ -49,6 +49,12 @@ func ImportedFactories() {
 	renamed.AcceptIDs(renamed.FreshSlice[renamed.ID](2))      // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
 }
 
+func ImportedDiscardedError(valid LocalID, found bool) {
+	renamed.Accept(renamed.DiscardGenericError(valid, found))              // want "argument may be an empty zeroflow.ID"
+	renamed.Accept(renamed.DiscardGenericErrorInDeclaration(valid, found)) // want "argument may be an empty zeroflow.ID"
+	renamed.Accept(renamed.CheckGenericError(valid, found))
+}
+
 func ImportedBoxedFailure() {
 	payload, _ := renamed.StoredBoxedFailure()
 	renamed.AcceptAny(payload) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]Ref\""

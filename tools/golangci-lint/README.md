@@ -154,13 +154,15 @@ field, map field, or slice with accessible backing storage also exposes the
 representation, including through an explicit interface conversion. Straight-line
 local bindings retain the owner of a slice or map, including values from comma-ok
 map lookups and values boxed in a local interface. A named result retains its
-owner at a bare return. An `if` branch sees bindings created
-by its initializer and its own assignments. An outer binding survives a bare
-block or the join of an `if` statement when its owner stays the same along each
-path. Each specification in a local `var` group is bound before the next
-initializer is checked. A closure that reassigns a descriptor or takes its
-address can invalidate that binding. Read-only captures preserve the outer
-binding. Later assignments can establish new ones. Slice and map
+owner at a bare return. A bare block can rebind an outer variable. An `if`
+branch sees bindings from its initializer and its own assignments. A binding
+can protect a later write when either branch retains a protected owner. Each
+specification in a local `var` group is bound before the next initializer is
+checked. A closure body sees the aliases present at the literal. Reassigning
+a captured descriptor or taking its address can invalidate the outer binding.
+Read-only captures preserve it. Saving a pointer-receiver method value can
+implicitly take the address of a protected field and uses the same exposure
+check. Later assignments can establish new bindings. Slice and map
 conversions preserve the owner when they share the original storage. The owner
 check covers constrained slice views and exact generic pointers to protected
 arrays. A zero-capacity array view, a direct length or capacity observation,
@@ -274,7 +276,8 @@ value still produces a `domainzero` finding. Standard JSON field encoding skips
 an exact `json:"-"` field in a plain envelope. A tag like `json:"-,"` names the
 field `-`. Declared custom boundaries check the whole selected payload,
 including private fields. Default JSON object traversal applies the text codec
-to map keys. Custom boundaries use their declared codec for the keys as well.
+to map keys. Default JSON traversal of an empty array has no element codec
+requirement. Custom boundaries use their declared codec for the whole payload.
 Types with custom JSON or text encoding hooks retain whole-value checks,
 including when a pointer receiver can supply the hook. A field reached
 through an embedded pointer is addressable even when the outer value is passed
@@ -292,10 +295,13 @@ Decoder destinations accept zero output storage. A parameter selected for both
 encoding and decoding must already be valid. After the error is checked,
 the analyzer trusts a successfully decoded native root and its required
 members when the runtime destination establishes the tracked type's policy and
-other destinations cannot overwrite it. Merged destinations can establish that
-proof when they agree on the storage and runtime pointer type. An overlapping
-write through a merged pointer or a helper can invalidate the supplying slot's
-earlier origin. This includes writes through pointer-slot addresses boxed in an
+the outputs considered together preserve it. A variadic slot can establish
+initialization when it lies within the guaranteed argument length. Later
+field writes can invalidate an earlier whole-value decode proof. Merged
+destinations can establish that proof when they agree on the storage and
+runtime pointer type. An overlapping write through a merged pointer or a
+helper can invalidate the supplying slot's earlier origin. This includes
+writes through pointer-slot addresses boxed in an
 interface, possible appends to the slot's backing array, and handoffs that can
 reassign a captured pointer slot. A call can reach a slot through a selected
 closure or through an address previously published to shared storage. For a
@@ -637,15 +643,16 @@ individual slots, slice views, complete copies, append-based construction,
 and complete sequential fills using `range` or an
 index from zero to the length. A fill must assign every element on every back
 edge; a `continue` that skips an assignment or a `break` does not establish that
-contract. A complete fill also requires stable backing storage. Channel and
-recognized synchronization operations can hand control to another owner after
-a view has been published, including through a helper that stores it in a
-global or an insertion as a key or value into a global or borrowed map. The same
-sharing evidence can invalidate earlier writes to collection slots, a guarded read, pre-handoff
-`errors.Join` contents, and an iterator flag's earlier initialization. Later
-writes can reestablish validity in slots they
-replace. Guarded lengths and exact offsets narrow the backing range affected by
-a copy or clear.
+contract. A complete fill also requires stable backing storage. Channels and
+recognized synchronization operations, including atomic loads and
+read-modify-write operations, can hand control to another owner after a view
+has been published. Publication includes a helper that stores the view in a
+global or an insertion as a key or value into a global or borrowed map. The
+same sharing evidence can invalidate earlier writes to collection slots, a
+guarded read, pre-handoff `errors.Join` contents, and an iterator flag's
+earlier initialization. Later writes can reestablish validity in slots they
+replace. Guarded lengths and exact offsets narrow the backing range affected
+by a copy or clear.
 A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
@@ -662,7 +669,9 @@ even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
-assertions preserve that reachability. Exact indexed reads, including indices
+assertions and lookups of directly written local map values preserve that
+reachability. Direct local pointer slots can retain possible origins from multiple
+branches for mutation checks. Exact indexed reads, including indices
 fixed by a guard, check the selected field or converted type. Collection reads
 also check the field written at a dynamic index. A store through a
 branch-selected pointer checks the assigned value when an incoming address
@@ -683,8 +692,10 @@ defeat an exact length proof.
 
 Generic helper summaries retain zero factories, `*new(T)`, fresh `new(T)` and
 `make([]T, n)` results, simple struct construction, and forwarding until the call
-provides concrete types. Instantiations with valid-zero types remain valid;
-instantiations with required domain values must initialize them before use.
+provides concrete types. A wrapper that explicitly discards an error can
+expose a known zero result from the failed call. The instantiated type
+determines whether a zero result is usable. Required domain values must be
+initialized before use.
 A known fractional argument can truncate to zero at a generic integer
 conversion. An empty byte or rune slice produces an empty string through a generic
 conversion. Local and imported helpers receive the same checks. A constructor

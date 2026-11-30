@@ -94,12 +94,51 @@ func WriteUnchangedAliasesAfterBlocks(record Record, enabled bool) {
 	keys[0] = 1 // want "modify protection.Record through NewRecord"
 }
 
+func WriteAfterConditionalRebind(record Record, detach bool) {
+	items := []int{1}
+	{
+		items = record.items
+	}
+	if detach {
+		items = []int{2}
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterConditionalAttachment(record Record, attach bool) {
+	items := []int{1}
+	if attach {
+		items = record.items
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterSelectingOwner(record Record, alternate LinkedRecord, choose bool) {
+	var items []int
+	if choose {
+		items = record.items
+	} else {
+		items = alternate.groups["active"]
+	}
+	items[0] = 7 // want "modify protection.(Record|LinkedRecord) through New(Record|LinkedRecord)"
+}
+
 func WriteAfterIndependentRebind(record Record, enabled bool) {
 	items := record.items
 	if enabled {
 		items = []int{1}
 	} else {
 		items = []int{2}
+	}
+	items[0] = 7
+}
+
+func WriteAfterReturningBranch(record Record, skip bool) {
+	items := record.items
+	if skip {
+		return
+	} else {
+		items = []int{1}
 	}
 	items[0] = 7
 }
@@ -204,6 +243,16 @@ func ForgetAliasesThatAClosureCanRebind(record Record) {
 	items[0] = 7
 }
 
+func WriteCapturedAliasBeforeRebind(record Record) {
+	items := record.items
+	func() {
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+		items = []int{1}
+		items[0] = 8
+	}()
+	items[0] = 9
+}
+
 func TrackAliasAfterAddressTaking(record Record) {
 	items := record.items
 	unrelated := []int{1}
@@ -222,6 +271,24 @@ func CheckEachVariableInitializer(record Record) {
 
 type itemView []int
 type keyView map[int]int
+
+func (items *itemView) reset() { *items = nil }
+
+//domain:constructors newResettableRecord
+type resettableRecord struct{ items itemView } // want resettableRecord:"requires constructors"
+
+func newResettableRecord(items itemView) resettableRecord { return resettableRecord{items} }
+
+func CaptureProtectedMethodValue(record *resettableRecord) {
+	reset := record.items.reset // want "do not expose mutable contents of protection.resettableRecord"
+	reset()
+}
+
+func CaptureDetachedMethodValue(record *resettableRecord) {
+	items := slices.Clone(record.items)
+	reset := items.reset
+	reset()
+}
 
 func ModifyThroughStorageConversions(record Record) {
 	itemView(record.items)[0] = 7   // want "modify protection.Record through NewRecord"

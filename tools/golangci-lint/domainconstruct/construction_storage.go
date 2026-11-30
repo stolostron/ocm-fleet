@@ -7,11 +7,8 @@ import (
 	"maps"
 )
 
-// Check straight-line alias bindings and retain them on entry to a bare block
-// or if branch. Keep an outer binding when it survives the scope unchanged.
+// Check bindings in source order. A nested block can rebind outer variables.
 func (c *checker) checkBlock(block *ast.BlockStmt, ancestors []ast.Node) {
-	outer := c.storageAliases
-	c.storageAliases = maps.Clone(outer)
 	ancestors = append(ancestors, block)
 	for _, statement := range block.List {
 		switch statement := statement.(type) {
@@ -29,17 +26,18 @@ func (c *checker) checkBlock(block *ast.BlockStmt, ancestors []ast.Node) {
 			*ast.ReturnStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt,
 			*ast.BlockStmt, *ast.IfStmt:
 		default:
+			// Loops, switches, and branches outside an if have no local join.
 			clear(c.storageAliases)
+			c.walk(statement, ancestors)
+			clear(c.storageAliases)
+			continue
 		}
 		c.walkStorageStatement(statement, ancestors)
 	}
-	retainUnchangedAliases(outer, c.storageAliases)
-	c.storageAliases = outer
+	c.leaveStorageScope(block)
 }
 
 func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
-	outer := c.storageAliases
-	c.storageAliases = maps.Clone(outer)
 	ancestors = append(ancestors, statement)
 	if statement.Init != nil {
 		c.walkStorageStatement(statement.Init, ancestors)
@@ -48,20 +46,33 @@ func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
 	elseAliases := c.storageAliases
 	c.storageAliases = maps.Clone(elseAliases)
 	c.checkBlock(statement.Body, ancestors)
-	retainUnchangedAliases(outer, c.storageAliases)
+	thenAliases := c.storageAliases
+	if endsWithReturn(statement.Body) {
+		thenAliases = nil
+	}
 
 	c.storageAliases = elseAliases
 	if statement.Else != nil {
 		c.walk(statement.Else, ancestors)
+		if block, ok := statement.Else.(*ast.BlockStmt); ok && endsWithReturn(block) {
+			c.storageAliases = nil
+		}
 	}
-	retainUnchangedAliases(outer, c.storageAliases)
-	c.storageAliases = outer
+	// Each binding already identifies an unapproved owner. One such owner
+	// suffices for a diagnostic when either branch can reach it.
+	if c.storageAliases == nil {
+		c.storageAliases = thenAliases
+	} else {
+		maps.Copy(c.storageAliases, thenAliases)
+	}
+	c.leaveStorageScope(statement)
 }
 
-// A closure may execute after an outer binding changes. Check its body with
-// fresh bindings, and invalidate only outer descriptors the closure can replace.
+// Check the body using bindings at the literal, including writes before a
+// rebind. The closure can also invalidate outer descriptors it can replace.
 func (c *checker) checkClosure(literal *ast.FuncLit, ancestors []ast.Node) {
 	outer := c.storageAliases
+	c.storageAliases = maps.Clone(outer)
 	forget := func(expr ast.Expr) {
 		if name, ok := ast.Unparen(expr).(*ast.Ident); ok {
 			delete(outer, c.localStorageVariable(name))
@@ -82,19 +93,32 @@ func (c *checker) checkClosure(literal *ast.FuncLit, ancestors []ast.Node) {
 			}
 		}
 	}
-	c.storageAliases = nil
 	ancestors = append(ancestors, literal)
 	c.walk(literal.Type, ancestors)
 	c.walk(literal.Body, ancestors)
 	c.storageAliases = outer
 }
 
-func retainUnchangedAliases(outer, remaining map[*types.Var]*policy) {
-	for variable, owner := range outer {
-		if remaining[variable] != owner {
-			delete(outer, variable)
+func (c *checker) leaveStorageScope(node ast.Node) {
+	scope := c.pass.TypesInfo.Scopes[node]
+	if scope == nil {
+		// The type checker associates a function body's scope with its type.
+		c.storageAliases = nil
+		return
+	}
+	for variable := range c.storageAliases {
+		if variable.Parent() == scope {
+			delete(c.storageAliases, variable)
 		}
 	}
+}
+
+func endsWithReturn(block *ast.BlockStmt) bool {
+	if len(block.List) == 0 {
+		return false
+	}
+	_, returns := block.List[len(block.List)-1].(*ast.ReturnStmt)
+	return returns
 }
 
 func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node) {

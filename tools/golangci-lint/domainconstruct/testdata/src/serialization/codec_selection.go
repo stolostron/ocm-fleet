@@ -70,6 +70,21 @@ func EncodeBoxedArrayElement(bad encodingvalues.Unsupported) {
 	json.Marshal(([2]any{bad, "plain"})[1])
 }
 
+func JSONCodecForEmptyArray(data []byte, value encodingvalues.Unsupported) {
+	var empty [0]encodingvalues.Unsupported
+	json.Marshal(empty)
+	json.Unmarshal(data, &empty)
+	json.Marshal([1]encodingvalues.Unsupported{value}) // want "does not declare json serialization"
+	var full [1]encodingvalues.Unsupported
+	json.Unmarshal(data, &full) // want "does not declare json serialization"
+	encodeArrayLength(empty)    // want "does not declare json serialization"
+}
+
+//domain:boundary json encode=value
+func encodeArrayLength(value [0]encodingvalues.Unsupported) ([]byte, error) {
+	return json.Marshal(struct{ Length int }{Length: len(value)})
+}
+
 func EncodeWithoutSQLValue(db *sql.DB, value encodingvalues.ScanOnly) {
 	db.Exec("SELECT ?", value) // want "does not declare sql serialization"
 }
