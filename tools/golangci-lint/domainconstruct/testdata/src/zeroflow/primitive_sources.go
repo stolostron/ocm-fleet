@@ -1,5 +1,29 @@
 package zeroflow
 
+//domain:constructors NewAssertedID
+type AssertedID string
+
+func NewAssertedID(box any) AssertedID {
+	return AssertedID(box.(string)) // want "empty zeroflow.AssertedID"
+}
+
+func CheckedRawAssertion(box any, valid ID) ID {
+	if raw, ok := box.(string); ok {
+		return ID(raw) // want "empty zeroflow.ID"
+	}
+	return valid
+}
+
+func GuardedRawAssertion(box any, valid ID) ID {
+	raw := box.(string)
+	if raw != "" {
+		return ID(raw)
+	}
+	return valid
+}
+
+func DirectDomainAssertion(box any) ID { return box.(ID) }
+
 func CheckedRawLookup(values map[string]string, use func(ID)) {
 	if raw, ok := values["key"]; ok {
 		use(ID(raw)) // want "argument may be an empty zeroflow.ID"

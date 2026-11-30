@@ -22,6 +22,26 @@ func WriteLocalMapAlias(record Record) {
 	keys[0] = 2
 }
 
+//domain:constructors NewLinkedRecord
+type LinkedRecord struct { // want LinkedRecord:"requires constructors"
+	groups map[string][]int
+	value  *int
+}
+
+func NewLinkedRecord() LinkedRecord { return LinkedRecord{} }
+
+func WriteAliasFromCheckedMapLookup(record LinkedRecord) {
+	if items, ok := record.groups["active"]; ok {
+		items[0] = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+}
+
+func WriteIndependentMapValue(groups map[string][]int) {
+	if items, ok := groups["active"]; ok {
+		items[0] = 7
+	}
+}
+
 func WriteAliasesInsideBlocks(record Record, enabled bool) {
 	items := record.items
 	{
@@ -102,6 +122,14 @@ func SwapLocalAliases(record Record) {
 	independent[0] = 2 // want "modify protection.Record through NewRecord"
 }
 
+func LastAssignmentWinsForRepeatedTarget(record Record) {
+	items := make([]int, 1)
+	items, items = record.items, make([]int, 1)
+	items[0] = 7
+	items, items = make([]int, 1), record.items
+	items[0] = 8 // want "modify protection.Record through NewRecord"
+}
+
 func ReturnLocalAlias(record Record) []int {
 	items := record.items
 	return items // want "do not expose mutable contents of protection.Record"
@@ -110,6 +138,25 @@ func ReturnLocalAlias(record Record) []int {
 func ReturnBoxedAliases(record Record) (any, any) {
 	return any(record.items), any(any(record.keys)) // want "do not expose mutable contents of protection.Record" "do not expose mutable contents of protection.Record"
 }
+
+func ReturnLocalBoxedAliases(record Record) (any, any) {
+	type box any
+	items := any(record.items)
+	var keys box = record.keys
+	return items, keys // want "do not expose mutable contents of protection.Record" "do not expose mutable contents of protection.Record"
+}
+
+func ReturnReboundLocalBox(record Record) any {
+	items := any(record.items)
+	items = slices.Clone(record.items)
+	return items
+}
+
+func ReturnOwnedPointer(record LinkedRecord) *int {
+	return record.value // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
+func ReturnIndependentPointer(pointer *int) *int { return pointer }
 
 func ReturnIndependentBoxedStorage(record Record) (any, any) {
 	return any(record.items[:0:0]), any(maps.Clone(record.keys))

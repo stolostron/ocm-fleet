@@ -149,11 +149,12 @@ literals use their common signature or element types. Exact constraints
 retain the construction policy of the constrained type.
 Writing through an embedded field or exposing a pointer to it requires
 permission from its protected owners. Replacing an existing nested value
-requires permission from its enclosing owners. Returning a protected map field,
-slice field, or slice view with accessible backing storage also exposes the
+requires permission from its enclosing owners. Returning a protected pointer
+field, map field, or slice with accessible backing storage also exposes the
 representation, including through an explicit interface conversion. Straight-line
-local bindings of a slice or map retain that ownership within their block,
-including named results at a bare return. An `if` branch sees bindings created
+local bindings retain the owner of a slice or map, including values from comma-ok
+map lookups and values boxed in a local interface. A named result retains its
+owner at a bare return. An `if` branch sees bindings created
 by its initializer and its own assignments. An outer binding survives a bare
 block or the join of an `if` statement when its owner stays the same along each
 path. Each specification in a local `var` group is bound before the next
@@ -163,17 +164,20 @@ binding. Later assignments can establish new ones. Slice and map
 conversions preserve the owner when they share the original storage. The owner
 check covers constrained slice views and exact generic pointers to protected
 arrays. A zero-capacity array view, a direct length or capacity observation,
-and copying scalar elements into another slice keep the array private. Converting a protected slice to a nonempty array pointer exposes the
-same storage. Rebinding a local to fresh storage clears its prior owner.
+and copying scalar elements into another slice keep the array private. Converting
+a protected slice to a nonempty array pointer exposes the same storage. Rebinding
+a local to fresh storage clears its prior owner.
 Appending into reusable capacity can modify protected storage. A full slice
 expression forces allocation when it leaves less spare capacity than the
-append needs. Read-only slice views are allowed as inputs to `len` and as
-sources of `copy`.
+append needs, including after a slice conversion. A copy from a proven empty
+source writes no elements. Read-only slice views are allowed as inputs to `len`
+and as sources of `copy`.
 Simple generic helpers that convert a raw argument into a protected
 type are checked at their instantiated calls, including imported helpers.
 Retained conversions use their instantiated targets even when the final result
 has another type or is boxed into an interface. Field reads through conversions
-between structs with the same layout retain the original field sources.
+between structs with the same layout and fixed reads from array literals retain
+their sources.
 The checks include conversions returned on a known failure or absence path.
 Calls to approved constructors remain ordinary Go calls; the checker does not
 prove their validation logic correct.
@@ -269,7 +273,8 @@ Encoding inputs are valid-value consumers, so encoding an uninitialized domain
 value still produces a `domainzero` finding. Standard JSON field encoding skips
 an exact `json:"-"` field in a plain envelope. A tag like `json:"-,"` names the
 field `-`. Declared custom boundaries check the whole selected payload,
-including private fields.
+including private fields. Default JSON object traversal applies the text codec
+to map keys. Custom boundaries use their declared codec for the keys as well.
 Types with custom JSON or text encoding hooks retain whole-value checks,
 including when a pointer receiver can supply the hook. A field reached
 through an embedded pointer is addressable even when the outer value is passed
@@ -301,9 +306,10 @@ A custom `UnmarshalJSON` hook or a text decoder for quoted input can write
 fields omitted by default JSON decoding, so its destination gets a whole-value
 codec check. For a nested struct value, the decoder takes the address to find
 a pointer-only hook when the struct type is named. Default JSON decoding replaces non-pointer and nil pointer
-interface payloads. It can
-follow an existing non-nil pointer in an interface or pointer slot. Its pointee
-is a possible write target because inputs such as `null` can replace the slot.
+interface payloads. It can follow an existing non-nil pointer in an interface
+or pointer slot. The checker can retain a bounded set of pointers stored on
+different local branches as possible write targets. Inputs such as `null` can
+replace the slot.
 A defined pointer such as `type P *ID` can bypass a decoder declared on
 `*ID`. An ordinary pointer and an alias for it retain the decoder.
 Default JSON decoding of a base64 string into a slice of protected byte values
@@ -581,8 +587,10 @@ result/error rules as ordinary returns.
 Outside a declared absence path, a zero payload requires a provably non-nil error.
 The checker recognizes branch
 conditions, `errors.New`, `fmt.Errorf`, and `errors.Join` when local argument
-contents establish its nilness. It infers non-nil package sentinels from their
-initialization and checks for writes and address escapes, including implicit
+contents establish its nilness. A non-nil element proves a non-nil join when
+the slice includes that element on every path and later writes preserve it.
+The checker infers non-nil package sentinels from their initialization and
+checks for writes and address escapes, including implicit
 address-taking by pointer methods. Reassigning or exposing an imported sentinel's
 address is a diagnostic. The checker also infers small error wrappers from their
 bodies, including nil-preserving wrappers, and carries their
@@ -602,7 +610,8 @@ earlier cleanup effects. A reachable conditional write of a known zero can
 make a value possibly zero. Map lookups, channel receives, and comma-ok type
 assertions need their successful `ok` check when they can otherwise introduce
 an invalid zero. An `ok` check establishes presence for map lookups and open
-channel receives. Raw payloads still need their own domain construction.
+channel receives. An assertion to a raw type still needs a validity check
+before conversion to a domain type, including at a constructor's return.
 
 A checked or forwarded error can retain its original result guard through local
 branch merges. For example, `if err != nil { err = fmt.Errorf("lookup: %w", err) }`
@@ -643,16 +652,21 @@ slice. A copy whose source length varies replaces earlier values only in the
 prefix written by every feasible source. This covers direct branch joins and
 summarized slice allocations. A field written by a copy or by append into spare
 capacity is traced to its source at the write. An append with an uncertain source
-length can write into available spare capacity. When the append may allocate,
-its possible writes cannot establish initialization on the original storage.
+length can write into available spare capacity. When reuse and allocation are
+both possible, the checker observes the copied prefix at the append and the
+shared storage at the later use. Only guaranteed writes establish
+initialization on the original storage.
 An allocating append provides a minimum capacity equal to its result length.
 A subsequent append into a shortened view can therefore prove an overwrite,
 even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. Reference-typed results of a call, including individual
-results of a tuple, can share storage with the arguments. Exact indexed reads
-check the selected field or converted type, including possible writes from dynamic
-indices. Collection reads also check the field written at a dynamic index.
+results of a tuple, can share storage with the arguments. Reference-valued
+assertions preserve that reachability. Exact indexed reads, including indices
+fixed by a guard, check the selected field or converted type. Collection reads
+also check the field written at a dynamic index. A store through a
+branch-selected pointer checks the assigned value when an incoming address
+can refer to caller-owned storage.
 Parsing each element and checking its error before continuing is supported, including
 assigning the result to its slot before checking the error.
 Map writes check both keys and values; missing reads still need `ok` when zero
@@ -661,9 +675,11 @@ Local and imported helper contracts preserve a returned slice's length when
 its body establishes a stable parameter or constant length. Length bounds that
 hold only on success require the caller to establish the corresponding error
 or presence check. A header fact established across all return paths applies
-regardless of status. Element writes and unrelated cursor updates do not change
-that contract. Conditional allocation, header reassignment, address escapes,
-captured headers, and deferred recovery can defeat an exact length proof.
+regardless of status. A direct header assignment can establish a replacement
+length when it precedes every return. Element writes and unrelated cursor
+updates preserve the existing length. Conditional allocation, header
+reassignment, address escapes, captured headers, and deferred recovery can
+defeat an exact length proof.
 
 Generic helper summaries retain zero factories, `*new(T)`, fresh `new(T)` and
 `make([]T, n)` results, simple struct construction, and forwarding until the call
@@ -710,7 +726,8 @@ Compiler-generated iterator yields have a bounded local summary for paired
 returns and initialization proved by a checked flag. The flag must describe the
 current invocation when the iterator runs in a loop. The proof requires the
 yield to control the flag and the iterator to have no independent path to the
-target storage. Ordinary callbacks use
+target storage. Publishing the flag before the call can invalidate the proof
+even after a local reset. Ordinary callbacks use
 the general mutation rules. Copies made before mutation retain their state, and
 a later explicit zero assignment remains invalid. Length relationships beyond the
 simple helper contracts above are not inferred. Error factories whose non-nil

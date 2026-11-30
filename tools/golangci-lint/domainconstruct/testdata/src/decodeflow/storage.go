@@ -8,6 +8,67 @@ import (
 	"encodingvalues"
 )
 
+func DecodeThroughNamedInterface(data []byte) (encodingvalues.ID, error) {
+	type box any
+	var id encodingvalues.ID
+	out := box(&id)
+	if err := json.Unmarshal(data, out); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+//domain:constructors NewConditionalDecodeID
+type ConditionalDecodeID string
+
+func NewConditionalDecodeID(separate bool) (ConditionalDecodeID, error) {
+	id := ConditionalDecodeID("valid")
+	var other string
+	out := any((*string)(&id))
+	if separate {
+		out = &other
+	}
+	if err := json.Unmarshal([]byte(`""`), &out); err != nil {
+		return "", err
+	}
+	return id, nil // want "return may produce an empty decodeflow.ConditionalDecodeID"
+}
+
+func DecodeWithUnresolvedSlotBranch(valid encodingvalues.ID, other any, separate bool) (encodingvalues.ID, error) {
+	out := any((*string)(&valid))
+	if separate {
+		out = other
+	}
+	if err := json.Unmarshal([]byte(`""`), &out); err != nil {
+		return "", err
+	}
+	return valid, nil // want "return may produce an empty encodingvalues.ID"
+}
+
+func DecodeWithDisjointSlotBranches(valid encodingvalues.ID, choose bool) (encodingvalues.ID, error) {
+	var first, second string
+	out := any(&first)
+	if choose {
+		out = &second
+	}
+	if err := json.Unmarshal([]byte(`""`), &out); err != nil {
+		return "", err
+	}
+	return valid, nil
+}
+
+func DecodeWithConditionalSlotCannotInitialize(data []byte, choose bool, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	var id encodingvalues.ID
+	out := any(&id)
+	if choose {
+		out = &valid
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", err
+	}
+	return id, nil // want "return .* an empty encodingvalues.ID"
+}
+
 func AppendingAtCapacityKeepsDecoderDestination(data []byte, more []*encodingvalues.ID) (encodingvalues.ID, error) {
 	var id encodingvalues.ID
 	slots := []*encodingvalues.ID{&id}

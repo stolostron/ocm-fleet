@@ -13,8 +13,13 @@ import (
 func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 	if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok {
 		switch builtin.Name() {
-		case "clear", "copy", "delete":
+		case "clear", "delete":
 			c.checkWrite(call.Args[0], ancestors)
+			return
+		case "copy":
+			if !c.emptyTransferSource(call.Args[1]) {
+				c.checkWrite(call.Args[0], ancestors)
+			}
 			return
 		case "append":
 			if c.appendMayWrite(call) {
@@ -49,7 +54,7 @@ func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 		return false // A tuple has no directly selected destination.
 	}
 	info := c.pass.TypesInfo
-	if view, ok := ast.Unparen(call.Args[0]).(*ast.SliceExpr); ok && view.Max != nil {
+	if view, ok := c.withoutStorageConversions(call.Args[0]).(*ast.SliceExpr); ok && view.Max != nil {
 		high, max := info.Types[view.High].Value, info.Types[view.Max].Value
 		if high != nil && max != nil {
 			if constant.Compare(high, token.EQL, max) {
@@ -69,14 +74,12 @@ func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 			return false
 		}
 	}
-	if call.Ellipsis.IsValid() {
-		values := ast.Unparen(call.Args[1])
-		if literal, ok := values.(*ast.CompositeLit); ok && len(literal.Elts) == 0 {
-			return false
-		}
-		return !c.isZero(values)
-	}
-	return true
+	return !call.Ellipsis.IsValid() || !c.emptyTransferSource(call.Args[1])
+}
+
+func (c *checker) emptyTransferSource(value ast.Expr) bool {
+	literal, isLiteral := ast.Unparen(value).(*ast.CompositeLit)
+	return isLiteral && len(literal.Elts) == 0 || c.isZero(value)
 }
 
 func (c *checker) checkSend(statement *ast.SendStmt, ancestors []ast.Node) {
@@ -121,19 +124,7 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 }
 
 func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
-	operand := value
-	// Explicit interface conversion preserves the slice or map descriptor.
-	for {
-		call, ok := ast.Unparen(operand).(*ast.CallExpr)
-		if !ok || len(call.Args) != 1 || !c.pass.TypesInfo.Types[call.Fun].IsType() {
-			break
-		}
-		if _, boxed := operandUnderlying(c.pass.TypesInfo.TypeOf(call)).(*types.Interface); !boxed {
-			break
-		}
-		operand = call.Args[0]
-	}
-	if base := c.mutableStorageBase(operand); base != nil {
+	if base := c.mutableStorageBase(value); base != nil {
 		if p := c.unapprovedOwner(base, ancestors); p != nil {
 			c.reportProtected(value, p, "domainconstruct.mutable-exposure", "return", "mutable-contents",
 				"do not expose mutable contents of "+p.name)
@@ -143,30 +134,42 @@ func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
 
 func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 	info := c.pass.TypesInfo
+	value = ast.Unparen(value)
+	// Explicit boxing keeps the backing storage. A local interface can also
+	// carry a previously tracked owner.
+	for interfaceValueType(info.TypeOf(value)) {
+		if local, ok := value.(*ast.Ident); ok {
+			return local
+		}
+		call, ok := value.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 || !info.Types[call.Fun].IsType() {
+			return nil
+		}
+		value = ast.Unparen(call.Args[0])
+	}
 	switch operandUnderlying(info.TypeOf(value)).(type) {
+	case *types.Pointer:
+		if field, ok := value.(*ast.SelectorExpr); ok {
+			return field
+		}
+		return nil
 	case *types.Slice, *types.Map:
 	default:
 		return nil
 	}
 	for {
-		switch base := ast.Unparen(value).(type) {
-		case *ast.SliceExpr:
-			if _, slice := operandUnderlying(info.TypeOf(base.X)).(*types.Slice); !slice {
-				return nil // Slicing a protected array is already checked at the expression.
-			}
-			if c.emptyCapacity(base) {
-				return nil
-			}
-			value = base.X
-		case *ast.CallExpr:
-			if source := c.storageConversionSource(base); source != nil {
-				value = source
-				continue
-			}
-			return base
-		default:
-			return base
+		value = c.withoutStorageConversions(value)
+		view, ok := value.(*ast.SliceExpr)
+		if !ok {
+			return value
 		}
+		if _, slice := operandUnderlying(info.TypeOf(view.X)).(*types.Slice); !slice {
+			return nil // Slicing a protected array is already checked at the expression.
+		}
+		if c.emptyCapacity(view) {
+			return nil
+		}
+		value = view.X
 	}
 }
 

@@ -210,6 +210,18 @@ func IteratorAfterHandoffReset(values iter.Seq[ID], work chan<- *bool, ack <-cha
 		id, found = value, true
 	}
 	if found {
+		use(id) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
+func IteratorWithPrivateFlagAfterSynchronization(values iter.Seq[ID], ready <-chan struct{}, use func(ID)) {
+	var id ID
+	found := false
+	<-ready
+	for value := range values {
+		id, found = value, true
+	}
+	if found {
 		use(id)
 	}
 }

@@ -46,10 +46,11 @@ func TestRepeatedMutationReachabilityAllocations(t *testing.T) {
 func TestMutationTargetsStayIndependent(t *testing.T) {
 	function := buildFlowFunction(t, `package flow
 type Record struct { First, Second string }
-func run(mutate func(...any), keep func(*Record, *[2]string)) {
+func inspect(record *Record, elements *[2]string) { _, _ = record.First, elements[0] }
+func run(mutate func(...any)) {
   var record Record
   var elements [2]string
-  keep(&record, &elements)
+  inspect(&record, &elements)
   mutate(&record.First)
   mutate(&elements[1])
 }`)
@@ -110,9 +111,10 @@ func mutationAcrossJoins(t testing.TB) (*zeroChecker, *ssa.Alloc, *ssa.Call) {
 	t.Helper()
 	var source strings.Builder
 	source.WriteString(`package flow
-func run(keep func(*string), invoke func(...any), mark func(int), flags []bool) {
+func inspect(raw *string) { _ = *raw }
+func run(invoke func(...any), mark func(int), flags []bool) {
   var raw, other string
-  keep(&raw)
+  inspect(&raw)
   destinations := []any{&other}
 `)
 	// Side effects preserve the joins in SSA. A path-by-path traversal would

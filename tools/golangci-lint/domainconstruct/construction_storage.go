@@ -119,13 +119,30 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 		if variable == nil {
 			continue
 		}
+		var source ast.Expr
+		switch {
+		case len(sources) == count:
+			source = sources[index]
+		case index == 0 && count == 2 && len(sources) == 1:
+			// A comma-ok lookup's type is a tuple. Its first result can still
+			// share the storage of a slice or map held by the outer map.
+			if lookup, ok := ast.Unparen(sources[0]).(*ast.IndexExpr); ok {
+				if _, mapping := operandUnderlying(c.pass.TypesInfo.TypeOf(lookup.X)).(*types.Map); mapping {
+					switch operandUnderlying(variable.Type()).(type) {
+					case *types.Slice, *types.Map:
+						source = lookup.X
+					}
+				}
+			}
+		}
 		var owner *policy
-		if len(sources) == count {
-			if base := c.mutableStorageBase(sources[index]); base != nil {
+		if source != nil {
+			if base := c.mutableStorageBase(source); base != nil {
 				owner = c.unapprovedOwner(base, ancestors)
 			}
 		}
-		if owner != nil || c.storageAliases[variable] != nil {
+		// An independent value can clear an owner queued for an earlier target.
+		if owner != nil || c.storageAliases[variable] != nil || len(updates) != 0 {
 			updates = append(updates, binding{variable, owner})
 		}
 	}
@@ -148,10 +165,25 @@ func (c *checker) localStorageVariable(identifier *ast.Ident) *types.Var {
 		return nil
 	}
 	switch operandUnderlying(variable.Type()).(type) {
-	case *types.Slice, *types.Map:
+	case *types.Slice, *types.Map, *types.Interface:
 		return variable
 	}
 	return nil
+}
+
+func (c *checker) withoutStorageConversions(value ast.Expr) ast.Expr {
+	for {
+		value = ast.Unparen(value)
+		call, ok := value.(*ast.CallExpr)
+		if !ok {
+			return value
+		}
+		source := c.storageConversionSource(call)
+		if source == nil {
+			return value
+		}
+		value = source
+	}
 }
 
 // A conversion between slice types or map types preserves the storage.

@@ -68,7 +68,7 @@ func TestContractInferenceBounds(t *testing.T) {
 						source := contract.Sources[0].Value
 						for depth := range 8 {
 							if source.Kind != sourceFields || len(source.Values) != 1 {
-								t.Fatalf("field source lost at depth %d: %+v", depth, source)
+								return nil, fmt.Errorf("field source lost at depth %d: %+v", depth, source)
 							}
 							source = source.Values[0]
 						}

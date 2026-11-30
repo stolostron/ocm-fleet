@@ -200,6 +200,13 @@ func (c *zeroChecker) collectionProblem(value ssa.Value, point flowPoint, contex
 	}
 	if call, ok := value.(*ssa.Call); ok {
 		if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "append" {
+			if effect, known := c.appendEffect(&call.Call, context); known && effect.backing == appendMayAllocate {
+				// An allocating append copies the prefix before any later repairs.
+				if problem := c.collectionAtProblem(effect.before, instructionPoint(call), point, context,
+					seen, nil, make(map[collectionVisit]bool)); problem != nil {
+					return problem.uncertain()
+				}
+			}
 			for _, argument := range call.Call.Args {
 				if problem := c.problem(argument, nil, argument.Type(), point, context, seen); problem != nil {
 					return problem
@@ -233,7 +240,11 @@ func (c *zeroChecker) elementAtProblem(value, index ssa.Value, projection []int,
 	defer delete(seen, visit)
 	if view, ok := c.collectionOfIn(value, context); ok {
 		view = boundedView(view, context)
-		if offset, known := integerValue(index); known {
+		offset, known := integerValue(index)
+		if !known {
+			offset, known = guardedInteger(index, context)
+		}
+		if known {
 			view.start += offset
 			view.end, view.shortestEnd = view.start+1, nil
 			if !view.dynamicStart && (len(projection) != 0 || !types.Identical(t, view.element)) {

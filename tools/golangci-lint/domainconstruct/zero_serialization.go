@@ -256,6 +256,10 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		return c.decodeDestinations(value.X, point, defaultJSON, seen)
 	case *ssa.ChangeInterface:
 		return c.decodeDestinations(value.X, point, defaultJSON, seen)
+	case *ssa.ChangeType:
+		if interfaceValueType(value.Type()) && interfaceValueType(value.X.Type()) {
+			return c.decodeDestinations(value.X, point, defaultJSON, seen)
+		}
 	case *ssa.Phi:
 		var destinations []decodeDestination
 		agree := true
@@ -293,12 +297,17 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		_, pointerSlot := pointer.Elem().Underlying().(*types.Pointer)
 		if defaultJSON && (boxed || pointerSlot) {
 			if location, known := c.collectionAddress(value); known {
-				origin := c.possibleStoredReference(location, point)
-				for _, nested := range c.decodeDestinations(origin, point, defaultJSON, seen) {
-					// JSON may follow a stored pointer or replace the slot itself,
-					// for example when the input is null.
-					nested.exact = false
-					destinations = append(destinations, nested)
+				origins, exact := c.possibleStoredReferences(location, point)
+				if !exact {
+					destinations = append(destinations, decodeDestination{})
+				}
+				for _, origin := range origins {
+					for _, nested := range c.decodeDestinations(origin, point, defaultJSON, seen) {
+						// JSON may follow a stored pointer or replace the slot itself,
+						// for example when the input is null.
+						nested.exact = false
+						destinations = append(destinations, nested)
+					}
 				}
 			}
 		}

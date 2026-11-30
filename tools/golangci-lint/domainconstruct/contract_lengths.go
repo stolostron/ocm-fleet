@@ -55,7 +55,11 @@ func (b *contractBuilder) inferLengths(object *types.Func, declaration *ast.Func
 		case *ast.AssignStmt:
 			if len(statement.Rhs) == len(statement.Lhs) {
 				for _, target := range statement.Lhs {
-					if variable, ok := expressionObject(b.pass.TypesInfo, target).(*types.Var); ok {
+					identifier, ok := ast.Unparen(target).(*ast.Ident)
+					if !ok {
+						continue
+					}
+					if variable, ok := expressionObject(b.pass.TypesInfo, identifier).(*types.Var); ok {
 						e.initializes[variable] = true
 					}
 				}

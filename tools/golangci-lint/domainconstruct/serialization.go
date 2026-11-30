@@ -309,7 +309,8 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 		return c.encodingProblem(shape.Elem(), operand, seen)
 	case *types.Map:
 		key := operand
-		if codec == "json" {
+		defaultJSONKeys := codec == "json" && operand.use.json()
+		if defaultJSONKeys {
 			key.codec, key.use = "text", wholeValue
 			if operand.defaultJSONDecode {
 				keyPointer := types.NewPointer(shape.Key())
@@ -327,7 +328,7 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 			problem.path = fieldPath("[key]", problem.path)
 			return problem
 		}
-		if codec == "json" && c.policies.lookup(shape.Key()) != nil {
+		if defaultJSONKeys && c.policies.lookup(shape.Key()) != nil {
 			if key, basic := shape.Key().Underlying().(*types.Basic); basic && key.Info()&types.IsString != 0 {
 				return &serializationProblem{typ: shape.Key(), path: "[key]", codec: codec, reason: "json-string-map-key"}
 			}

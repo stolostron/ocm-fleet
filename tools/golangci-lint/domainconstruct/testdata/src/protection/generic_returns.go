@@ -11,6 +11,18 @@ func ForwardedConstruction(raw int) {
 	_, _ = forwardPresence[Count](raw) // want "construct protection.Count through NewCount"
 }
 
+func convertThroughArray[T ~int](raw int) T { return [1]T{T(raw)}[0] }
+
+func convertThroughKeyedArray[T ~int](raw int) T { return [2]T{1: T(raw)}[1] }
+
+func copyThroughArray[T ~int](value T) T { return [1]T{value}[0] }
+
+func FixedArrayIndexConstruction(raw int, count Count) {
+	_ = convertThroughArray[Count](raw)       // want "construct protection.Count through NewCount"
+	_ = convertThroughKeyedArray[Count](raw)  // want "construct protection.Count through NewCount"
+	_ = copyThroughArray[Count](count)
+}
+
 func useRejected[T ~int](raw int) (T, error) {
 	return T(raw), errors.New("failure")
 }

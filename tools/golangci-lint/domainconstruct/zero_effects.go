@@ -179,12 +179,20 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 				return true
 			}
 		}
+	case *ssa.TypeAssert:
+		if referenceValueType(value.Type()) {
+			return c.mayReferenceStorage(value.X, storage, point, seen)
+		}
 	case *ssa.Extract:
-		if call, ok := value.Tuple.(*ssa.Call); ok {
-			switch value.Type().Underlying().(type) {
-			case *types.Pointer, *types.Slice, *types.Map, *types.Interface, *types.Signature, *types.Chan:
-				if c.mayReferenceStorage(call, storage, point, seen) {
+		if referenceValueType(value.Type()) {
+			switch tuple := value.Tuple.(type) {
+			case *ssa.Call:
+				if c.mayReferenceStorage(tuple, storage, point, seen) {
 					return true
+				}
+			case *ssa.TypeAssert:
+				if value.Index == 0 {
+					return c.mayReferenceStorage(tuple.X, storage, point, seen)
 				}
 			}
 		}
@@ -208,6 +216,14 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 		if location, ok := c.collectionAddress(value); ok {
 			return c.memoryMayReference(location, pointer.Elem(), storage, point, point, seen)
 		}
+	}
+	return false
+}
+
+func referenceValueType(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Slice, *types.Map, *types.Interface, *types.Signature, *types.Chan:
+		return true
 	}
 	return false
 }

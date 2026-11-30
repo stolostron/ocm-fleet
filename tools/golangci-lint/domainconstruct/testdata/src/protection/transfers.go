@@ -86,6 +86,17 @@ func IntegerRangeConstruction(limit Count, plain int, values []Count) {
 	}
 }
 
+func CopyIntoOwnedSlice(record Record) {
+	copy(record.items, []int{})
+	copy(record.items, []int{7}) // want "modify protection.Record through NewRecord"
+}
+
+func AppendIntoConvertedOwnedSlice(record Record) {
+	type view []int
+	_ = append(view(record.items[:0:0]), 7)
+	_ = append(view(record.items[:0]), 7) // want "modify protection.Record through NewRecord"
+}
+
 func AppendIntoOwnedSlice(record Record, rest []int) {
 	_ = append(record.items[:0], 1)       // want "modify protection.Record through NewRecord"
 	_ = append(record.items[:0], rest...) // want "modify protection.Record through NewRecord"

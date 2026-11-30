@@ -243,6 +243,9 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 			check(instruction.X, "conversion", wholeValue, 0)
 		}
 	case *ssa.ChangeType:
+		if interfaceValueType(instruction.Type()) && interfaceValueType(instruction.X.Type()) {
+			break // Interface conversion preserves the payload until it is used.
+		}
 		if !types.Identical(instruction.Type(), instruction.X.Type()) && !c.representationConversion(instruction.X.Type(), instruction.Type(), point) {
 			check(instruction.X, "conversion", wholeValue, 0)
 		}
@@ -253,6 +256,13 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 		if address, ok := c.collectionAddress(instruction.Addr); ok {
 			if !c.freshStorage(address.root) {
 				check(instruction.Val, "assignment", wholeValue, 0)
+			}
+		} else if phi, ok := instruction.Addr.(*ssa.Phi); ok && c.interestingType(instruction.Val.Type()) {
+			for _, incoming := range phi.Edges {
+				if address, known := c.collectionAddress(incoming); !known || !c.freshStorage(address.root) {
+					check(instruction.Val, "assignment", wholeValue, 0)
+					break
+				}
 			}
 		}
 	}

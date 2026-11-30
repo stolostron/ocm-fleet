@@ -8,15 +8,25 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
+const maxStoredReferenceOrigins = 8
+
 type referenceSearch struct {
-	active    map[memoryVisit]bool
-	completed map[memoryVisit]referenceResult
-	cycles    int
+	active              map[memoryVisit]bool
+	completed           map[memoryVisit]referenceResult
+	cycles              int
+	collectAlternatives bool
 }
 
 type referenceResult struct {
-	value ssa.Value
-	known bool
+	value        ssa.Value
+	known        bool
+	alternatives []ssa.Value
+}
+
+func (result *referenceResult) addAlternative(value ssa.Value) {
+	if value != result.value && len(result.alternatives) < maxStoredReferenceOrigins-1 && !slices.Contains(result.alternatives, value) {
+		result.alternatives = append(result.alternatives, value)
+	}
 }
 
 func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[valueVisit]bool, search *referenceSearch) ssa.Value {
@@ -46,8 +56,8 @@ func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[v
 				if search == nil {
 					return c.exactStoredReference(location, point)
 				}
-				if origin, known := c.referenceOrigin(location, point, search); known {
-					return origin
+				if result := c.referenceOrigin(location, point, search); result.known {
+					return result.value
 				}
 			}
 		}
@@ -60,8 +70,8 @@ func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[v
 // unknown effects and loop-carried mutations retain no assumed origin.
 func (c *zeroChecker) exactStoredReference(location address, point flowPoint) ssa.Value {
 	search := &referenceSearch{active: make(map[memoryVisit]bool)}
-	if value, known := c.referenceOrigin(location, point, search); known {
-		return value
+	if result := c.referenceOrigin(location, point, search); result.known {
+		return result.value
 	}
 	return nil
 }
@@ -70,31 +80,41 @@ func (c *zeroChecker) exactStoredReference(location address, point flowPoint) ss
 // successful output write lands.
 func (c *zeroChecker) possibleStoredReference(location address, point flowPoint) ssa.Value {
 	search := &referenceSearch{active: make(map[memoryVisit]bool)}
-	value, _ := c.referenceOrigin(location, point, search)
-	return value
+	return c.referenceOrigin(location, point, search).value
 }
 
-func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search *referenceSearch) (origin ssa.Value, known bool) {
-	if slices.Contains(location.path, -1) {
+// A decoder may follow any pointer stored on an incoming branch. Keep a
+// bounded set of concrete candidates even when another branch is unresolved.
+func (c *zeroChecker) possibleStoredReferences(location address, point flowPoint) ([]ssa.Value, bool) {
+	search := &referenceSearch{active: make(map[memoryVisit]bool), collectAlternatives: localStorageRoot(location.root)}
+	result := c.referenceOrigin(location, point, search)
+	if result.value == nil {
 		return nil, false
+	}
+	return append([]ssa.Value{result.value}, result.alternatives...), result.known
+}
+
+func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search *referenceSearch) (result referenceResult) {
+	if slices.Contains(location.path, -1) {
+		return referenceResult{}
 	}
 	visit := memoryVisit{point: point, root: location.root, path: pathKey(location.path)}
 	if result, found := search.completed[visit]; found {
-		return result.value, result.known
+		return result
 	}
 	if search.active[visit] {
 		search.cycles++
-		return nil, true // No header write was found on this cycle.
+		return referenceResult{known: true} // No header write was found on this cycle.
 	}
 	if !c.work.take() {
-		return nil, false
+		return referenceResult{}
 	}
 	search.active[visit] = true
 	cycles := search.cycles
 	defer func() {
 		delete(search.active, visit)
 		if search.completed != nil && cycles == search.cycles && !c.work.exhausted() {
-			search.completed[visit] = referenceResult{origin, known}
+			search.completed[visit] = result
 		}
 	}()
 	possiblyChanged := false
@@ -106,34 +126,34 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 	localSlot := pointerSlot && !borrowedRoot(location.root)
 	for index := point.index - 1; index >= 0; index-- {
 		if !c.work.take() {
-			return nil, false
+			return referenceResult{}
 		}
 		instruction := point.block.Instrs[index]
 		if value, ok := instruction.(ssa.Value); ok && value == location.root {
 			value := zeroStoredReference(location)
-			return value, value != nil && !possiblyChanged
+			return referenceResult{value: value, known: value != nil && !possiblyChanged}
 		}
 		if store, ok := instruction.(*ssa.Store); ok {
 			target, known := c.collectionAddress(store.Addr)
 			tracked := mutationTarget{address: location}
 			if !known && storeTypeMayOverwrite(store.Val.Type(), slotType) &&
 				c.storeMayOverlap(store.Addr, tracked, make(map[ssa.Value]bool)) {
-				return nil, false
+				return referenceResult{}
 			}
 			if known && tracked.overlaps(target) {
 				if target.root != location.root {
-					return nil, false
+					return referenceResult{}
 				}
 				if sameStorage(target, location) {
-					return store.Val, !possiblyChanged
+					return referenceResult{value: store.Val, known: !possiblyChanged}
 				}
 				if pathPrefix(location.path, target.path) {
 					path := location.path[len(target.path):]
 					value := c.projectedReference(store.Val, path, make(map[valueVisit]bool), search)
-					return value, value != nil && !possiblyChanged
+					return referenceResult{value: value, known: value != nil && !possiblyChanged}
 				}
 				if storagePathsOverlap(target.path, location.path) {
-					return nil, false
+					return referenceResult{}
 				}
 			}
 		}
@@ -142,12 +162,12 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 		}
 		if storageHandoff(instruction) && sharedStorage(location.root) &&
 			c.storageSharedBefore(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
-			return nil, false
+			return referenceResult{}
 		}
 		if call, ok := instruction.(ssa.CallInstruction); ok {
 			common := call.Common()
 			if _, launched := instruction.(*ssa.Go); launched && c.callMayMutate(common, location, flowPoint{point.block, index}) {
-				return nil, false
+				return referenceResult{}
 			}
 			if builtin, ok := common.Value.(*ssa.Builtin); ok {
 				switch builtin.Name() {
@@ -156,11 +176,11 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 					if known && destination.storage.root == location.root &&
 						storagePathsOverlap(destination.storage.path, location.path) && destination.size() != 0 {
 						if len(location.path) <= len(destination.storage.path) {
-							return nil, false
+							return referenceResult{}
 						}
 						offset := int64(location.path[len(destination.storage.path)])
 						if offset < 0 || offset >= destination.start && (destination.possibleEnd() < 0 || offset < destination.possibleEnd()) {
-							return nil, false
+							return referenceResult{}
 						}
 					}
 				}
@@ -181,7 +201,7 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 			if closure, ok := common.Value.(*ssa.MakeClosure); ok {
 				for _, binding := range closure.Bindings {
 					if target, ok := addressOf(binding); ok && target.root == location.root && storagePathsOverlap(target.path, location.path) {
-						return nil, false
+						return referenceResult{}
 					}
 				}
 			}
@@ -195,7 +215,7 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 						c.callContract(common).effectForParameter(index-callArgumentIndex(common, 0)).Kind == mutationReadOnly) {
 						continue
 					}
-					return nil, false
+					return referenceResult{}
 				}
 			}
 			possiblyChanged = possiblyChanged || c.sliceArgumentMayWriteSlot(common, location)
@@ -204,21 +224,26 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 	if len(point.block.Preds) > 1 && search.completed == nil {
 		search.completed = make(map[memoryVisit]referenceResult)
 	}
-	var result ssa.Value
+	result.known = len(point.block.Preds) != 0 && !possiblyChanged
 	for _, predecessor := range point.block.Preds {
-		incoming, known := c.referenceOrigin(location, flowPoint{predecessor, len(predecessor.Instrs)}, search)
-		if !known {
-			return nil, false
+		incoming := c.referenceOrigin(location, flowPoint{predecessor, len(predecessor.Instrs)}, search)
+		different := result.value != nil && incoming.value != nil && result.value != incoming.value
+		if !incoming.known || different {
+			if !search.collectAlternatives {
+				return referenceResult{}
+			}
+			result.known = false
 		}
-		if incoming == nil {
-			continue
+		if result.value == nil {
+			result.value = incoming.value
+		} else if different {
+			result.addAlternative(incoming.value)
 		}
-		if result != nil && incoming != result {
-			return nil, false
+		for _, value := range incoming.alternatives {
+			result.addAlternative(value)
 		}
-		result = incoming
 	}
-	return result, len(point.block.Preds) != 0 && !possiblyChanged
+	return result
 }
 
 func (c *zeroChecker) slotPublishedBefore(location address, before flowPoint) bool {

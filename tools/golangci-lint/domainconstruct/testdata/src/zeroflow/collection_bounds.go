@@ -76,6 +76,38 @@ func ReadFieldAfterAppendOfUnknownLength(valid ID, count int) ID {
 	return values[1].ID // want "return may produce an empty zeroflow.ID"
 }
 
+func AppendThenRepairSource(valid ID, capacity int) []ID {
+	source := make([]ID, 1, capacity)
+	result := append(source, valid)
+	source[0] = valid
+	return result // want "return may contain an empty zeroflow.ID"
+}
+
+func AppendThenRepairDetachedSource(valid ID) []ID {
+	source := make([]ID, 1, 1)
+	result := append(source, valid)
+	source[0] = valid
+	return result // want "return contains an empty zeroflow.ID"
+}
+
+func AppendThenRepairSharedSource(valid ID) []ID {
+	source := make([]ID, 1, 2)
+	result := append(source, valid)
+	source[0] = valid
+	return result
+}
+
+func ReadAtGuardedIndex(index int, valid ID) ID {
+	values := []ID{valid, ""}
+	if index == 0 {
+		return values[index]
+	}
+	if index == 1 {
+		return values[index] // want "return .* an empty zeroflow.ID"
+	}
+	return valid
+}
+
 func clearToCapacity(values []string) { clear(values[:cap(values)]) }
 
 func CallWithNoAccessibleCapacity(raw string, index int, use func(ID)) {
@@ -105,6 +137,40 @@ func MakeWithGuardedLength(length int, valid ID) []ID {
 }
 
 func zerosFor[T any](raw []byte) []T { return make([]T, len(raw)) }
+
+func writeAfterConditionalResize(raw []byte, shrink bool) []byte {
+	if shrink {
+		raw = make([]byte, 1)
+	}
+	raw[0] = 1
+	return raw
+}
+
+func writeAfterResize(raw []byte) []byte {
+	raw = make([]byte, 1)
+	raw[0] = 1
+	return raw
+}
+
+func zerosAfterConditionalResize[T any](raw []byte, shrink bool) []T {
+	return make([]T, len(writeAfterConditionalResize(raw, shrink)))
+}
+
+func zerosAfterResize[T any](raw []byte) []T {
+	return make([]T, len(writeAfterResize(raw)))
+}
+
+func CopyAfterConditionalHeaderAssignment(valid ID, shrink bool) []ID {
+	values := zerosAfterConditionalResize[ID]([]byte{1, 2}, shrink)
+	copy(values, []ID{valid})
+	return values // want "return .* an empty zeroflow.ID"
+}
+
+func CopyAfterUnconditionalHeaderAssignment(valid ID) []ID {
+	values := zerosAfterResize[ID]([]byte{1, 2})
+	copy(values, []ID{valid})
+	return values
+}
 
 func CopyFromShiftedLength(length int, valid ID) ID {
 	raw := make([]byte, length)

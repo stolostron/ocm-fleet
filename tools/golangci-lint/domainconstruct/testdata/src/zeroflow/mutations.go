@@ -5,6 +5,58 @@ import "flowhelpers"
 // StringScanner models an output API with variadic destinations.
 type StringScanner interface{ Scan(...any) error }
 
+func clearAssertedString(value *string) { *value = "" }
+
+func MutationThroughAssertedPointer(raw string, valid ID) ID {
+	pointer := &raw
+	boxed := any(pointer)
+	if *pointer != "" {
+		clearAssertedString(boxed.(*string))
+		return ID(*pointer) // want "empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughCheckedAssertion(raw string, valid ID) ID {
+	pointer := &raw
+	boxed := any(pointer)
+	if *pointer != "" {
+		if target, ok := boxed.(*string); ok {
+			clearAssertedString(target)
+			return ID(*pointer) // want "empty zeroflow.ID"
+		}
+	}
+	return valid
+}
+
+func AssertedMutationOfUnrelatedPointer(raw string, valid ID) ID {
+	pointer := &raw
+	var other string
+	boxed := any(&other)
+	if *pointer != "" {
+		clearAssertedString(boxed.(*string))
+		return ID(*pointer)
+	}
+	return valid
+}
+
+func StoreThroughMergedBorrowedPointers(first, second *ID, choose bool) {
+	destination := first
+	if choose {
+		destination = second
+	}
+	*destination = "" // want "assignment stores an empty zeroflow.ID"
+}
+
+func StoreThroughMergedPrivatePointers(choose bool) {
+	var first, second ID
+	destination := &first
+	if choose {
+		destination = &second
+	}
+	*destination = ""
+}
+
 func MutationIntoRaw(scan func(*string)) {
 	var raw string
 	scan(&raw)

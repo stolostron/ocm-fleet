@@ -86,7 +86,7 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 			}
 		}
 	case *ssa.TypeAssert:
-		return c.assertedProblem(value, path, t, point, context, seen)
+		return c.assertedProblem(value, value, path, t, point, context, seen)
 	case *ssa.Slice:
 		if basic, ok := value.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
 			start, known := stringSliceBound(value.Low, context)
@@ -188,7 +188,7 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 		switch tuple := value.Tuple.(type) {
 		case *ssa.TypeAssert:
 			if value.Index == 0 {
-				return c.assertedProblem(tuple, path, t, point, context, seen)
+				return c.assertedProblem(value, tuple, path, t, point, context, seen)
 			}
 		case *ssa.Lookup:
 			if value.Index == 0 {
@@ -217,7 +217,7 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 	return nil
 }
 
-func (c *zeroChecker) assertedProblem(assertion *ssa.TypeAssert, path []int, t types.Type, point flowPoint, context flowContext, seen map[valueVisit]bool) *zeroProblem {
+func (c *zeroChecker) assertedProblem(result ssa.Value, assertion *ssa.TypeAssert, path []int, t types.Type, point flowPoint, context flowContext, seen map[valueVisit]bool) *zeroProblem {
 	boxed := assertion.X
 	for {
 		change, ok := boxed.(*ssa.ChangeInterface)
@@ -229,8 +229,8 @@ func (c *zeroChecker) assertedProblem(assertion *ssa.TypeAssert, path []int, t t
 	if concrete, ok := boxed.(*ssa.MakeInterface); ok && types.Identical(concrete.X.Type(), assertion.AssertedType) {
 		return c.problem(concrete.X, path, t, point, context, seen)
 	}
-	if !assertion.CommaOk {
-		t = assertion.AssertedType
+	if problem := c.rawValueProblem(result, path, t, point, context.use); problem != nil {
+		return problem
 	}
 	return c.problem(assertion.X, path, t, point, context, seen)
 }
@@ -273,13 +273,22 @@ func (c *zeroChecker) rawValueProblem(value ssa.Value, path []int, target types.
 	reference := c.valueReference(value, path)
 	reason := reasonInputMayBeZero
 	entry := "enters this function"
+	asserted := false
 	switch value := value.(type) {
 	case *ssa.Parameter:
 		if value.Parent().Signature.Recv() != nil && value.Parent().Params[0] == value {
 			entry = "enters this method"
 		}
-	case *ssa.Call, *ssa.Extract:
+	case *ssa.Call:
 		entry = "is returned"
+	case *ssa.Extract:
+		if _, asserted = value.Tuple.(*ssa.TypeAssert); asserted {
+			entry = "is asserted"
+		} else {
+			entry = "is returned"
+		}
+	case *ssa.TypeAssert:
+		asserted, entry = true, "is asserted"
 	case *ssa.FreeVar:
 		entry = "is captured"
 	}
@@ -291,7 +300,9 @@ func (c *zeroChecker) rawValueProblem(value ssa.Value, path []int, target types.
 		reason = reasonSourcePermitsZero
 		detail = typeName(source) + " permits zero; conversion does not establish a nonzero " + typeName(target)
 	}
-	if p := c.policies.lookup(target); p != nil {
+	// A type assertion establishes the payload's type, which can still be raw
+	// input even at a constructor's return.
+	if p := c.policies.lookup(target); p != nil && !asserted {
 		if function, ok := point.block.Parent().Object().(*types.Func); ok && p.functions[function.Origin()] {
 			return nil // Validation and compatibility are this constructor's contract.
 		}

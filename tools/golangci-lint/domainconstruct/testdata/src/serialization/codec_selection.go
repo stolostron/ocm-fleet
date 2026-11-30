@@ -74,6 +74,24 @@ func EncodeWithoutSQLValue(db *sql.DB, value encodingvalues.ScanOnly) {
 	db.Exec("SELECT ?", value) // want "does not declare sql serialization"
 }
 
+//domain:boundary json encode=mapping
+func encodeLevelEntries(mapping map[encodingvalues.ByteLevel]bool) ([]byte, error) {
+	type entry struct {
+		Level encodingvalues.ByteLevel
+		Value bool
+	}
+	entries := make([]entry, 0, len(mapping))
+	for level, value := range mapping {
+		entries = append(entries, entry{Level: level, Value: value})
+	}
+	return json.Marshal(entries)
+}
+
+func CustomJSONMapTraversal(mapping map[encodingvalues.ByteLevel]bool) {
+	encodeLevelEntries(mapping)
+	json.Marshal(mapping) // want "key.*encodingvalues.ByteLevel does not declare text serialization"
+}
+
 type pointerHook struct {
 	Value encodingvalues.Unsupported `json:"-"`
 }

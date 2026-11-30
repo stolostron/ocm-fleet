@@ -2,6 +2,34 @@ package zeroflow
 
 import "errors"
 
+func makePossiblyEmpty[T any](empty bool) []T {
+	if empty {
+		return make([]T, 0, 1)
+	}
+	return make([]T, 1, 1)
+}
+
+func JoinWithPossiblyAbsentWitness(empty bool) (ID, error) {
+	errs := makePossiblyEmpty[error](empty)
+	errs[:1][0] = errors.New("failure")
+	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+}
+
+func JoinWithGuaranteedWitness(empty bool) (ID, error) {
+	errs := makePossiblyEmpty[error](empty)
+	all := errs[:1]
+	all[0] = errors.New("failure")
+	return "", errors.Join(all...)
+}
+
+func JoinWithPossiblyClearedWitness(empty bool) (ID, error) {
+	errs := makePossiblyEmpty[error](empty)
+	all := errs[:1]
+	all[0] = errors.New("failure")
+	clear(errs)
+	return "", errors.Join(all...) // want "return produces an empty zeroflow.ID"
+}
+
 func JoinedErrorUnaffectedByOtherRange(mutate func([]error)) (ID, error) {
 	errs := []error{nil, errors.New("failure")}
 	mutate(errs[:1:1])

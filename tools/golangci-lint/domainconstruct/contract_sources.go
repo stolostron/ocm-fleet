@@ -366,6 +366,8 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		if selection := e.builder.pass.TypesInfo.Selections[expression]; selection != nil && selection.Kind() == types.FieldVal {
 			return projectSource(e.expression(expression.X, state), selection.Index())
 		}
+	case *ast.IndexExpr:
+		return e.indexedArrayLiteral(expression, state)
 	case *ast.StarExpr:
 		return e.dereference(e.expression(expression.X, state))
 	case *ast.UnaryExpr:
@@ -409,6 +411,42 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		return e.call(expression, 0, state)
 	}
 	return valueSource{}
+}
+
+func (e *sourceEvaluator) indexedArrayLiteral(expression *ast.IndexExpr, state sourceState) valueSource {
+	literal, ok := ast.Unparen(expression.X).(*ast.CompositeLit)
+	if !ok {
+		return valueSource{}
+	}
+	info := e.builder.pass.TypesInfo
+	array, ok := info.TypeOf(literal).Underlying().(*types.Array)
+	index := info.Types[expression.Index].Value
+	if !ok || index == nil {
+		return valueSource{}
+	}
+	offset, known := constant.Int64Val(constant.ToInt(index))
+	if !known || offset < 0 || offset >= array.Len() {
+		return valueSource{}
+	}
+	var position int64
+	for _, element := range literal.Elts {
+		if !e.work.take() {
+			e.complete = false
+			return valueSource{}
+		}
+		if keyed, ok := element.(*ast.KeyValueExpr); ok {
+			position, known = constant.Int64Val(constant.ToInt(info.Types[keyed.Key].Value))
+			if !known {
+				return valueSource{}
+			}
+			element = keyed.Value
+		}
+		if position == offset {
+			return e.expression(element, state)
+		}
+		position++
+	}
+	return implicitZeroSource(array.Elem())
 }
 
 func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState) valueSource {

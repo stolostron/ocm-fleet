@@ -113,7 +113,7 @@ func (c *zeroChecker) iteratorInitializes(call *ssa.CallCommon, location address
 func (c *zeroChecker) iteratorReachesStorage(call *ssa.CallCommon, yieldIndex int, location address, before flowPoint) bool {
 	target := mutationTarget{address: location}
 	active := make(map[ssa.Value]bool)
-	if c.mayReferenceStorage(call.Value, target, before, active) {
+	if c.slotPublishedBefore(location, before) || c.mayReferenceStorage(call.Value, target, before, active) {
 		return true
 	}
 	for index, argument := range call.Args {

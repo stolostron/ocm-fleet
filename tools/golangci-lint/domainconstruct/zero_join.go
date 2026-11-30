@@ -68,7 +68,7 @@ func (c *zeroChecker) joinedViewTruth(view collectionView, point flowPoint, cont
 				}
 				actual := c.valueTruth(store.Val, context, values)
 				if actual == notZero {
-					if view.end >= 0 {
+					if offset < view.guaranteedEnd() {
 						return notZero
 					}
 					state = unknown
@@ -109,6 +109,9 @@ func (c *zeroChecker) joinedViewTruth(view collectionView, point flowPoint, cont
 						return state
 					}
 					if end := target.guaranteedEnd(); end >= 0 {
+						if rangesOverlap(end, target.possibleEnd(), view.start, view.end) {
+							return unknown
+						}
 						covered = coverRange(covered, target.start, end)
 						continue
 					}
