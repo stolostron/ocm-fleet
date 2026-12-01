@@ -188,7 +188,7 @@ func WriteAfterSelectingOwner(record Record, alternate LinkedRecord, choose bool
 	} else {
 		items = alternate.groups["active"]
 	}
-	items[0] = 7 // want "modify protection.(Record|LinkedRecord) through New(Record|LinkedRecord)"
+	items[0] = 7 // want "modify protection\\.(Record through NewRecord|LinkedRecord through NewLinkedRecord)"
 }
 
 func WriteAfterIndependentRebind(record Record, enabled bool) {
@@ -209,6 +209,32 @@ func WriteAfterReturningBranch(record Record, skip bool) {
 		items = []int{1}
 	}
 	items[0] = 7
+}
+
+func WriteAfterReturningNestedBlock(record Record, skip bool) {
+	items := record.items
+	if skip {
+		{
+			return
+		}
+	} else {
+		items = []int{1}
+	}
+	items[0] = 7
+}
+
+func WriteAfterConditionallyReturningNestedBlock(record Record, skip, exit bool) {
+	items := record.items
+	if skip {
+		{
+			if exit {
+				return
+			}
+		}
+	} else {
+		items = []int{1}
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
 }
 
 func WriteAfterScopedAliasEscapes(record Record, enabled bool) {
@@ -326,6 +352,55 @@ func WriteAroundDirectClosureRebind(record Record) {
 	items[0] = 7 // want "modify protection.Record through NewRecord"
 	detach()
 	items[0] = 8
+}
+
+func WriteAfterDirectClosureAttaches(record Record) {
+	items := []int{1}
+	func() { items = record.items }()
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterNamedClosureAttaches(record Record) {
+	items := []int{1}
+	attach := func() { items = record.items }
+	attach()
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterCreatingAttachingClosure(record Record) {
+	items := []int{1}
+	_ = func() { items = record.items }
+	items[0] = 7
+}
+
+//domain:constructors newCallbackRecord newCallbackRecordWithAlternate
+type callbackRecord struct { // want callbackRecord:"requires constructors"
+	items []int
+	update func()
+}
+
+func newCallbackRecord(items []int) callbackRecord {
+	record := callbackRecord{items: items}
+	alias := record.items
+	alias[0] = 1
+	fresh := []int{1}
+	record.update = func() {
+		alias[0] = 7 // want "modify protection.callbackRecord through newCallbackRecord"
+		fresh[0] = 7
+	}
+	return record
+}
+
+func newCallbackRecordWithAlternate(items []int, alternate Record, choose bool) callbackRecord {
+	record := callbackRecord{items: items}
+	var alias []int
+	if choose {
+		alias = record.items
+	} else {
+		alias = alternate.items
+	}
+	alias[0] = 7 // want "modify protection.Record through NewRecord"
+	return record
 }
 
 func RetainAliasBeforeDeferredRebind(record Record) {

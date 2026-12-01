@@ -345,3 +345,31 @@ func ReceiveAfterDisjointHelperSend(raw, other string, use func(ID)) {
 		use(ID(raw))
 	}
 }
+
+func ReceiveAfterSelectSend(raw string, use func(ID)) {
+	values := make(chan *string, 1)
+	select {
+	case values <- &raw:
+	default:
+		return
+	}
+	selected := <-values
+	if raw != "" {
+		clearReference(selected)
+		use(ID(raw)) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
+func ReceiveAfterDisjointSelectSend(raw, other string, use func(ID)) {
+	values := make(chan *string, 1)
+	select {
+	case values <- &other:
+	default:
+		return
+	}
+	selected := <-values
+	if raw != "" {
+		clearReference(selected)
+		use(ID(raw))
+	}
+}

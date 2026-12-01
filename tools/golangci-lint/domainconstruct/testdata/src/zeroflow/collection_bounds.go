@@ -48,6 +48,15 @@ func GuardedCopyLengths(destination []ID, length int) {
 	}
 }
 
+func CopyIntoGuardedEmptyDestination(destination []ID) {
+	if len(destination) == 0 {
+		copy(destination, make([]ID, 1))
+	}
+	if len(destination) != 0 {
+		copy(destination, make([]ID, 1)) // want "copy source may contain an empty zeroflow.ID"
+	}
+}
+
 func WriteAtDynamicOffset(index int, valid ID) []ID {
 	values := make([]ID, 2)
 	if index != 1 {

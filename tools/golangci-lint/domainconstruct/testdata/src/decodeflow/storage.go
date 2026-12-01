@@ -490,6 +490,70 @@ func ReturnAfterDecodeThroughAliasedSliceHeader(valid encodingvalues.ID) ([][1]e
 	return alias, nil // want "return may contain an empty encodingvalues.ID"
 }
 
+type rowWithArray struct{ IDs [1]encodingvalues.ID }
+
+func DecodeThroughReusedNestedArray(valid encodingvalues.ID) ([]rowWithArray, error) {
+	rows := []rowWithArray{{IDs: [1]encodingvalues.ID{valid}}}
+	destination := rows
+	if err := json.Unmarshal([]byte(`[{"IDs":[]}]`), &destination); err != nil {
+		return nil, err
+	}
+	return rows, nil // want "return may contain an empty encodingvalues.ID at path \\[0\\].IDs\\[0\\]"
+}
+
+func DecodeThroughDetachedNestedArray(valid encodingvalues.ID) ([]rowWithArray, error) {
+	rows := []rowWithArray{{IDs: [1]encodingvalues.ID{valid}}}
+	destination := rows[:0:0]
+	if err := json.Unmarshal([]byte(`[{"IDs":[]}]`), &destination); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+type rowWithIgnoredArray struct {
+	IDs [1]encodingvalues.ID `json:"-"`
+}
+
+func DecodeThroughIgnoredNestedArray(valid encodingvalues.ID) ([]rowWithIgnoredArray, error) {
+	rows := []rowWithIgnoredArray{{IDs: [1]encodingvalues.ID{valid}}}
+	destination := rows
+	if err := json.Unmarshal([]byte(`[{"IDs":[]}]`), &destination); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+type rowWithDecodeHook struct{ IDs [1]encodingvalues.ID }
+
+func (*rowWithDecodeHook) UnmarshalJSON([]byte) error { return nil }
+
+func DecodeThroughNestedArrayWithHook(valid encodingvalues.ID) ([]rowWithDecodeHook, error) {
+	rows := []rowWithDecodeHook{{IDs: [1]encodingvalues.ID{valid}}}
+	destination := rows
+	if err := json.Unmarshal([]byte(`[{"IDs":[]}]`), &destination); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func DecodeIntoDynamicSliceStart(index int, valid encodingvalues.ID) ([][1]encodingvalues.ID, error) {
+	rows := [][1]encodingvalues.ID{{valid}, {valid}}
+	destination := rows[index:index]
+	if err := json.Unmarshal([]byte(`[[]]`), &destination); err != nil {
+		return nil, err
+	}
+	return rows, nil // want "return may contain an empty encodingvalues.ID at path \\[0\\]\\[0\\]"
+}
+
+func DecodeIntoDynamicSliceWithoutCapacity(index int, valid encodingvalues.ID) ([][1]encodingvalues.ID, error) {
+	rows := [][1]encodingvalues.ID{{valid}, {valid}}
+	destination := rows[index:index:index]
+	if err := json.Unmarshal([]byte(`[[]]`), &destination); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 func DecodeIntoSliceSpareCapacity(valid encodingvalues.ID) (encodingvalues.ID, error) {
 	backing := [1][1]encodingvalues.ID{{valid}}
 	output := backing[:0]

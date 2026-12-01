@@ -303,7 +303,7 @@ func CallbackInitializes(invoke func(*callbackSpec)) {
 func UnusedCallbackDoesNotInitialize() {
 	var captured Request
 	_ = &callbackSpec{start: func(request Request) { captured = request }}
-	Accept(captured.ID) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+	Accept(captured.ID) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*type: \"zeroflow[.]ID\""
 }
 
 func UnrelatedCallDoesNotInitialize(invoke func(), keep func(*callbackSpec)) {

@@ -102,6 +102,30 @@ func ReturnAfterStringToSlice() (ID, error) {
 	return "", errorAfterStringToSlice[string]() // want "return produces an empty zeroflow.ID"
 }
 
+func errorAfterConversionToSlice[T ~[]byte]() error {
+	var raw string
+	if T(raw) == nil {
+		return errors.New("nil bytes")
+	}
+	return nil
+}
+
+func ReturnAfterConversionToSlice() (ID, error) {
+	return "", errorAfterConversionToSlice[[]byte]() // want "return produces an empty zeroflow.ID"
+}
+
+func errorAfterConversionOfNilSlice[T ~[]byte]() error {
+	var raw []byte
+	if T(raw) == nil {
+		return errors.New("nil bytes")
+	}
+	return nil
+}
+
+func ReturnAfterConversionOfNilSlice() (ID, error) {
+	return "", errorAfterConversionOfNilSlice[[]byte]()
+}
+
 func errorAfterStringOrSlice[T ~string | ~[]byte](value T) error {
 	if []byte(value) == nil {
 		return nil

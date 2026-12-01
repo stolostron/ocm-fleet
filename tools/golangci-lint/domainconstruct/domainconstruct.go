@@ -280,7 +280,9 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 	case *ast.Ident:
 		if len(c.storageAliases) != 0 {
 			variable, _ := c.pass.TypesInfo.Uses[expr].(*types.Var)
-			return c.storageAliases[variable]
+			if owner := c.storageAliases[variable]; owner != nil && !c.approved(owner, ancestors) {
+				return owner
+			}
 		}
 	case *ast.CallExpr:
 		if source := c.storageConversionSource(expr); source != nil {
@@ -346,8 +348,9 @@ func (c *checker) constantCopy(expr ast.Expr) bool {
 	return ok && types.Identical(constant.Type(), c.pass.TypesInfo.TypeOf(expr))
 }
 
-// A contextual literal in a comparison observes a representation. An explicit
-// conversion still requests construction and is checked before reaching here.
+// Comparisons and range bounds can give constants a contextual type. Range
+// bindings are checked separately, at the point where iteration creates values.
+// An explicit conversion still requests construction and is checked first.
 func (c *checker) constantObservation(expr ast.Expr, ancestors []ast.Node) bool {
 	if _, conversion := ast.Unparen(expr).(*ast.CallExpr); conversion {
 		return false
@@ -370,6 +373,8 @@ func (c *checker) constantObservation(expr ast.Expr, ancestors []ast.Node) bool 
 				expr = parent
 				continue
 			}
+		case *ast.RangeStmt:
+			return ast.Unparen(parent.X) == ast.Unparen(expr)
 		case *ast.CaseClause:
 			for _, item := range parent.List {
 				if ast.Unparen(item) == ast.Unparen(expr) {

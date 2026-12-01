@@ -81,7 +81,13 @@ func IntegerRangeConstruction(limit Count, plain int, values []Count) {
 	for item = range 0 {
 		_ = item
 	}
-	for item = range -1 { // want "construct protection.Count through NewCount"
+	for item = range -1 {
+		_ = item
+	}
+	for item = range 2 { // want "construct protection.Count through NewCount"
+		_ = item
+	}
+	for item = range Count(-1) { // want "construct protection.Count through NewCount"
 		_ = item
 	}
 }

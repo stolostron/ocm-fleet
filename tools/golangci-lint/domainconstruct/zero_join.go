@@ -155,7 +155,14 @@ func (c *zeroChecker) joinedViewTruth(view collectionView, point flowPoint, cont
 		if !edge.possible {
 			continue
 		}
-		actual := c.joinedViewTruth(view, flowPoint{predecessor, len(predecessor.Instrs)}, edge, values, slices.Clone(covered), seen)
+		earlierView := view
+		if length, local := view.length.(ssa.Instruction); local && length.Block() != nil &&
+			point.block.Dominates(predecessor) && point.block.Dominates(length.Block()) {
+			// Keep the bounds already established for the observed slice. The
+			// earlier iteration's header cannot establish any further bounds.
+			earlierView.length, earlierView.value = nil, nil
+		}
+		actual := c.joinedViewTruth(earlierView, flowPoint{predecessor, len(predecessor.Instrs)}, edge, values, slices.Clone(covered), seen)
 		if found && actual != merged {
 			return unknown
 		}

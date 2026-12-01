@@ -4,12 +4,12 @@ package zeroflow
 type AssertedID string
 
 func NewAssertedID(box any) AssertedID {
-	return AssertedID(box.(string)) // want "empty zeroflow.AssertedID"
+	return AssertedID(box.(string)) // want "return may produce an empty zeroflow.AssertedID"
 }
 
 func CheckedRawAssertion(box any, valid ID) ID {
 	if raw, ok := box.(string); ok {
-		return ID(raw) // want "empty zeroflow.ID"
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
 	}
 	return valid
 }

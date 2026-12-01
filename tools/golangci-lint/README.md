@@ -141,8 +141,9 @@ domain value still needs construction.
 Explicit range assignments are checked against the yielded types, including in
 generic code when the constraint fixes those types. Integer ranges that can
 iterate synthesize new values and require construction permission when the
-iteration variable has a protected type. Map writes check implicit construction
-of the key.
+iteration variable has a protected type. A contextual constant bound is checked
+through the iteration binding. An explicit conversion in the bound is checked
+at the conversion. Map writes check implicit construction of the key.
 Channel sends and appended values follow ordinary transfer checks, including
 multiple results passed to `append`. Constrained callbacks and composite
 literals use their common signature or element types. Exact constraints
@@ -154,18 +155,20 @@ field, map field, or slice with accessible backing storage also exposes the
 representation. The return check follows explicit interface conversions and
 members of returned aggregate literals. Straight-line local bindings retain
 the owner of a slice or map through boxing, comma-ok map lookups, and comma-ok
-assertions of a local interface. A named result retains its owner at a bare
-return. A bare block can rebind an outer variable. An `if`
-branch sees bindings from its initializer and its own assignments. A binding
+assertions of a local interface. A binding retains its owner even inside an
+approved constructor. Writes and exposures check permission at their use site.
+A named result retains its owner at a bare return. A bare block can rebind an
+outer variable. An `if` branch sees bindings from its initializer and its own
+assignments. A binding
 can protect a later write when a reachable branch retains a protected owner.
 Switch and select clauses track bindings within each clause. Each
 specification in a local `var` group is bound before the next initializer is
 checked. A closure body sees the aliases present at the literal. Creating the
 closure preserves those bindings in the surrounding code. A direct call to a
-literal or a single-use local closure can detach a captured descriptor when
-the body proves a straight-line replacement with fresh storage. Saving a
-pointer-receiver method value can implicitly take the address of a protected
-field and uses the same exposure check. Later assignments can establish new
+literal or a single-use local closure can rebind a captured descriptor when
+the body proves a straight-line replacement with fresh or protected storage.
+Saving a pointer-receiver method value can implicitly take the address of a
+protected field and uses the same exposure check. Later assignments can establish new
 bindings. Slice and map conversions and assertions preserve the owner when
 they share the original storage. The owner check covers constrained slice
 views and exact generic pointers to protected arrays. A zero-capacity array
@@ -333,11 +336,11 @@ reaches an ordinary inner pointer through another layer.
 Default JSON decoding of a base64 string into a slice of protected byte values
 can bypass the element decoder. Use a slice-level decoder that validates the
 decoded values. A short JSON array also zeroes trailing slots in a Go array
-without calling their element decoders. A default JSON decode into a slice of
-arrays can reuse the slice's capacity. When the slice header's backing is
-known, the overwrite check includes aliases of those array elements. A
-checked array-level decoder can validate that the input supplies every
-required slot.
+without calling their element decoders. A default JSON decode can reuse a
+slice's capacity and clear arrays or JSON-selected inline array fields in its
+elements. When the slice header's backing is known, the overwrite check uses
+the possible capacity range to find affected aliases. A checked array-level
+decoder can validate that the input supplies every required slot.
 Decoding through a raw representation or a different domain type's codec can
 invalidate an earlier domain value even after the error check, including when
 two compatible borrowed scalar pointers can alias. This also includes
@@ -614,6 +617,8 @@ The checker recognizes branch
 conditions, `errors.New`, `fmt.Errorf`, and `errors.Join` when local argument
 contents establish its nilness. A non-nil element proves a non-nil join when
 the slice includes that element on every path and later writes preserve it.
+An earlier iteration can supply writes to the slice, while its loop-local
+length may differ from the observed slice length.
 The checker infers non-nil package sentinels from their initialization and
 checks for writes and address escapes, including implicit
 address-taking by pointer methods. Reassigning or exposing an imported sentinel's
@@ -666,17 +671,18 @@ and complete sequential fills using `range` or an
 index from zero to the length. A fill must assign every element on every back
 edge; a `continue` that skips an assignment or a `break` does not establish that
 contract. A complete fill also requires stable backing storage. Channels and
-recognized synchronization operations, including `sync.Once.Do`, atomic loads,
-and read-modify-write operations, can hand control to another owner after a view
-has been published. Publication includes a helper that stores the view in a
+recognized synchronization operations, including `sync.Once.Do`, successful
+mutex lock attempts, atomic loads, and read-modify-write operations, can hand
+control to another owner after a view has been published. Publication includes a
+helper that stores the view in a
 global or an insertion as a key or value into a map that can be global or
 borrowed. The same sharing evidence can invalidate earlier writes to collection
 slots, a guarded read, pre-handoff `errors.Join` contents, and an iterator flag's
 earlier initialization. Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
 by a copy or clear. A zero-length guard on the destination header establishes
-that a clear writes nothing. A definite clear of a fixed array range removes
-older writes in that range as evidence that a containing value is nonzero.
+that a copy or clear writes nothing. A definite clear of a fixed array range
+removes older writes in that range as evidence that a containing value is nonzero.
 A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
@@ -694,15 +700,17 @@ Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
 assertions, local map lookups, and local channel receives preserve that
-reachability, including receives in `select` cases. Local lookups and receives
-also consider earlier direct calls that took the container and the reference.
+reachability, including sends and receives in `select` cases. Local lookups and
+receives also consider earlier direct calls that took the container and the reference.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.
 Collection reads also check the field written at a dynamic index. A store through a
 branch-selected pointer checks the assigned value when an incoming address
-can refer to caller-owned storage. Stores and collection builtins treat a slice
-result as fresh once its allocation and successful return are established.
+can refer to caller-owned storage. Collection history accounts for possible
+invalid stores through resolved alternatives of an element address.
+Stores and collection builtins treat a slice result as fresh once its allocation
+and successful return are established.
 Parsing each element and checking its error before continuing is supported, including
 assigning the result to its slot before checking the error.
 Map writes check both keys and values; missing reads still need `ok` when zero
@@ -767,9 +775,9 @@ An overwrite can invalidate an earlier field or whole-value proof.
 Compiler-generated iterator yields have a bounded local summary for paired
 returns and initialization proved by a checked flag. The flag must describe the
 current invocation when the iterator runs in a loop. The proof requires the
-yield to control the flag and the iterator to have no independent path to the
-target storage. Publishing the flag before the call can invalidate the proof
-even after a local reset. Ordinary callbacks use
+yield to control the flag. The iterator and the yield's other captures must
+leave the paired storage outside their reach. Publishing the flag before the
+call can invalidate the proof even after a local reset. Ordinary callbacks use
 the general mutation rules. Copies made before mutation retain their state, and
 a later explicit zero assignment remains invalid. Length relationships beyond the
 simple helper contracts above are not inferred. Error factories whose non-nil

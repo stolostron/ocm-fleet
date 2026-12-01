@@ -106,6 +106,9 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 		}
 	case "append", "copy", "clear":
 		if builtin.Name() != "append" {
+			if guardedEmptySlice(call.Args[0], context) {
+				return true
+			}
 			if view, ok := c.collectionOfIn(call.Args[0], context); ok && boundedView(view, context).size() == 0 {
 				return true
 			}
@@ -116,7 +119,7 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 		if builtin.Name() == "clear" {
 			destination := call.Args[0]
 			if slice, ok := collectionOperandShape(destination.Type()).(*types.Slice); ok {
-				if guardedEmptySlice(destination, context) || c.valueTruth(destination, context, make(map[ssa.Value]bool)) == isZero {
+				if c.valueTruth(destination, context, make(map[ssa.Value]bool)) == isZero {
 					return true
 				}
 				if problem := c.zeroType(slice.Elem(), "", wholeValue); problem != nil {
@@ -605,6 +608,10 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 					}
 					covered = coverRange(covered, offset, offset+1)
 				}
+			} else if merged, ok := store.Addr.(*ssa.Phi); !exact && ok && types.Identical(store.Val.Type(), view.element) {
+				if problem := c.mergedElementStoreProblem(merged, store, view, use, context, values, covered); problem != nil {
+					return problem
+				}
 			} else if _, array := store.Val.Type().Underlying().(*types.Array); !exact && array {
 				// A whole array store through a converted slice pointer
 				// replaces a range, even when it has no single storage path.
@@ -810,6 +817,33 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		}
 	}
 	return alternatives.problem()
+}
+
+// Recognize writes through merged addresses of individual elements. A possible
+// target can introduce an invalid value without establishing definite coverage.
+func (c *zeroChecker) mergedElementStoreProblem(merged *ssa.Phi, store *ssa.Store, view collectionView,
+	use flowPoint, context flowContext, values map[valueVisit]bool, covered []elementRange) *zeroProblem {
+	for _, alternative := range merged.Edges {
+		if !c.work.take() {
+			return c.collectionBudgetProblem(view, covered, context.use)
+		}
+		target, known := c.collectionAddress(alternative)
+		if !known || target.root != view.storage.root || len(target.path) != len(view.storage.path)+1 ||
+			!pathPrefix(target.path, view.storage.path) {
+			continue
+		}
+		offset := int64(target.path[len(view.storage.path)])
+		if offset < view.start || view.end >= 0 && offset >= view.end || rangeCovered(covered, offset, offset+1) {
+			continue
+		}
+		problem := c.problem(store.Val, nil, view.element, use, context, values)
+		if problem != nil {
+			problem.path = fieldPath(elementLabel(offset), problem.path)
+			return problem.uncertain().step("assignment", store.Pos(), "assign through a possibly overlapping pointer")
+		}
+		return nil
+	}
+	return nil
 }
 
 func (c *zeroChecker) collectionBudgetProblem(view collectionView, covered []elementRange, use valueUse) *zeroProblem {

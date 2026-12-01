@@ -79,7 +79,13 @@ func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
 		c.storageAliases = thenAliases
 	} else {
 		// An owner from either reachable branch suffices for a diagnostic.
-		maps.Copy(c.storageAliases, thenAliases)
+		// Prefer one whose policy restricts the enclosing function.
+		for variable, owner := range thenAliases {
+			prior := c.storageAliases[variable]
+			if prior == nil || !c.approved(owner, ancestors) || c.approved(prior, ancestors) {
+				c.storageAliases[variable] = owner
+			}
+		}
 	}
 	c.leaveStorageScope(statement)
 }
@@ -113,8 +119,13 @@ func endsWithReturn(block *ast.BlockStmt) bool {
 	if len(block.List) == 0 {
 		return false
 	}
-	_, returns := block.List[len(block.List)-1].(*ast.ReturnStmt)
-	return returns
+	switch last := block.List[len(block.List)-1].(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BlockStmt:
+		return endsWithReturn(last)
+	}
+	return false
 }
 
 func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node) {
@@ -125,13 +136,13 @@ func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node)
 			c.bindLocalStorage(len(statement.Lhs), func(index int) ast.Expr { return statement.Lhs[index] }, statement.Rhs, ancestors)
 		}
 	case *ast.ExprStmt:
-		if call, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok && len(c.storageAliases) != 0 {
-			c.applyStorageClosure(call)
+		if call, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok {
+			c.applyStorageClosure(call, ancestors)
 		}
 	}
 }
 
-func (c *checker) applyStorageClosure(call *ast.CallExpr) {
+func (c *checker) applyStorageClosure(call *ast.CallExpr, ancestors []ast.Node) {
 	var literal *ast.FuncLit
 	switch callee := ast.Unparen(call.Fun).(type) {
 	case *ast.FuncLit:
@@ -143,40 +154,48 @@ func (c *checker) applyStorageClosure(call *ast.CallExpr) {
 		}
 	}
 	if literal != nil {
-		delete(c.storageAliases, c.closureRebind(literal.Body))
+		if variable, owner := c.closureRebind(literal, ancestors); variable != nil {
+			c.setStorageAlias(variable, owner)
+		}
 	}
 }
 
-// A straight-line closure can detach a captured descriptor on a direct call.
-// Allow one fresh replacement and scalar element stores with constant operands.
+// A straight-line closure can rebind a captured descriptor on a direct call.
+// Allow one replacement with a known owner or fresh storage, and scalar
+// element stores with constant operands.
 // Other effects leave the possible ownership in place.
-func (c *checker) closureRebind(body *ast.BlockStmt) *types.Var {
+func (c *checker) closureRebind(literal *ast.FuncLit, ancestors []ast.Node) (*types.Var, *policy) {
 	info := c.pass.TypesInfo
 	var replaced *types.Var
-	for _, statement := range body.List {
+	var owner *policy
+	for _, statement := range literal.Body.List {
 		assignment, ok := statement.(*ast.AssignStmt)
 		if !ok || assignment.Tok != token.ASSIGN || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
-			return nil
+			return nil, nil
 		}
 		source := assignment.Rhs[0]
 		switch target := ast.Unparen(assignment.Lhs[0]).(type) {
 		case *ast.Ident:
-			if replaced != nil || !c.freshStorageReplacement(source) {
-				return nil
+			if replaced != nil {
+				return nil, nil
 			}
 			replaced = c.localStorageVariable(target)
-			if c.storageAliases[replaced] == nil {
-				return nil
+			if replaced == nil || replaced.Pos() >= literal.Pos() {
+				return nil, nil
+			}
+			owner = c.storageBindingOwner(source, ancestors)
+			if owner == nil && !c.freshStorageReplacement(source) {
+				return nil, nil
 			}
 		case *ast.IndexExpr:
 			if _, named := ast.Unparen(target.X).(*ast.Ident); !named || info.Types[target.Index].Value == nil || info.Types[source].Value == nil {
-				return nil
+				return nil, nil
 			}
 		default:
-			return nil
+			return nil, nil
 		}
 	}
-	return replaced
+	return replaced, owner
 }
 
 func (c *checker) freshStorageReplacement(value ast.Expr) bool {
@@ -250,12 +269,7 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 				}
 			}
 		}
-		var owner *policy
-		if source != nil {
-			if base := c.mutableStorageBase(source); base != nil {
-				owner = c.unapprovedOwner(base, ancestors)
-			}
-		}
+		owner := c.storageBindingOwner(source, ancestors)
 		// An independent value can clear an owner queued for an earlier target.
 		if owner != nil || c.storageAliases[variable] != nil || len(updates) != 0 {
 			updates = append(updates, binding{variable, owner})
@@ -263,15 +277,35 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 	}
 	// Simultaneous assignments take all their sources from the previous state.
 	for _, update := range updates {
-		if update.owner == nil {
-			delete(c.storageAliases, update.variable)
-			continue
-		}
-		if c.storageAliases == nil {
-			c.storageAliases = make(map[*types.Var]*policy)
-		}
-		c.storageAliases[update.variable] = update.owner
+		c.setStorageAlias(update.variable, update.owner)
 	}
+}
+
+func (c *checker) storageBindingOwner(source ast.Expr, ancestors []ast.Node) *policy {
+	if source == nil {
+		return nil
+	}
+	base := c.mutableStorageBase(source)
+	if base == nil {
+		return nil
+	}
+	if owner := c.unapprovedOwner(base, ancestors); owner != nil {
+		return owner
+	}
+	// Remember the owner even when this function has permission. A closure
+	// using the binding will have its own permission check.
+	return c.unapprovedOwner(base, nil)
+}
+
+func (c *checker) setStorageAlias(variable *types.Var, owner *policy) {
+	if owner == nil {
+		delete(c.storageAliases, variable)
+		return
+	}
+	if c.storageAliases == nil {
+		c.storageAliases = make(map[*types.Var]*policy)
+	}
+	c.storageAliases[variable] = owner
 }
 
 func (c *checker) bindStorageClosure(identifier *ast.Ident, source ast.Expr) {

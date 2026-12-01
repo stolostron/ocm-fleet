@@ -236,7 +236,7 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 func (c *zeroChecker) jsonSliceWritesOverlap(destination types.Type, target address, storage mutationTarget, before flowPoint, context flowContext) bool {
 	decoded := destination.Underlying().(*types.Pointer).Elem()
 	slice, ok := decoded.Underlying().(*types.Slice)
-	if !ok || !jsonCanZeroArray(types.NewPointer(slice.Elem())) || hasJSONDecoder(destination) {
+	if !ok || hasJSONDecoder(destination) || !c.jsonMayClearArray(slice.Elem()) {
 		return false
 	}
 	origin := c.exactStoredReference(target, before)
@@ -244,9 +244,12 @@ func (c *zeroChecker) jsonSliceWritesOverlap(destination types.Type, target addr
 		return false
 	}
 	view, known := c.collectionOfIn(origin, context)
-	if !known || view.dynamicStart || view.storage.root != storage.root || !pathPrefix(storage.path, view.storage.path) {
+	if !known || view.storage.root != storage.root || !pathPrefix(storage.path, view.storage.path) {
 		return false
 	}
+	view = boundedView(view, context)
+	// A dynamic start can still reuse the backing array. The view's earliest
+	// possible start and maximum capacity bound the possible writes.
 	end := view.capacity.max
 	if end >= 0 && end <= view.start {
 		return false
@@ -255,6 +258,26 @@ func (c *zeroChecker) jsonSliceWritesOverlap(destination types.Type, target addr
 		return rangesOverlap(view.start, end, storage.elements.start, storage.elements.end)
 	}
 	return (mutationTarget{view.storage, &elementRange{view.start, end}}).overlaps(storage.address)
+}
+
+func (c *zeroChecker) jsonMayClearArray(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Array:
+		return jsonCanZeroArray(types.NewPointer(t))
+	case *types.Struct:
+		if hasJSONDecoder(types.NewPointer(t)) {
+			return false
+		}
+		for field := range c.jsonShape.fields(t, true) {
+			if !c.work.take() {
+				return false
+			}
+			if !field.indirect && c.interestingType(field.field.Type()) && c.jsonMayClearArray(field.field.Type()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *zeroChecker) decodeInvalidatesValue(destination, expected types.Type, boundary codecBoundary) bool {

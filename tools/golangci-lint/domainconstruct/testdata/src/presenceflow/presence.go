@@ -269,9 +269,9 @@ func NonfatalCheck(t *testing.T, found bool) {
 	Use(id) // want "reason: unchecked-presence"
 }
 
-func UnrelatedFlag(found bool) {
+func UnrelatedFlag(found, otherFound bool) {
 	id, _ := Lookup(found)
-	_, ok := Lookup(found)
+	_, ok := Lookup(otherFound)
 	if ok {
 		Use(id) // want "reason: unchecked-presence"
 	}
@@ -293,9 +293,9 @@ func ReassignedValue(found bool) {
 	}
 }
 
-func WrongError(found bool, err error) {
+func WrongError(found bool, err, otherErr error) {
 	id, ok, _ := LookupError(found, err)
-	_, _, other := LookupError(found, err)
+	_, _, other := LookupError(found, otherErr)
 	if ok && other == nil {
 		Use(id) // want "reason: unchecked-error"
 	}

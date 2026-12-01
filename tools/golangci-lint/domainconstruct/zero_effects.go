@@ -289,9 +289,25 @@ func (c *zeroChecker) receiveMayReference(value ssa.Value, receive ssa.Instructi
 		if call, ok := reference.(*ssa.Call); ok && c.callMaySupplyReference(call, channel, storage, before, use, seen) {
 			return true
 		}
-		if send, ok := reference.(*ssa.Send); ok && send.Chan == channel && c.instructionMayPrecede(send, before) &&
-			c.mayReferenceStorage(send.X, storage, use, seen) {
-			return true
+		switch write := reference.(type) {
+		case *ssa.Send:
+			if write.Chan == channel && c.instructionMayPrecede(write, before) &&
+				c.mayReferenceStorage(write.X, storage, use, seen) {
+				return true
+			}
+		case *ssa.Select:
+			if !c.instructionMayPrecede(write, before) {
+				continue
+			}
+			for _, state := range write.States {
+				if !c.work.take() {
+					return true
+				}
+				if state.Dir == types.SendOnly && state.Chan == channel &&
+					c.mayReferenceStorage(state.Send, storage, use, seen) {
+					return true
+				}
+			}
 		}
 	}
 	return false

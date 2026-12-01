@@ -81,6 +81,57 @@ func ReadPrivateAfterOnce(raw string, once *sync.Once, valid ID) ID {
 	return ID(raw)
 }
 
+func ReadSharedAfterTryLock(raw string, valid ID) ID {
+	var mutex sync.Mutex
+	mutex.Lock()
+	go func() {
+		mutex.Lock()
+		raw = ""
+		mutex.Unlock()
+	}()
+	if raw == "" {
+		mutex.Unlock()
+		return valid
+	}
+	mutex.Unlock()
+	if mutex.TryLock() {
+		defer mutex.Unlock()
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func ReadSharedAfterTryRLock(raw string, valid ID) ID {
+	var mutex sync.RWMutex
+	mutex.RLock()
+	go func() {
+		mutex.Lock()
+		raw = ""
+		mutex.Unlock()
+	}()
+	if raw == "" {
+		mutex.RUnlock()
+		return valid
+	}
+	mutex.RUnlock()
+	if mutex.TryRLock() {
+		defer mutex.RUnlock()
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func ReadPrivateAfterTryLock(raw string, mutex *sync.Mutex, valid ID) ID {
+	if raw == "" {
+		return valid
+	}
+	if mutex.TryLock() {
+		defer mutex.Unlock()
+		return ID(raw)
+	}
+	return valid
+}
+
 func GuardedReadAfterAtomicHandoff(raw string, valid ID) ID {
 	var start, done atomic.Bool
 	go clearAfterAtomicSignal(&raw, &start, &done)
@@ -345,6 +396,56 @@ func ReadAfterWaitGroupGoClearsValue(use func(ID)) {
 	if ready {
 		use(ID(raw)) // want "argument may be an empty zeroflow.ID"
 	}
+}
+
+func IteratorWritesThroughCapturedAlias(values iter.Seq[ID], valid ID) ID {
+	var id ID
+	alias := &id
+	found := false
+	for value := range values {
+		id = value
+		found = true
+		*alias = ""
+		break
+	}
+	if found {
+		return id // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func IteratorWritesThroughDisjointCapture(values iter.Seq[ID], valid ID) ID {
+	var id, other ID
+	alias := &other
+	found := false
+	for value := range values {
+		id = value
+		found = true
+		*alias = ""
+		break
+	}
+	if found {
+		return id
+	}
+	return valid
+}
+
+func IteratorWritesFlagThroughCapturedAlias(values iter.Seq[ID], valid ID, initialize bool) ID {
+	var id ID
+	found := false
+	alias := &found
+	for value := range values {
+		if initialize {
+			id = value
+			found = true
+		}
+		*alias = true
+		break
+	}
+	if found {
+		return id // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
 }
 
 func IteratorAfterFlagHandoff(values iter.Seq[ID], work chan<- *bool, ack <-chan struct{}, use func(ID)) {

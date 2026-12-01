@@ -298,7 +298,11 @@ func (e *nilnessEvaluator) call(call *ast.CallExpr, result int, state nilnessEnv
 	if e.builder.pass.TypesInfo.Types[call.Fun].IsType() && len(call.Args) == 1 {
 		info := e.builder.pass.TypesInfo
 		target := info.TypeOf(call)
-		if _, slice := target.Underlying().(*types.Slice); slice {
+		targetShape := collectionOperandShape(target)
+		if targetShape == nil {
+			return unknown
+		}
+		if _, slice := targetShape.(*types.Slice); slice {
 			operand := collectionOperandShape(info.TypeOf(call.Args[0]))
 			if operand == nil {
 				// A mixed string and slice constraint can change nilness.

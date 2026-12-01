@@ -91,6 +91,40 @@ func TestErrorJoinChargesSparseCoverage(t *testing.T) {
 	}
 }
 
+func TestErrorJoinIgnoresEarlierIterationLength(t *testing.T) {
+	function := buildFlowFunction(t, `package flow
+func run(next func() int, err error) []error {
+  if err == nil { return nil }
+  statuses := make([]error, 1)
+  for {
+    n := next()
+    if n == 0 {
+      statuses[0] = err
+      continue
+    }
+    return statuses[:n]
+  }
+}`)
+	c := newFlowChecker(function)
+	for _, block := range function.Blocks {
+		ret, ok := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
+		if !ok {
+			continue
+		}
+		view, ok := ret.Results[0].(*ssa.Slice)
+		if !ok {
+			continue
+		}
+		c.resetWork()
+		// A prior iteration can store an error while the current slice is nonempty.
+		if got := c.joinedErrorTruth(view, instructionPoint(ret), c.contextAt(block), make(map[ssa.Value]bool)); got != unknown {
+			t.Errorf("join truth = %v, want unknown across iterations", got)
+		}
+		return
+	}
+	t.Fatal("fixture has no return with a loop-local slice length")
+}
+
 func errorJoinFlow(t testing.TB, body string) (*zeroChecker, *ssa.Extract, *ssa.Return) {
 	t.Helper()
 	function := buildFlowFunction(t, `package flow

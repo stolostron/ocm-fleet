@@ -4,6 +4,37 @@ import "errors"
 
 type projectedRow struct{ ID ID }
 
+func ReturnAfterMergedElementStore(valid ID, choose bool) []ID {
+	first, second := []ID{valid}, []ID{valid}
+	selected := &first[0]
+	if choose {
+		selected = &second[0]
+	}
+	*selected = ""
+	return first // want "return may contain an empty zeroflow.ID at path \\[0\\]"
+}
+
+func RepairAfterMergedElementStore(valid ID, choose bool) []ID {
+	first, second := []ID{valid}, []ID{valid}
+	selected := &first[0]
+	if choose {
+		selected = &second[0]
+	}
+	*selected = ""
+	first[0] = valid
+	return first
+}
+
+func ReturnAfterDisjointMergedElementStore(valid ID, choose bool) []ID {
+	first, second, third := []ID{valid}, []ID{valid}, []ID{valid}
+	selected := &second[0]
+	if choose {
+		selected = &third[0]
+	}
+	*selected = ""
+	return first
+}
+
 func ClearAfterPossiblyInPlaceAppend(slots []*string, raw string, valid ID) ID {
 	if raw != "" {
 		_ = append(slots, &raw)
