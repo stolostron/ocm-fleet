@@ -260,12 +260,12 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 			return
 		}
 		if address, ok := c.collectionAddress(instruction.Addr); ok {
-			if !c.freshStorage(address.root) {
+			if !c.freshStorageAt(address.root, context) {
 				check(instruction.Val, "assignment", wholeValue, 0)
 			}
 		} else if phi, ok := instruction.Addr.(*ssa.Phi); ok && c.interestingType(instruction.Val.Type()) {
 			for _, incoming := range phi.Edges {
-				if address, known := c.collectionAddress(incoming); !known || !c.freshStorage(address.root) {
+				if address, known := c.collectionAddress(incoming); !known || !c.freshStorageAt(address.root, context) {
 					check(instruction.Val, "assignment", wholeValue, 0)
 					break
 				}

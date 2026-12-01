@@ -18,7 +18,7 @@ func (*presenceFact) AFact() {}
 func (b *contractBuilder) collectPresences() {
 	for _, file := range b.pass.Files {
 		ast.Inspect(file, func(node ast.Node) bool {
-			name, doc := callableDeclaration(node)
+			name, doc := callableDeclaration(node, b.pass.TypesInfo)
 			if name == nil || doc == nil {
 				return true
 			}
@@ -60,13 +60,17 @@ func (b *contractBuilder) collectPresences() {
 
 // Function-typed fields also need to be visited so a misplaced directive
 // is visible to its author.
-func callableDeclaration(node ast.Node) (*ast.Ident, *ast.CommentGroup) {
+func callableDeclaration(node ast.Node, info *types.Info) (*ast.Ident, *ast.CommentGroup) {
 	switch node := node.(type) {
 	case *ast.FuncDecl:
 		return node.Name, node.Doc
 	case *ast.Field:
-		if _, callable := node.Type.(*ast.FuncType); callable && len(node.Names) != 0 {
-			return node.Names[0], node.Doc
+		if node.Doc != nil && len(node.Names) != 0 {
+			if t := info.TypeOf(node.Type); t != nil {
+				if _, callable := t.Underlying().(*types.Signature); callable {
+					return node.Names[0], node.Doc
+				}
+			}
 		}
 	}
 	return nil, nil

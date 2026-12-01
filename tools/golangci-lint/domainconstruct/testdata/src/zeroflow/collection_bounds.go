@@ -2,6 +2,35 @@ package zeroflow
 
 import "errors"
 
+func RepairCopiedAppendOperand(destination []ID, valid ID) []ID {
+	added := make([]ID, 1)
+	result := append(destination, added...) // want "append argument contains an empty zeroflow.ID"
+	added[0] = valid
+	return result // want "return contains an empty zeroflow.ID"
+}
+
+func ClearCopiedAppendOperand(destination []ID, valid ID) []ID {
+	added := []ID{valid}
+	result := append(destination, added...)
+	added[0] = ""
+	return result
+}
+
+func ClearReusedAppendStorage(values []ID, valid ID) []ID {
+	added := values[:1]
+	added[0] = valid
+	result := append(values[:0], added...)
+	added[0] = "" // want "assignment stores an empty zeroflow.ID"
+	return result // want "return contains an empty zeroflow.ID"
+}
+
+func ClearPointeeInCopiedAppendOperand(destination []*ID, valid ID) []*ID {
+	pointer := new(valid)
+	result := append(destination, []*ID{pointer}...)
+	*pointer = ""
+	return result // want "return contains an empty zeroflow.ID"
+}
+
 func GuardedCopyLengths(destination []ID, length int) {
 	source := make([]ID, length)
 	if length == 0 {

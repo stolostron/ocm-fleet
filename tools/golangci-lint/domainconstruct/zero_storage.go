@@ -79,7 +79,7 @@ func (c *zeroChecker) indexedStoreRoot(value ssa.Value) bool {
 		return true
 	}
 	_, slice := value.Type().Underlying().(*types.Slice)
-	return slice && c.freshStorage(value)
+	return slice && c.hasFreshStorageSource(value)
 }
 
 func localStorageRoot(value ssa.Value) bool {

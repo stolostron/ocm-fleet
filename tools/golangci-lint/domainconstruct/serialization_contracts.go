@@ -26,14 +26,19 @@ type codecBoundary struct {
 	ErrorResult       int
 	DefaultJSONEncode bool
 	DefaultJSONDecode bool
+	DefaultSQLScan    bool
 }
 
 func (*boundaryFact) AFact() {}
 
+func (boundary codecBoundary) skipsNativeDecode(t types.Type) bool {
+	return (boundary.DefaultJSONDecode || boundary.DefaultSQLScan) && isDefinedPointer(t)
+}
+
 func (b *contractBuilder) collectBoundaries() {
 	for _, file := range b.pass.Files {
 		ast.Inspect(file, func(node ast.Node) bool {
-			name, doc := callableDeclaration(node)
+			name, doc := callableDeclaration(node, b.pass.TypesInfo)
 			if name == nil || doc == nil {
 				return true
 			}
@@ -344,6 +349,7 @@ func (set *contractSet) boundariesFor(function *types.Func, policies policySet) 
 		switch {
 		case (receiver == "Row" || receiver == "Rows") && function.Name() == "Scan":
 			boundary.Decode = []int{0}
+			boundary.DefaultSQLScan = true
 		case receiver == "Scanner" && function.Name() == "Scan":
 			boundary.Decode = []int{-1}
 		case receiver == "DB" || receiver == "Conn" || receiver == "Tx" || receiver == "Stmt":

@@ -27,6 +27,60 @@ func WriteSummaryWithoutHandoff() ID {
 	return ID(raw)
 }
 
+var iteratorTarget *string
+
+func WriteSummaryBeforeIterator() ID {
+	var raw string
+	iteratorTarget = &raw
+	assignBeforeIterator(&raw, clearIteratorTarget)
+	return ID(raw) // want "return may produce an empty zeroflow.ID"
+}
+
+func assignBeforeIterator(target *string, seq iter.Seq[int]) {
+	*target = "ready"
+	for range seq {
+	}
+}
+
+func clearIteratorTarget(func(int) bool) { *iteratorTarget = "" }
+
+func WriteSummaryBeforeSliceRange() ID {
+	var raw string
+	assignBeforeSliceRange(&raw, []int{1})
+	return ID(raw)
+}
+
+func assignBeforeSliceRange(target *string, values []int) {
+	*target = "ready"
+	for range values {
+	}
+}
+
+func ReadSharedAfterOnce(valid ID) ID {
+	raw := "ready"
+	var ready atomic.Bool
+	var once sync.Once
+	go func() {
+		for !ready.Load() {
+		}
+		once.Do(func() { raw = "" })
+	}()
+	if raw == "" {
+		return valid
+	}
+	ready.Store(true)
+	once.Do(func() {})
+	return ID(raw) // want "return may produce an empty zeroflow.ID"
+}
+
+func ReadPrivateAfterOnce(raw string, once *sync.Once, valid ID) ID {
+	if raw == "" {
+		return valid
+	}
+	once.Do(func() {})
+	return ID(raw)
+}
+
 func GuardedReadAfterAtomicHandoff(raw string, valid ID) ID {
 	var start, done atomic.Bool
 	go clearAfterAtomicSignal(&raw, &start, &done)

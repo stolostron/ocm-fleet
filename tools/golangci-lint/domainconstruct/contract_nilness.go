@@ -299,7 +299,12 @@ func (e *nilnessEvaluator) call(call *ast.CallExpr, result int, state nilnessEnv
 		info := e.builder.pass.TypesInfo
 		target := info.TypeOf(call)
 		if _, slice := target.Underlying().(*types.Slice); slice {
-			if basic, ok := info.TypeOf(call.Args[0]).Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
+			operand := collectionOperandShape(info.TypeOf(call.Args[0]))
+			if operand == nil {
+				// A mixed string and slice constraint can change nilness.
+				return unknown
+			}
+			if basic, ok := operand.(*types.Basic); ok && basic.Info()&types.IsString != 0 {
 				// Converting even an empty string produces a non-nil byte or rune slice.
 				return notZero
 			}

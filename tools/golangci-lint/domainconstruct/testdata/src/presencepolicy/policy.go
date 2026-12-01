@@ -60,4 +60,8 @@ type Provider interface {
 type FunctionField struct {
 	//domain:presence
 	Lookup func() (int, bool) // want "domain:presence applies only to functions and methods"
+	//domain:presence
+	Named namedLookup // want "domain:presence applies only to functions and methods"
 }
+
+type namedLookup func() (int, bool)

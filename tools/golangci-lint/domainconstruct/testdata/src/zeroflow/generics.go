@@ -59,7 +59,7 @@ func ReadFieldAfterCopyFromOptionalAllocation(valid ID, absent bool, use func(ID
 	copy(source, []projectedRow{{ID: valid}})
 	destination := make([]projectedRow, 1)
 	copy(destination, source)
-	use(destination[0].ID) // want "argument .* an empty zeroflow.ID"
+	use(destination[0].ID) // want "argument may be an empty zeroflow.ID"
 }
 
 func allocateOnSuccess[T any](fail bool) ([]T, error) {
@@ -67,6 +67,50 @@ func allocateOnSuccess[T any](fail bool) ([]T, error) {
 		return nil, errors.New("unavailable")
 	}
 	return make([]T, 1), nil
+}
+
+func allocateOrFallback[T any](fail bool, fallback []T) ([]T, error) {
+	if fail {
+		return fallback, errors.New("using fallback")
+	}
+	return make([]T, 1), nil
+}
+
+func WriteUncheckedAllocation(fail bool, fallback []ID) {
+	items, _ := allocateOrFallback(fail, fallback)
+	items[0] = "" // want "assignment stores an empty zeroflow.ID"
+	clear(items) // want "clear .* an empty zeroflow.ID"
+}
+
+func WriteCheckedAllocation(fail bool, fallback []ID) {
+	items, err := allocateOrFallback(fail, fallback)
+	if err == nil {
+		items[0] = ""
+		clear(items)
+	}
+}
+
+func errorAfterStringToSlice[T ~string]() error {
+	var raw T
+	if []byte(raw) == nil {
+		return errors.New("nil bytes")
+	}
+	return nil
+}
+
+func ReturnAfterStringToSlice() (ID, error) {
+	return "", errorAfterStringToSlice[string]() // want "return produces an empty zeroflow.ID"
+}
+
+func errorAfterStringOrSlice[T ~string | ~[]byte](value T) error {
+	if []byte(value) == nil {
+		return nil
+	}
+	return errors.New("non-nil bytes")
+}
+
+func ReturnAfterStringOrSlice() (ID, error) {
+	return "", errorAfterStringOrSlice([]byte(nil)) // want "return produces an empty zeroflow.ID"
 }
 
 func CopyFromUncheckedAllocation(valid ID, fail bool) []ID {

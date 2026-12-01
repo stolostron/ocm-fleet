@@ -125,7 +125,7 @@ func (c *zeroChecker) decoderInitializes(instruction ssa.CallInstruction, locati
 					}
 					expected = storageType(target)
 				}
-				if (boundary.DefaultJSONDecode && isDefinedPointer(destination.value.Type())) ||
+				if boundary.skipsNativeDecode(destination.value.Type()) ||
 					!c.decoderEstablishes(pointer.Elem(), expected, boundary.Codec) {
 					conflicting = true
 				} else if destination.exact {
@@ -191,7 +191,14 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 				if boundary.DefaultJSONDecode && c.jsonSliceWritesOverlap(destinationType, target, storage, before, context) {
 					return reasonInputMayBeZero, nil
 				}
-				if target.root != storage.root || !storage.overlaps(target) {
+				if target.root != storage.root {
+					if storage.elements == nil && borrowedScalarMayAlias(storage.address, target, context) &&
+						c.decodeInvalidatesValue(destinationType, t, boundary) {
+						return reasonInputMayBeZero, nil
+					}
+					continue
+				}
+				if !storage.overlaps(target) {
 					continue
 				}
 				depth := len(target.path) - len(storage.path)
@@ -252,8 +259,8 @@ func (c *zeroChecker) jsonSliceWritesOverlap(destination types.Type, target addr
 
 func (c *zeroChecker) decodeInvalidatesValue(destination, expected types.Type, boundary codecBoundary) bool {
 	decoded := destination.Underlying().(*types.Pointer).Elem()
-	if boundary.DefaultJSONDecode && (jsonCanZeroArray(destination) ||
-		isDefinedPointer(destination) && c.policies.lookup(decoded) != nil) {
+	if boundary.DefaultJSONDecode && jsonCanZeroArray(destination) ||
+		boundary.skipsNativeDecode(destination) && c.policies.lookup(decoded) != nil {
 		return true
 	}
 	_, scalar := decoded.Underlying().(*types.Basic)

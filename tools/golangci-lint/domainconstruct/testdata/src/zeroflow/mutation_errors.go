@@ -22,6 +22,18 @@ func JoinWithGuaranteedWitness(empty bool) (ID, error) {
 	return "", errors.Join(all...)
 }
 
+func JoinAfterDirectStore(length int) (ID, error) {
+	errs := make([]error, length)
+	errs[0] = errors.New("failure")
+	return "", errors.Join(errs...)
+}
+
+func JoinAfterStoreInLongerView(length int) (ID, error) {
+	errs := make([]error, length, 1)
+	errs[:1][0] = errors.New("failure")
+	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+}
+
 func JoinWithPossiblyClearedWitness(empty bool) (ID, error) {
 	errs := makePossiblyEmpty[error](empty)
 	all := errs[:1]

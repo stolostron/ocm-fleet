@@ -68,6 +68,20 @@ func DecodeDefinedPointer(data []byte, id encodingvalues.ID, decoder *json.Decod
 	json.Marshal(encodingvalues.IDPointer(&id))
 }
 
+func ScanDefinedPointers(row *sql.Row, rows *sql.Rows, id encodingvalues.ID) {
+	row.Scan(&id)
+	row.Scan(encodingvalues.IDPointerAlias(&id))
+	row.Scan(encodingvalues.IDPointer(&id)) // want "SQL Scan can bypass encodingvalues.ID validation through a defined pointer"
+	box := any(encodingvalues.IDPointer(&id))
+	rows.Scan(box) // want "SQL Scan can bypass encodingvalues.ID validation through a defined pointer"
+	scanCustomPointer(encodingvalues.IDPointer(&id))
+}
+
+//domain:boundary sql decode=destination
+func scanCustomPointer(destination encodingvalues.IDPointer) error {
+	return (*encodingvalues.ID)(destination).Scan("valid")
+}
+
 func EncodeBoxedArrayElement(bad encodingvalues.Unsupported) {
 	json.Marshal(([1]any{bad})[0]) // want "does not declare json serialization"
 	json.Marshal(([2]any{bad, "plain"})[1])

@@ -73,6 +73,20 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 	case *ast.IfStmt:
 		c.checkIf(node, ancestors)
 		return false
+	case *ast.CaseClause:
+		ancestors = append(ancestors, node)
+		for _, expression := range node.List {
+			c.walk(expression, ancestors)
+		}
+		c.checkStorageClause(node.Body, ancestors)
+		return false
+	case *ast.CommClause:
+		ancestors = append(ancestors, node)
+		if node.Comm != nil {
+			c.walk(node.Comm, ancestors)
+		}
+		c.checkStorageClause(node.Body, ancestors)
+		return false
 	case *ast.FuncLit:
 		if len(c.storageAliases) != 0 {
 			c.checkClosure(node, ancestors)
@@ -271,6 +285,17 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 	case *ast.CallExpr:
 		if source := c.storageConversionSource(expr); source != nil {
 			return c.unapprovedOwner(source, ancestors)
+		}
+		if source := c.emptySpreadAppendSource(expr); source != nil {
+			return c.unapprovedOwner(c.mutableStorageBase(source), ancestors)
+		}
+	case *ast.TypeAssertExpr:
+		switch operandUnderlying(c.pass.TypesInfo.TypeOf(expr)).(type) {
+		case *types.Slice, *types.Map:
+			if base := c.mutableStorageBase(expr.X); base != nil {
+				return c.unapprovedOwner(base, ancestors)
+			}
+			return c.unapprovedOwner(expr.X, ancestors)
 		}
 	case *ast.SelectorExpr:
 		if selection := c.pass.TypesInfo.Selections[expr]; selection != nil && selection.Kind() == types.FieldVal {

@@ -68,7 +68,10 @@ func (c *zeroChecker) joinedViewTruth(view collectionView, point flowPoint, cont
 				}
 				actual := c.valueTruth(store.Val, context, values)
 				if actual == notZero {
-					if offset < view.guaranteedEnd() {
+					// A completed store through the same slice proves its
+					// index was in bounds even when the length is dynamic.
+					address, indexed := store.Addr.(*ssa.IndexAddr)
+					if offset < view.guaranteedEnd() || indexed && address.X == view.value {
 						return notZero
 					}
 					state = unknown

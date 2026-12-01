@@ -110,7 +110,7 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 				return true
 			}
 		}
-		if c.freshCollection(call.Args[0], make(map[ssa.Value]bool)) {
+		if c.freshCollection(call.Args[0], context, make(map[ssa.Value]bool)) {
 			return true
 		}
 		if builtin.Name() == "clear" {
@@ -152,35 +152,47 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 	return false
 }
 
-func (c *zeroChecker) freshCollection(value ssa.Value, seen map[ssa.Value]bool) bool {
+func (c *zeroChecker) freshCollection(value ssa.Value, context flowContext, seen map[ssa.Value]bool) bool {
 	if seen[value] {
 		return true
 	}
 	seen[value] = true
-	if view, ok := c.collectionOf(value); ok {
-		if c.freshStorage(view.storage.root) {
-			return true
-		}
+	if view, ok := c.collectionOfIn(value, context); ok && c.freshStorageAt(view.storage.root, context) {
+		return true
 	}
 	switch value := value.(type) {
 	case *ssa.Const:
 		return value.IsNil()
 	case *ssa.Phi:
 		for _, incoming := range value.Edges {
-			if !c.freshCollection(incoming, seen) {
+			if !c.freshCollection(incoming, context, seen) {
 				return false
 			}
 		}
 		return true
 	case *ssa.Call:
 		if builtin, ok := value.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "append" {
-			return c.freshCollection(value.Call.Args[0], seen)
+			return c.freshCollection(value.Call.Args[0], context, seen)
 		}
 	}
 	return false
 }
 
-func (c *zeroChecker) freshStorage(root ssa.Value) bool {
+func (c *zeroChecker) freshStorageAt(root ssa.Value, context flowContext) bool {
+	if !c.hasFreshStorageSource(root) {
+		return false
+	}
+	if call, result, ok := sliceProducer(root); ok {
+		if _, slice := root.Type().Underlying().(*types.Slice); slice {
+			// An inferred source can describe only the successful result.
+			return c.sliceResultChecked(call, result, context)
+		}
+	}
+	return true
+}
+
+// A fresh source can be used to index writes even when its success is unchecked.
+func (c *zeroChecker) hasFreshStorageSource(root ssa.Value) bool {
 	switch root := root.(type) {
 	case *ssa.Alloc, *ssa.MakeSlice:
 		return true
@@ -209,7 +221,21 @@ func (c *zeroChecker) collectionProblem(value ssa.Value, point flowPoint, contex
 					return problem.uncertain()
 				}
 			}
-			for _, argument := range call.Call.Args {
+			for index, argument := range call.Call.Args {
+				if index == 1 {
+					if added, known := c.collectionOfIn(argument, context); known {
+						if problem := c.collectionAtProblem(added, instructionPoint(call), point, context,
+							seen, nil, make(map[collectionVisit]bool)); problem != nil {
+							return problem
+						}
+						// A later store to the source can also reach the result
+						// when both operands are views of the same backing array.
+						destination, known := c.collectionOfIn(call.Call.Args[0], context)
+						if !known || !sameStorage(added.storage, destination.storage) {
+							continue
+						}
+					}
+				}
 				if problem := c.problem(argument, nil, argument.Type(), point, context, seen); problem != nil {
 					return problem
 				}
@@ -1165,27 +1191,31 @@ func (c *zeroChecker) builtinWriteView(call *ssa.CallCommon) (collectionView, bo
 		if effect, known := c.appendEffect(call, flowContext{}); known {
 			return effect.writes, true
 		}
+		return c.possibleAppendWriteView(call)
 	}
 	destination, known := c.collectionOf(call.Args[0])
 	if !known {
-		if name == "append" {
-			return c.unresolvedAppendWriteView(call)
-		}
 		return collectionView{}, false
 	}
-	switch name {
-	case "copy":
+	if name == "copy" {
 		if source, known := c.collectionOf(call.Args[1]); known {
 			return copyWriteView(destination, source), true
 		}
 		destination.shortestEnd = new(destination.start)
-	case "append":
-		if !destination.dynamicStart {
-			destination.start = max(destination.start, destination.guaranteedEnd())
-		}
-		destination.end, destination.shortestEnd = destination.capacity.max, new(destination.start)
-		destination.length = nil
 	}
+	return destination, true
+}
+
+func (c *zeroChecker) possibleAppendWriteView(call *ssa.CallCommon) (collectionView, bool) {
+	destination, known := c.collectionOf(call.Args[0])
+	if !known {
+		return c.unresolvedAppendWriteView(call)
+	}
+	if !destination.dynamicStart {
+		destination.start = max(destination.start, destination.guaranteedEnd())
+	}
+	destination.end, destination.shortestEnd = destination.capacity.max, new(destination.start)
+	destination.length = nil
 	return destination, true
 }
 

@@ -177,6 +177,47 @@ func DecodeThroughPointerAliasInitializes(data []byte) (encodingvalues.ID, error
 	return id, nil
 }
 
+func ScanThroughDefinedPointerDoesNotInitialize(row *sql.Row) (encodingvalues.ID, error) {
+	var id encodingvalues.ID
+	if err := row.Scan(encodingvalues.IDPointer(&id)); err != nil { // want "conversion uses an empty encodingvalues.ID"
+		return "", err
+	}
+	return id, nil // want "return may produce an empty encodingvalues.ID"
+}
+
+func ScanThroughDefinedPointerCanOverwrite(rows *sql.Rows, valid encodingvalues.ID) encodingvalues.ID {
+	id := valid
+	if err := rows.Scan(encodingvalues.IDPointer(&id)); err != nil {
+		return valid
+	}
+	return id // want "return may produce an empty encodingvalues.ID"
+}
+
+func ScanThroughPointerAliasInitializes(row *sql.Row) (encodingvalues.ID, error) {
+	var id encodingvalues.ID
+	if err := row.Scan(encodingvalues.IDPointerAlias(&id)); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func RawDecodeCanInvalidateBorrowedAlias(first, second *encodingvalues.ID, valid encodingvalues.ID) encodingvalues.ID {
+	if err := json.Unmarshal([]byte(`""`), (*string)(second)); err != nil {
+		return valid
+	}
+	return *first // want "return may produce an empty encodingvalues.ID"
+}
+
+func RawDecodeKeepsDistinctBorrowedValue(first, second *encodingvalues.ID, valid encodingvalues.ID) encodingvalues.ID {
+	if first == second {
+		return valid
+	}
+	if err := json.Unmarshal([]byte(`""`), (*string)(second)); err != nil {
+		return valid
+	}
+	return *first
+}
+
 func DecodeShortArrayElement(valid encodingvalues.ID) [][1]encodingvalues.ID {
 	values := [2][1]encodingvalues.ID{{valid}, {valid}}
 	if err := json.Unmarshal([]byte(`[]`), &values[1]); err != nil {

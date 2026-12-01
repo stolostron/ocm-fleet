@@ -41,12 +41,14 @@ type encodingOperand struct {
 	codec, operation, path string
 	use                    valueUse
 	defaultJSONDecode      bool
+	defaultSQLScan         bool
 }
 
 func newEncodingOperand(node ast.Node, boundary codecBoundary, operation string) encodingOperand {
 	operand := encodingOperand{
 		node: node, codec: boundary.Codec, operation: operation,
 		defaultJSONDecode: boundary.DefaultJSONDecode && operation == "decode",
+		defaultSQLScan:    boundary.DefaultSQLScan && operation == "decode",
 	}
 	if operand.defaultJSONDecode || operation == "encode" && boundary.DefaultJSONEncode {
 		operand.use = jsonFields
@@ -259,9 +261,13 @@ func (c *serializationChecker) checkType(operand encodingOperand, t types.Type) 
 				problem.typ, problem.path)
 			return
 		}
-		if problem.reason == "json-defined-pointer" {
+		if problem.reason == "json-defined-pointer" || problem.reason == "sql-defined-pointer" {
+			decoder := "default JSON decoding"
+			if problem.reason == "sql-defined-pointer" {
+				decoder = "SQL Scan"
+			}
 			c.report(operand.node, "unsupported-codec", operand.operation, problem.reason,
-				fmt.Sprintf("%sdefault JSON decoding can bypass %s validation through a defined pointer; pass a pointer to the domain value directly", path, typeName(problem.typ)),
+				fmt.Sprintf("%s%s can bypass %s validation through a defined pointer; pass a pointer to the domain value directly", path, decoder, typeName(problem.typ)),
 				problem.typ, problem.path)
 			return
 		}
@@ -293,8 +299,12 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 	switch shape := t.Underlying().(type) {
 	case *types.Pointer:
 		_, indirect := shape.Elem().Underlying().(*types.Pointer)
-		if !indirect && operand.defaultJSONDecode && isDefinedPointer(t) && c.policies.lookup(shape.Elem()).supports(codec) {
-			return &serializationProblem{typ: shape.Elem(), codec: codec, reason: "json-defined-pointer"}
+		if !indirect && (operand.defaultJSONDecode || operand.defaultSQLScan) && isDefinedPointer(t) && c.policies.lookup(shape.Elem()).supports(codec) {
+			reason := "json-defined-pointer"
+			if operand.defaultSQLScan {
+				reason = "sql-defined-pointer"
+			}
+			return &serializationProblem{typ: shape.Elem(), codec: codec, reason: reason}
 		}
 		return c.encodingProblem(shape.Elem(), operand, seen)
 	case *types.Slice:

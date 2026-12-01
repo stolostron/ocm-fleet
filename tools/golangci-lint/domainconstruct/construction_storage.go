@@ -2,6 +2,7 @@ package domainconstruct
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -9,8 +10,12 @@ import (
 
 // Check bindings in source order. A nested block can rebind outer variables.
 func (c *checker) checkBlock(block *ast.BlockStmt, ancestors []ast.Node) {
-	ancestors = append(ancestors, block)
-	for _, statement := range block.List {
+	c.checkStorageStatements(block.List, append(ancestors, block))
+	c.leaveStorageScope(block)
+}
+
+func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.Node) {
+	for _, statement := range statements {
 		switch statement := statement.(type) {
 		case *ast.DeclStmt:
 			if declaration, ok := statement.Decl.(*ast.GenDecl); ok && declaration.Tok == token.VAR {
@@ -34,7 +39,15 @@ func (c *checker) checkBlock(block *ast.BlockStmt, ancestors []ast.Node) {
 		}
 		c.walkStorageStatement(statement, ancestors)
 	}
-	c.leaveStorageScope(block)
+}
+
+func (c *checker) checkStorageClause(body []ast.Stmt, ancestors []ast.Node) {
+	// Clauses track their local bindings independently. Switch and select
+	// statements do not join bindings on exit.
+	outer := c.storageAliases
+	c.storageAliases = nil
+	c.checkStorageStatements(body, ancestors)
+	c.storageAliases = outer
 }
 
 func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
@@ -58,11 +71,14 @@ func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
 			c.storageAliases = nil
 		}
 	}
-	// Each binding already identifies an unapproved owner. One such owner
-	// suffices for a diagnostic when either branch can reach it.
-	if c.storageAliases == nil {
+	if condition := c.pass.TypesInfo.Types[statement.Cond].Value; condition != nil {
+		if constant.BoolVal(condition) {
+			c.storageAliases = thenAliases
+		}
+	} else if c.storageAliases == nil {
 		c.storageAliases = thenAliases
 	} else {
+		// An owner from either reachable branch suffices for a diagnostic.
 		maps.Copy(c.storageAliases, thenAliases)
 	}
 	c.leaveStorageScope(statement)
@@ -283,7 +299,7 @@ func (c *checker) localStorageVariable(identifier *ast.Ident) *types.Var {
 	return nil
 }
 
-func (c *checker) withoutStorageConversions(value ast.Expr) ast.Expr {
+func (c *checker) withoutStorageWrappers(value ast.Expr) ast.Expr {
 	for {
 		value = ast.Unparen(value)
 		call, ok := value.(*ast.CallExpr)
@@ -291,6 +307,9 @@ func (c *checker) withoutStorageConversions(value ast.Expr) ast.Expr {
 			return value
 		}
 		source := c.storageConversionSource(call)
+		if source == nil {
+			source = c.emptySpreadAppendSource(call)
+		}
 		if source == nil {
 			return value
 		}

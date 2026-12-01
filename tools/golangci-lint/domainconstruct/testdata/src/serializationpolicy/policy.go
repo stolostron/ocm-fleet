@@ -38,7 +38,11 @@ func UnknownCodec(value any) {} // want "unknown serialization codec binary"
 type FunctionField struct {
 	//domain:boundary json encode=value
 	Encode func(value any) error // want "domain:boundary applies only to functions and methods"
+	//domain:boundary json encode=value
+	Named namedEncoder // want "domain:boundary applies only to functions and methods"
 }
+
+type namedEncoder func(value any) error
 
 //domain:constructors NewVariadic
 //domain:serialization json

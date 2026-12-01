@@ -4,6 +4,32 @@ import "errors"
 
 type projectedRow struct{ ID ID }
 
+func ClearAfterPossiblyInPlaceAppend(slots []*string, raw string, valid ID) ID {
+	if raw != "" {
+		_ = append(slots, &raw)
+		clearReferencedStrings(slots[:cap(slots)])
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func ClearAfterDisjointAppend(slots []*string, raw, other string, valid ID) ID {
+	if raw != "" {
+		_ = append(slots, &other)
+		clearReferencedStrings(slots[:cap(slots)])
+		return ID(raw)
+	}
+	return valid
+}
+
+func clearReferencedStrings(values []*string) {
+	for _, pointer := range values {
+		if pointer != nil {
+			*pointer = ""
+		}
+	}
+}
+
 func ReturnAppendedBoxedZero() [1]any {
 	var slots [1]any
 	_ = append(slots[:0], ID(""))

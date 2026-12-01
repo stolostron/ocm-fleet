@@ -56,6 +56,47 @@ func WriteAliasFromCheckedAssertion(record Record, independent any) {
 	}
 }
 
+//domain:constructors newBoxedRecord
+type boxedRecord struct{ value any } // want boxedRecord:"requires constructors"
+
+func newBoxedRecord(value any) boxedRecord { return boxedRecord{value: value} }
+
+func WriteAliasFromSingleAssertion(record boxedRecord, independent any) {
+	record.value.([]int)[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
+	delete(record.value.(map[int]int), 0) // want "modify protection.boxedRecord through newBoxedRecord"
+	items := record.value.([]int)
+	items[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
+	independent.([]int)[0] = 7
+	array := record.value.([1]int)
+	array[0] = 7
+}
+
+func WriteAliasFromBoxedSlice(record Record) {
+	any(record.items).([]int)[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAliasInsideSwitch(record Record, ready bool) {
+	switch {
+	case ready:
+		items := record.items
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	default:
+		items := []int{1}
+		items[0] = 7
+	}
+}
+
+func WriteAliasInsideSelect(record Record, ready <-chan struct{}) {
+	select {
+	case <-ready:
+		var keys = record.keys
+		keys[0] = 7 // want "modify protection.Record through NewRecord"
+	default:
+		keys := make(map[int]int)
+		keys[0] = 7
+	}
+}
+
 func WriteAliasesInsideBlocks(record Record, enabled bool) {
 	items := record.items
 	{
@@ -82,6 +123,19 @@ func RebindAliasesInsideIf(record Record, enabled bool) {
 	if items = []int{1}; enabled {
 		items[0] = 9
 	}
+}
+
+func WriteAfterConstantCondition(record Record) {
+	items := record.items
+	if true {
+		items = []int{1}
+	}
+	items[0] = 7
+	items = record.items
+	if false {
+		items = []int{2}
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
 }
 
 func ShadowAliasesInsideIf(record Record, enabled bool) {

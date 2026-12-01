@@ -13,7 +13,12 @@ import (
 func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 	if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok {
 		switch builtin.Name() {
-		case "clear", "delete":
+		case "clear":
+			if !c.emptyTransferOperand(call.Args[0]) {
+				c.checkWrite(call.Args[0], ancestors)
+			}
+			return
+		case "delete":
 			c.checkWrite(call.Args[0], ancestors)
 			return
 		case "copy":
@@ -58,9 +63,13 @@ func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 	if len(call.Args) < 2 {
 		return false // A tuple has no directly selected destination.
 	}
+	if c.emptySpreadAppendSource(call) != nil {
+		return false
+	}
+	destination := c.withoutStorageWrappers(call.Args[0])
 	info := c.pass.TypesInfo
-	if view, ok := c.withoutStorageConversions(call.Args[0]).(*ast.SliceExpr); ok && view.Max != nil {
-		if c.equalSliceBounds(view.High, view.Max) {
+	if view, ok := destination.(*ast.SliceExpr); ok && view.Max != nil {
+		if c.equalSliceBounds(view, view.High, view.Max) {
 			return false
 		}
 		high, max := info.Types[view.High].Value, info.Types[view.Max].Value
@@ -72,16 +81,32 @@ func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 			}
 		}
 	}
-	return !call.Ellipsis.IsValid() || !c.emptyTransferOperand(call.Args[1])
+	for view, ok := destination.(*ast.SliceExpr); ok; view, ok = c.withoutStorageWrappers(view.X).(*ast.SliceExpr) {
+		// Further slicing of a zero-capacity view cannot recover capacity.
+		if c.emptyCapacity(view) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *checker) emptySpreadAppendSource(call *ast.CallExpr) ast.Expr {
+	if len(call.Args) == 2 && call.Ellipsis.IsValid() {
+		if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok &&
+			builtin.Name() == "append" && c.emptyTransferOperand(call.Args[1]) {
+			return call.Args[0]
+		}
+	}
+	return nil
 }
 
 func (c *checker) emptyTransferOperand(value ast.Expr) bool {
-	value = c.withoutStorageConversions(value)
+	value = c.withoutStorageWrappers(value)
 	switch value := value.(type) {
 	case *ast.CompositeLit:
 		return len(value.Elts) == 0
 	case *ast.SliceExpr:
-		return c.equalSliceBounds(value.Low, value.High)
+		return c.equalSliceBounds(value, value.Low, value.High)
 	}
 	return c.isZero(value)
 }
@@ -185,7 +210,7 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 		return nil
 	}
 	for {
-		value = c.withoutStorageConversions(value)
+		value = c.withoutStorageWrappers(value)
 		view, ok := value.(*ast.SliceExpr)
 		if !ok {
 			return value
@@ -202,10 +227,10 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 
 // A full slice with equal low and maximum bounds exposes no backing storage.
 func (c *checker) emptyCapacity(view *ast.SliceExpr) bool {
-	return c.equalSliceBounds(view.Low, view.Max)
+	return c.equalSliceBounds(view, view.Low, view.Max)
 }
 
-func (c *checker) equalSliceBounds(low, high ast.Expr) bool {
+func (c *checker) equalSliceBounds(view *ast.SliceExpr, low, high ast.Expr) bool {
 	if high == nil {
 		return false
 	}
@@ -219,7 +244,23 @@ func (c *checker) equalSliceBounds(low, high ast.Expr) bool {
 	}
 	lowName, lowIdent := ast.Unparen(low).(*ast.Ident)
 	highName, highIdent := ast.Unparen(high).(*ast.Ident)
-	return lowIdent && highIdent && info.ObjectOf(lowName) == info.ObjectOf(highName)
+	if !lowIdent || !highIdent || info.ObjectOf(lowName) != info.ObjectOf(highName) {
+		return false
+	}
+	// Calls and receives can change a variable between reads of its value.
+	for node := range ast.Preorder(view) {
+		switch node := node.(type) {
+		case *ast.CallExpr:
+			if !info.Types[node.Fun].IsType() {
+				return false
+			}
+		case *ast.UnaryExpr:
+			if node.Op == token.ARROW {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (c *checker) observedSlice(view *ast.SliceExpr, element types.Type, ancestors []ast.Node) bool {

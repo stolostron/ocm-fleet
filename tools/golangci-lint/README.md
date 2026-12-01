@@ -157,7 +157,8 @@ the owner of a slice or map through boxing, comma-ok map lookups, and comma-ok
 assertions of a local interface. A named result retains its owner at a bare
 return. A bare block can rebind an outer variable. An `if`
 branch sees bindings from its initializer and its own assignments. A binding
-can protect a later write when either branch retains a protected owner. Each
+can protect a later write when a reachable branch retains a protected owner.
+Switch and select clauses track bindings within each clause. Each
 specification in a local `var` group is bound before the next initializer is
 checked. A closure body sees the aliases present at the literal. Creating the
 closure preserves those bindings in the surrounding code. A direct call to a
@@ -165,19 +166,21 @@ literal or a single-use local closure can detach a captured descriptor when
 the body proves a straight-line replacement with fresh storage. Saving a
 pointer-receiver method value can implicitly take the address of a protected
 field and uses the same exposure check. Later assignments can establish new
-bindings. Slice and map conversions preserve the owner when they share the
-original storage. The owner check covers constrained slice views and exact
-generic pointers to protected arrays. A zero-capacity array view, a direct length
-or capacity observation,
-and copying scalar elements into another slice keep the array private. Converting
-a protected slice to a nonempty array pointer exposes the same storage. Rebinding
-a local to fresh storage clears its prior owner.
+bindings. Slice and map conversions and assertions preserve the owner when
+they share the original storage. The owner check covers constrained slice
+views and exact generic pointers to protected arrays. A zero-capacity array
+view, a direct length or capacity observation, and copying scalar elements
+into another slice keep the array private. Converting a protected slice to a
+nonempty array pointer exposes the same storage. Rebinding a local to fresh
+storage clears its prior owner.
 Appending into reusable capacity can modify protected storage. A full slice
 expression forces allocation when it leaves less spare capacity than the
-append needs, including after a slice conversion. A copy writes zero elements
-when either operand is provably empty. Ownership checks on a copy use the
-individually supplied destination and source expressions. Read-only slice
-views are allowed as inputs to `len` and as sources of `copy`.
+append needs, including after a slice conversion. An empty spread to `append`
+preserves the destination's owner. A copy writes zero elements when either
+operand is provably empty, and `clear` of an empty view writes nothing.
+Ownership checks on a copy use the individually supplied destination and
+source expressions. Read-only slice views are allowed as inputs to `len`
+and as sources of `copy`.
 Simple generic helpers that convert a raw argument into a protected
 type are checked at their instantiated calls, including imported helpers.
 Retained conversions use their instantiated targets even when the final result
@@ -324,8 +327,9 @@ or pointer slot. The checker can retain a bounded set of pointers stored on
 different local branches as possible write targets. Inputs such as `null` can
 replace the slot.
 A defined pointer such as `type P *ID` can bypass a decoder declared on
-`*ID`. An ordinary pointer and an alias for it retain the decoder, including
-when the decoder reaches an ordinary inner pointer through another layer.
+`*ID` in default JSON decoding and in SQL `Row.Scan` and `Rows.Scan`. An ordinary
+pointer and an alias for it retain the decoder, including when JSON decoding
+reaches an ordinary inner pointer through another layer.
 Default JSON decoding of a base64 string into a slice of protected byte values
 can bypass the element decoder. Use a slice-level decoder that validates the
 decoded values. A short JSON array also zeroes trailing slots in a Go array
@@ -335,7 +339,8 @@ known, the overwrite check includes aliases of those array elements. A
 checked array-level decoder can validate that the input supplies every
 required slot.
 Decoding through a raw representation or a different domain type's codec can
-invalidate an earlier domain value even after the error check. This includes
+invalidate an earlier domain value even after the error check, including when
+two compatible borrowed scalar pointers can alias. This also includes
 possible overlap at dynamic indices and writes to protected fields or nested
 array slots. An initialization proof requires an exact path to the destination.
 Scanning a primitive and converting it to a domain value still requires a
@@ -661,8 +666,8 @@ and complete sequential fills using `range` or an
 index from zero to the length. A fill must assign every element on every back
 edge; a `continue` that skips an assignment or a `break` does not establish that
 contract. A complete fill also requires stable backing storage. Channels and
-recognized synchronization operations, including atomic loads and
-read-modify-write operations, can hand control to another owner after a view
+recognized synchronization operations, including `sync.Once.Do`, atomic loads,
+and read-modify-write operations, can hand control to another owner after a view
 has been published. Publication includes a helper that stores the view in a
 global or an insertion as a key or value into a map that can be global or
 borrowed. The same sharing evidence can invalidate earlier writes to collection
@@ -679,23 +684,25 @@ prefix written by every feasible source. This covers direct branch joins and
 summarized slice allocations. A field written by a copy or by append into spare
 capacity is traced to its source at the write. An append with an uncertain source
 length can write into available spare capacity. When reuse and allocation are
-both possible, the checker observes the copied prefix at the append and the
-shared storage at the later use. Only guaranteed writes establish
-initialization on the original storage.
+both possible, the checker observes the copied prefix and added values at the
+append and checks shared storage at the later use. Only guaranteed writes
+establish initialization on the original storage.
 An allocating append provides a minimum capacity equal to its result length.
 A subsequent append into a shortened view can therefore prove an overwrite,
 even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
-assertions, lookups of directly written local map values, and receives from
-direct sends to the same local channel preserve that reachability, including
-receives in `select` cases. Direct local pointer slots can retain possible
-origins from multiple branches for mutation checks. Exact indexed reads,
+assertions, local map lookups, and local channel receives preserve that
+reachability, including receives in `select` cases. Local lookups and receives
+also consider earlier direct calls that took the container and the reference.
+Direct local pointer slots can retain possible origins from multiple branches
+for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.
 Collection reads also check the field written at a dynamic index. A store through a
 branch-selected pointer checks the assigned value when an incoming address
-can refer to caller-owned storage.
+can refer to caller-owned storage. Stores and collection builtins treat a slice
+result as fresh once its allocation and successful return are established.
 Parsing each element and checking its error before continuing is supported, including
 assigning the result to its slot before checking the error.
 Map writes check both keys and values; missing reads still need `ok` when zero
@@ -749,7 +756,8 @@ APIs; it does not prove a callback ran or initialized the value. Recognized
 decoding boundaries add the checked native-root initialization contract
 described above. Small body summaries establish read-only use or a definite
 scalar write and are shared across packages. A subsequent channel send or
-receive can invalidate a definite write summary. Unsupported bodies remain
+receive or a range over a function can invalidate a definite write summary.
+Unsupported bodies remain
 possible mutations; the checker does not recursively analyze a whole call graph.
 When two summarized writes reach the same scalar slot, the last write supplies
 the state. A zero written through another direct scalar pointer parameter can

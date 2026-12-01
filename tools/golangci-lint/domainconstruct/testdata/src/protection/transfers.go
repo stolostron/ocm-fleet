@@ -119,6 +119,47 @@ func AppendIntoOwnedSlice(record Record, rest []int) {
 	_ = append(record.items, []int{}...)
 }
 
+func AppendIntoNestedView(record Record) {
+	_ = append(record.items[:0:0][:0], 7)
+	_ = append(record.items[:0:1][:0], 7) // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterEmptyAppend(record Record) {
+	items := append(record.items, []int{}...)
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+	append(record.items, []int{}...)[0] = 7 // want "modify protection.Record through NewRecord"
+	independent := append(record.items[:0:0], 7)
+	independent[0] = 7
+}
+
+func ReturnAfterEmptyAppend(record Record) []int {
+	return append(record.items, []int{}...) // want "do not expose mutable contents of protection.Record"
+}
+
+func ReturnEmptyAppendOfZeroCapacity(record Record) []int {
+	return append(record.items[:0:0], []int{}...)
+}
+
+func ClearOwnedView(record Record) {
+	clear(record.items[:0])
+	clear(record.items[:1]) // want "modify protection.Record through NewRecord"
+	clear(record.keys) // want "modify protection.Record through NewRecord"
+}
+
+func ReturnViewWithSideEffectingBound(record Record) []int {
+	index := 0
+	return record.items[index:advanceBound(&index):index] // want "do not expose mutable contents of protection.Record"
+}
+
+func ReturnViewWithStableBounds(record Record, index int) []int {
+	return record.items[index:index:index]
+}
+
+func advanceBound(index *int) int {
+	*index = 1
+	return *index
+}
+
 func ConvertOwnedSlice(record Record) {
 	_ = (*[1]int)(record.items) // want "do not expose mutable representation of protection.Record"
 	_ = (*[0]int)(record.items)

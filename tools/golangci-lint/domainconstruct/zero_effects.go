@@ -249,11 +249,14 @@ func (c *zeroChecker) lookupMayReference(lookup *ssa.Lookup, storage mutationTar
 	return false
 }
 
-// A lookup takes its value from a possible write before the lookup. A map
-// passed directly can expose the keys as well as the values.
+// A lookup takes its value from a possible write or helper call before the
+// lookup. A map passed directly can expose the keys as well as the values.
 func (c *zeroChecker) mapEntriesMayReference(mapping *ssa.MakeMap, key ssa.Value, storage mutationTarget, before, use flowPoint, seen map[ssa.Value]bool) bool {
 	for _, reference := range *mapping.Referrers() {
 		if !c.work.take() {
+			return true
+		}
+		if call, ok := reference.(*ssa.Call); ok && c.callMaySupplyReference(call, mapping, storage, before, use, seen) {
 			return true
 		}
 		update, ok := reference.(*ssa.MapUpdate)
@@ -270,7 +273,8 @@ func (c *zeroChecker) mapEntriesMayReference(mapping *ssa.MakeMap, key ssa.Value
 	return false
 }
 
-// Follow values sent to a directly resolved local channel before the receive.
+// Follow values sent to a directly resolved local channel before the receive,
+// including references passed to a helper together with that channel.
 // The retrieved value retains that reference at its later use.
 func (c *zeroChecker) receiveMayReference(value ssa.Value, receive ssa.Instruction, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
 	channel, known := value.(*ssa.MakeChan)
@@ -282,9 +286,31 @@ func (c *zeroChecker) receiveMayReference(value ssa.Value, receive ssa.Instructi
 		if !c.work.take() {
 			return true
 		}
+		if call, ok := reference.(*ssa.Call); ok && c.callMaySupplyReference(call, channel, storage, before, use, seen) {
+			return true
+		}
 		if send, ok := reference.(*ssa.Send); ok && send.Chan == channel && c.instructionMayPrecede(send, before) &&
 			c.mayReferenceStorage(send.X, storage, use, seen) {
 			return true
+		}
+	}
+	return false
+}
+
+func (c *zeroChecker) callMaySupplyReference(call *ssa.Call, container ssa.Value, storage mutationTarget, before, use flowPoint, seen map[ssa.Value]bool) bool {
+	common := call.Common()
+	if _, builtin := common.Value.(*ssa.Builtin); builtin || typeOnlyCall(common) || !c.instructionMayPrecede(call, before) {
+		return false
+	}
+	fact, offset := c.callContract(common), callArgumentIndex(common, 0)
+	for index, argument := range common.Args {
+		if argument == container && fact.effectForParameter(index-offset).Kind != mutationReadOnly {
+			for _, input := range common.Args {
+				if input != container && c.mayReferenceStorage(input, storage, use, seen) {
+					return true
+				}
+			}
+			break
 		}
 	}
 	return false
@@ -454,6 +480,16 @@ func (c *zeroChecker) writtenReferenceSource(call *ssa.CallCommon, observed coll
 	var known bool
 	if call.Value.(*ssa.Builtin).Name() == "append" {
 		effect, ok := c.appendEffect(call, flowContext{})
+		if !ok && len(call.Args) == 2 {
+			// Without an exact transfer, any added reference can land in
+			// an overlapping portion of the original backing array.
+			destination, known := c.possibleAppendWriteView(call)
+			if known && destination.size() != 0 && sameStorage(destination.storage, observed.storage) &&
+				rangesOverlap(destination.start, destination.possibleEnd(), observed.start, observed.end) {
+				return c.collectionOf(call.Args[1])
+			}
+			return collectionView{}, false
+		}
 		destination, source, known = effect.writes, effect.added, ok
 	} else if destination, known = c.builtinWriteView(call); known {
 		source, known = c.collectionOf(call.Args[1])

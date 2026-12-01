@@ -296,3 +296,52 @@ func MapWithDisjointValue(raw, other string, use func(ID)) {
 		use(ID(raw))
 	}
 }
+
+func putReference(values map[int]*string, value *string) { values[0] = value }
+
+func clearReference(value *string) { *value = "" }
+
+func MapLookupAfterHelperWrite(raw string, use func(ID)) {
+	values := make(map[int]*string)
+	putReference(values, &raw)
+	selected := values[0]
+	if raw != "" {
+		clearReference(selected)
+		use(ID(raw)) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
+func MapLookupAfterDisjointHelperWrite(raw, other string, use func(ID)) {
+	values := make(map[int]*string)
+	putReference(values, &other)
+	_ = countReferences(values, &raw)
+	selected := values[0]
+	if raw != "" {
+		clearReference(selected)
+		use(ID(raw))
+	}
+}
+
+func countReferences(values map[int]*string, _ *string) int { return len(values) }
+
+func sendReference(values chan *string, value *string) { values <- value }
+
+func ReceiveAfterHelperSend(raw string, use func(ID)) {
+	values := make(chan *string, 1)
+	sendReference(values, &raw)
+	selected := <-values
+	if raw != "" {
+		clearReference(selected)
+		use(ID(raw)) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
+func ReceiveAfterDisjointHelperSend(raw, other string, use func(ID)) {
+	values := make(chan *string, 1)
+	sendReference(values, &other)
+	selected := <-values
+	if raw != "" {
+		clearReference(selected)
+		use(ID(raw))
+	}
+}
