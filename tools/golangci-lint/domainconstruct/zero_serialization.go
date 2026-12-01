@@ -160,7 +160,7 @@ func (c *zeroChecker) decodingSucceeded(instruction ssa.CallInstruction, errorIn
 	return false
 }
 
-func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, storage mutationTarget, t types.Type, before flowPoint, context flowContext) (zeroReason, *zeroProblem) {
+func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, storage mutationTarget, t types.Type, before flowPoint, context flowContext, members *fieldWrites) (zeroReason, *zeroProblem) {
 	call := instruction.Common()
 	for _, boundary := range c.contracts.boundariesFor(callObject(call), c.policies) {
 		if len(boundary.Decode) == 0 {
@@ -203,6 +203,15 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 				}
 				depth := len(target.path) - len(storage.path)
 				if storage.elements == nil {
+					// A raw scalar decode can erase evidence that the
+					// enclosing protected struct is nonzero.
+					if members != nil && boundary.DefaultJSONDecode && depth > 0 &&
+						pathPrefix(target.path, storage.path) && !slices.Contains(target.path, -1) {
+						if _, scalar := pointer.Elem().Underlying().(*types.Basic); scalar &&
+							c.decodeInvalidatesValue(destinationType, storageType(target), boundary) {
+							members.record(mutationTarget{address: target}, true, mutationPosition(instruction, before))
+						}
+					}
 					if depth < 0 && !types.Identical(pointer.Elem(), storageType(target)) ||
 						depth == 0 && c.decodeInvalidatesValue(destinationType, t, boundary) {
 						return reasonInputMayBeZero, nil
@@ -236,7 +245,7 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 func (c *zeroChecker) jsonSliceWritesOverlap(destination types.Type, target address, storage mutationTarget, before flowPoint, context flowContext) bool {
 	decoded := destination.Underlying().(*types.Pointer).Elem()
 	slice, ok := decoded.Underlying().(*types.Slice)
-	if !ok || hasJSONDecoder(destination) || !c.jsonMayClearArray(slice.Elem()) {
+	if !ok || hasJSONDecoder(destination) {
 		return false
 	}
 	origin := c.exactStoredReference(target, before)
@@ -254,13 +263,20 @@ func (c *zeroChecker) jsonSliceWritesOverlap(destination types.Type, target addr
 	if end >= 0 && end <= view.start {
 		return false
 	}
-	if len(storage.path) == len(view.storage.path) && storage.elements != nil {
-		return rangesOverlap(view.start, end, storage.elements.start, storage.elements.end)
+	path := storage.path[len(view.storage.path):]
+	if len(path) == 0 && storage.elements != nil {
+		return rangesOverlap(view.start, end, storage.elements.start, storage.elements.end) && c.jsonMayClearArray(slice.Elem(), nil)
 	}
-	return (mutationTarget{view.storage, &elementRange{view.start, end}}).overlaps(storage.address)
+	if !(mutationTarget{view.storage, &elementRange{view.start, end}}).overlaps(storage.address) {
+		return false
+	}
+	if len(path) > 0 {
+		path = path[1:] // The first component selects a backing element.
+	}
+	return c.jsonMayClearArray(slice.Elem(), path)
 }
 
-func (c *zeroChecker) jsonMayClearArray(t types.Type) bool {
+func (c *zeroChecker) jsonMayClearArray(t types.Type, path []int) bool {
 	switch t.Underlying().(type) {
 	case *types.Array:
 		return jsonCanZeroArray(types.NewPointer(t))
@@ -272,7 +288,8 @@ func (c *zeroChecker) jsonMayClearArray(t types.Type) bool {
 			if !c.work.take() {
 				return false
 			}
-			if !field.indirect && c.interestingType(field.field.Type()) && c.jsonMayClearArray(field.field.Type()) {
+			if !field.indirect && storagePathsOverlap(path, field.indices) &&
+				c.interestingType(field.field.Type()) && c.jsonMayClearArray(field.field.Type(), path[min(len(path), len(field.indices)):]) {
 				return true
 			}
 		}

@@ -118,6 +118,41 @@ func JSONCodecForEmptyArray(data []byte, value encodingvalues.Unsupported) {
 	encodeArrayLength(empty)    // want "does not declare json serialization"
 }
 
+//domain:constructors newZeroJSONID
+//domain:zero-valid
+//domain:serialization json
+type zeroJSONID string
+
+func newZeroJSONID(raw string) zeroJSONID { return zeroJSONID(raw) }
+
+func (value *zeroJSONID) UnmarshalJSON(data []byte) error {
+	return json.Unmarshal(data, (*string)(value))
+}
+
+type checkedIDs [1]encodingvalues.ID
+
+func (values *checkedIDs) UnmarshalJSON(data []byte) error {
+	var decoded []encodingvalues.ID
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if len(decoded) != 0 {
+		values[0] = decoded[0]
+	}
+	return nil
+}
+
+func JSONDefaultArrayDecode(data []byte, decoder *json.Decoder, valid encodingvalues.ID) {
+	values := [1]encodingvalues.ID{valid}
+	json.Unmarshal(data, &values) // want "default JSON decoding can clear required array elements of type encodingvalues.ID"
+	decoder.Decode(&values) // want "default JSON decoding can clear required array elements of type encodingvalues.ID"
+	json.Marshal(values)
+	json.Unmarshal(data, new([0]encodingvalues.ID))
+	json.Unmarshal(data, new([1]*encodingvalues.ID))
+	json.Unmarshal(data, new([1]zeroJSONID))
+	json.Unmarshal(data, new(checkedIDs))
+}
+
 //domain:boundary json encode=value
 func encodeArrayLength(value [0]encodingvalues.Unsupported) ([]byte, error) {
 	return json.Marshal(struct{ Length int }{Length: len(value)})

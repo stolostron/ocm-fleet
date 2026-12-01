@@ -85,7 +85,7 @@ func TestErrorJoinChargesSparseCoverage(t *testing.T) {
 	point, context := instructionPoint(ret), c.contextAt(block)
 	work := workBudget(256)
 	c.work = &work
-	got := c.joinedViewTruth(view, point, context, make(map[ssa.Value]bool), nil, make(map[collectionVisit]bool))
+	got := c.collectionElementsTruth(view, point, context, make(map[ssa.Value]bool), nil, make(map[collectionVisit]bool))
 	if got != unknown || !work.exhausted() {
 		t.Errorf("join truth = %v, remaining budget = %d, want unknown at the work limit", got, work)
 	}

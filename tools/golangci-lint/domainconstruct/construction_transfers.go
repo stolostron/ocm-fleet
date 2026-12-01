@@ -81,13 +81,7 @@ func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 			}
 		}
 	}
-	for view, ok := destination.(*ast.SliceExpr); ok; view, ok = c.withoutStorageWrappers(view.X).(*ast.SliceExpr) {
-		// Further slicing of a zero-capacity view cannot recover capacity.
-		if c.emptyCapacity(view) {
-			return false
-		}
-	}
-	return true
+	return !c.zeroCapacitySlice(destination)
 }
 
 func (c *checker) emptySpreadAppendSource(call *ast.CallExpr) ast.Expr {
@@ -106,9 +100,19 @@ func (c *checker) emptyTransferOperand(value ast.Expr) bool {
 	case *ast.CompositeLit:
 		return len(value.Elts) == 0
 	case *ast.SliceExpr:
-		return c.equalSliceBounds(value, value.Low, value.High)
+		return c.equalSliceBounds(value, value.Low, value.High) || c.zeroCapacitySlice(value)
 	}
 	return c.isZero(value)
+}
+
+func (c *checker) zeroCapacitySlice(value ast.Expr) bool {
+	for view, ok := c.withoutStorageWrappers(value).(*ast.SliceExpr); ok; view, ok = c.withoutStorageWrappers(view.X).(*ast.SliceExpr) {
+		// Further slicing of a zero-capacity view cannot recover capacity.
+		if c.emptyCapacity(view) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *checker) checkSend(statement *ast.SendStmt, ancestors []ast.Node) {
@@ -201,8 +205,9 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 	}
 	switch operandUnderlying(info.TypeOf(value)).(type) {
 	case *types.Pointer:
-		if field, ok := value.(*ast.SelectorExpr); ok {
-			return field
+		switch value.(type) {
+		case *ast.SelectorExpr, *ast.IndexExpr:
+			return value
 		}
 		return nil
 	case *types.Slice, *types.Map:

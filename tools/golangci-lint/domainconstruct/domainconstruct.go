@@ -4,6 +4,7 @@ package domainconstruct
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -213,7 +214,7 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 		return true
 	}
 	if p := c.policy(target); p != nil && !c.approved(p, ancestors) &&
-		!c.isZero(call) {
+		!c.isZeroConversion(call, target) {
 		c.reportConstruction(call, p)
 		return false
 	}
@@ -395,6 +396,20 @@ func (c *checker) isZero(expr ast.Expr) bool {
 	}
 	value := c.pass.TypesInfo.Types[expr]
 	return value.IsNil() || constantZero(value.Value)
+}
+
+func (c *checker) isZeroConversion(call *ast.CallExpr, target types.Type) bool {
+	if c.isZero(call) {
+		return true
+	}
+	if _, generic := types.Unalias(c.pass.TypesInfo.TypeOf(call)).(*types.TypeParam); !generic {
+		return false
+	}
+	// Conversions to an exact type parameter have no constant result in
+	// go/types. A zero integer converted to string still produces one rune.
+	scalar, ok := target.Underlying().(*types.Basic)
+	value := c.pass.TypesInfo.Types[call.Args[0]].Value
+	return ok && constantZero(value) && (scalar.Kind() != types.String || value.Kind() == constant.String)
 }
 
 func (c *checker) zeroCompositeContents(literal *ast.CompositeLit) bool {

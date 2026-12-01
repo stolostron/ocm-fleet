@@ -24,8 +24,10 @@ func WriteLocalMapAlias(record Record) {
 
 //domain:constructors NewLinkedRecord
 type LinkedRecord struct { // want LinkedRecord:"requires constructors"
-	groups map[string][]int
-	value  *int
+	groups   map[string][]int
+	value    *int
+	pointers []*int
+	byName   map[string]*int
 }
 
 func NewLinkedRecord() LinkedRecord { return LinkedRecord{} }
@@ -305,7 +307,19 @@ func ReturnOwnedPointer(record LinkedRecord) *int {
 	return record.value // want "do not expose mutable contents of protection.LinkedRecord"
 }
 
+func ReturnOwnedIndexedPointer(record LinkedRecord) *int {
+	return record.pointers[0] // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
+func ReturnOwnedMapPointer(record LinkedRecord) *int {
+	return record.byName["value"] // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
 func ReturnIndependentPointer(pointer *int) *int { return pointer }
+
+func ReturnIndependentIndexedPointers(pointers []*int, byName map[string]*int) (*int, *int) {
+	return pointers[0], byName["value"]
+}
 
 func ReturnIndependentBoxedStorage(record Record) (any, any) {
 	return any(record.items[:0:0]), any(maps.Clone(record.keys))

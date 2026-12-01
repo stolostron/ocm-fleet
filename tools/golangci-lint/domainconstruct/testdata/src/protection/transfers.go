@@ -108,6 +108,12 @@ func CopyIntoOwnedSlice(record Record, index int) {
 	copy(record.items, []int{7}) // want "modify protection.Record through NewRecord"
 }
 
+func CopyIntoNestedOwnedView(record Record) {
+	copy(record.items[:0:0][:], []int{7})
+	copy(record.items, record.items[:0:0][:])
+	copy(record.items[:0][:1], []int{7}) // want "modify protection.Record through NewRecord"
+}
+
 func AppendIntoConvertedOwnedSlice(record Record) {
 	type view []int
 	_ = append(view(record.items[:0:0]), 7)
@@ -150,6 +156,11 @@ func ClearOwnedView(record Record) {
 	clear(record.items[:0])
 	clear(record.items[:1]) // want "modify protection.Record through NewRecord"
 	clear(record.keys) // want "modify protection.Record through NewRecord"
+}
+
+func ClearNestedOwnedView(record Record) {
+	clear(record.items[:0:0][:])
+	clear(record.items[:0][:1]) // want "modify protection.Record through NewRecord"
 }
 
 func ReturnViewWithSideEffectingBound(record Record) []int {

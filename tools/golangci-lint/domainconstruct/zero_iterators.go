@@ -13,6 +13,7 @@ import (
 // valid and the flag cannot become true without one. This is a bounded summary
 // of the local loop body, not a contract for arbitrary callbacks or iterators.
 func (c *zeroChecker) iteratorInitializes(call *ssa.CallCommon, location address, t types.Type, before flowPoint, context flowContext) bool {
+	after := flowPoint{before.block, before.index + 1}
 	for _, argument := range call.Args {
 		closure, ok := argument.(*ssa.MakeClosure)
 		if !ok {
@@ -63,7 +64,7 @@ func (c *zeroChecker) iteratorInitializes(call *ssa.CallCommon, location address
 				read, desired := guardRead(value, state)
 				if read == nil || read.X != flag || desired == nil || zeroConstant(desired) ||
 					!c.zeroBefore(flag, before, make(map[flowPoint]bool)) ||
-					!c.storageUnchanged(address{root: flag}, before, instructionPoint(read), make(map[*ssa.BasicBlock]bool)) {
+					!c.storageUnchanged(address{root: flag}, after, instructionPoint(read), make(map[*ssa.BasicBlock]bool)) {
 					continue
 				}
 				matched, paired := false, true

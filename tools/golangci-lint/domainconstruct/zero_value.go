@@ -145,6 +145,12 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 	case *ssa.ChangeType:
 		return c.problem(value.X, path, t, point, context, seen)
 	case *ssa.Convert:
+		if target, ok := exactOperandType(value.Type()).Underlying().(*types.Basic); ok && target.Kind() == types.String {
+			// A conversion from an integer always produces one rune.
+			if source, ok := exactOperandType(value.X.Type()).Underlying().(*types.Basic); ok && source.Info()&types.IsInteger != 0 {
+				return nil
+			}
+		}
 		return c.conditionalProblem(t, reasonConversion, context.use)
 	case *ssa.ChangeInterface:
 		return c.problem(value.X, path, value.X.Type(), point, context, seen)
@@ -641,6 +647,10 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 	}
 	seen[visit] = true
 	defer delete(seen, visit)
+	var members *fieldWrites
+	if _, aggregate := t.Underlying().(*types.Struct); aggregate && c.policies.lookup(t) != nil {
+		members = &fields
+	}
 	for index := point.index - 1; index >= 0; index-- {
 		if !c.work.take() {
 			return nil
@@ -705,11 +715,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 						if state == notZero && !overlaps {
 							return nil
 						}
-						fields.possiblyNonzero = fields.possiblyNonzero || state != isZero
-						fields.targets = append(fields.targets, mutationTarget{address: destination})
-						if !fields.latest.IsValid() {
-							fields.latest = store.Pos()
-						}
+						fields.record(mutationTarget{address: destination}, state != isZero, store.Pos())
 					}
 				}
 			}
@@ -741,7 +747,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 			if !conditional && c.decoderInitializes(call, location, t, before, context) {
 				return c.afterFieldWrites(nil, fields, t, context.use)
 			}
-			if reason, _ := c.decoderInvalidation(call, mutationTarget{address: location}, t, before, context); reason != "" {
+			if reason, _ := c.decoderInvalidation(call, mutationTarget{address: location}, t, before, context, members); reason != "" {
 				problem := c.failedResultProblem(t, reason, context.use, make(map[types.Type]valueUse))
 				if problem == nil {
 					problem = c.memoryHistoryProblem(location, t, before, use, context, values, seen, fields).uncertain()
@@ -762,11 +768,8 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 				}
 				return c.memoryHistoryProblem(location, t, before, use, context, values, seen, fields).uncertain()
 			}
-			if cleared, known := c.clearedMembers(execution, location); known {
-				fields.targets = append(fields.targets, cleared)
-				if !fields.latest.IsValid() {
-					fields.latest = pos
-				}
+			if written, known := c.zeroedMembers(execution, location); known {
+				fields.record(written, false, pos)
 			}
 			effect := c.callMutation(call.Common(), location, before)
 			if conditional && effect != mutationReadOnly {
@@ -818,6 +821,14 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 		}
 	}
 	return alternatives.problem()
+}
+
+func (fields *fieldWrites) record(target mutationTarget, possiblyNonzero bool, pos token.Pos) {
+	fields.targets = append(fields.targets, target)
+	fields.possiblyNonzero = fields.possiblyNonzero || possiblyNonzero
+	if !fields.latest.IsValid() {
+		fields.latest = pos
+	}
 }
 
 func (c *zeroChecker) afterFieldWrites(problem *zeroProblem, fields fieldWrites, t types.Type, use valueUse) *zeroProblem {

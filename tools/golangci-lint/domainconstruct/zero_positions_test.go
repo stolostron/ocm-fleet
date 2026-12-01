@@ -38,6 +38,9 @@ func checkUsePositions(t *testing.T, result *analysistest.Result) {
 				if !next.IsValid() {
 					t.Fatalf("position marker has no following expression: %s", result.Pass.Fset.Position(comment.Pos()))
 				}
+				if _, duplicate := positions[next]; duplicate {
+					t.Fatalf("duplicate position marker at %s", result.Pass.Fset.Position(next))
+				}
 				positions[next] = false
 			}
 		}

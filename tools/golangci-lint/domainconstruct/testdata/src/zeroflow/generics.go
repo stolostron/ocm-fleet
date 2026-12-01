@@ -353,6 +353,26 @@ func Identity[T any](value T) T { return value }
 
 func ForwardZero[T any]() T { return LocalZero[T]() }
 
+func ExactCountZero[T TruncatedCount]() T {
+	return T(0) // want "return produces a zero zeroflow.TruncatedCount"
+}
+
+func ExactDeclaredZero[T TruncatedCount]() T {
+	var zero T
+	return zero // want "return produces a zero zeroflow.TruncatedCount"
+}
+
+func ExactIDZero[T ID]() T {
+	return T("") // want "return produces an empty zeroflow.ID"
+}
+
+func ExactIDFromInteger[T ID]() T { return T(0) }
+
+func TildeDeclaredZero[T ~int]() T {
+	var zero T
+	return zero
+}
+
 func ChooseZero[T any](value T, empty bool) T {
 	if empty {
 		var zero T

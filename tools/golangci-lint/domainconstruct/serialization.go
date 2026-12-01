@@ -255,6 +255,12 @@ func (c *serializationChecker) checkType(operand encodingOperand, t types.Type) 
 				problem.typ, problem.path)
 			return
 		}
+		if problem.reason == "json-short-array" {
+			c.report(operand.node, "unsupported-codec", operand.operation, problem.reason,
+				fmt.Sprintf("%sdefault JSON decoding can clear required array elements of type %s", path, typeName(problem.typ)),
+				problem.typ, problem.path)
+			return
+		}
 		if problem.reason == "json-byte-slice" {
 			c.report(operand.node, "unsupported-codec", operand.operation, problem.reason,
 				fmt.Sprintf("%sdefault JSON decoding can bypass %s validation for base64 slice values; use a checked slice decoder", path, typeName(problem.typ)),
@@ -319,6 +325,16 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 	case *types.Array:
 		if shape.Len() == 0 && operand.use.json() {
 			return nil
+		}
+		if operand.defaultJSONDecode {
+			// A short input zeroes trailing slots without calling the
+			// element decoders, including when those decoders validate.
+			element := exactOperandType(shape.Elem())
+			if _, pointer := element.Underlying().(*types.Pointer); !pointer {
+				if policy := c.policies.lookup(element); policy != nil && !policy.fact.ZeroValid && policy.supports(codec) {
+					return &serializationProblem{typ: element, codec: codec, reason: "json-short-array"}
+				}
+			}
 		}
 		return c.encodingProblem(shape.Elem(), operand, seen)
 	case *types.Map:

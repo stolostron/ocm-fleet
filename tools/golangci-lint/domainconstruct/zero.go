@@ -288,9 +288,7 @@ func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint
 			return // Copy and clear observe captured backing storage at execution.
 		}
 	}
-	// A deep operand can exhaust the instruction's budget. Later arguments
-	// share a small allowance for checks that finish quickly.
-	lateWork := workBudget(maxLateCallWork)
+	lateWork := workBudget(maxLateOperandWork)
 	check := func(value ssa.Value, operation string, index int) {
 		use := c.argumentUse(call, index)
 		if use == outputStorage || !c.interestingType(value.Type()) {
@@ -301,13 +299,7 @@ func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint
 		}
 		useContext := context
 		useContext.use = use
-		work := c.work
-		if work.exhausted() {
-			c.work = &lateWork
-		}
-		problem := c.operandProblem(value, point, useContext)
-		c.work = work
-		if problem != nil {
+		if problem := c.operandProblemWithReserve(value, point, useContext, &lateWork); problem != nil {
 			ref := zeroUse{pos: instructionPosition(instruction, point), call: call, argument: index}
 			c.report(ref, problem, operation, value)
 		}
@@ -316,6 +308,17 @@ func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint
 	for index, argument := range call.Args {
 		check(argument, "argument", index)
 	}
+}
+
+// Later operands share a small reserve for checks that finish quickly.
+func (c *zeroChecker) operandProblemWithReserve(value ssa.Value, point flowPoint, context flowContext, reserve *workBudget) *zeroProblem {
+	original := c.work
+	if original.exhausted() {
+		c.work = reserve
+	}
+	problem := c.operandProblem(value, point, context)
+	c.work = original
+	return problem
 }
 
 func (c *zeroChecker) operandProblem(value ssa.Value, point flowPoint, context flowContext) *zeroProblem {

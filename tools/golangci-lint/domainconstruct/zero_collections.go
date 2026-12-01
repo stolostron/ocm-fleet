@@ -53,6 +53,11 @@ func (view collectionView) guaranteedEnd() int64 {
 	return endFromCount(view.start, view.guaranteedSize())
 }
 
+func (view collectionView) capacityMatchesLength() bool {
+	slice, ok := view.value.(*ssa.Slice)
+	return ok && sameLength(slice.High, slice.Max)
+}
+
 func (view *collectionView) setLengthBounds(shortest, longest int64) {
 	view.end, view.shortestEnd = endFromCount(view.start, longest), nil
 	if shortest != longest {
@@ -734,8 +739,14 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 						}
 					}
 				case "append":
-					if effect, known := c.appendEffect(common, context); known &&
-						sameStorage(effect.writes.storage, view.storage) && effect.writes.size() != 0 {
+					effect, known := c.appendEffect(common, context)
+					if !known {
+						if problem := c.possibleAppendProblem(execution, view, use, values, covered, seen); problem != nil {
+							return problem
+						}
+						continue
+					}
+					if sameStorage(effect.writes.storage, view.storage) && effect.writes.size() != 0 {
 						destination, source := effect.writes, effect.added
 						transferred := intersectView(view, destination.start, destination.end)
 						if problem := c.copiedCollectionProblem(source, transferred, destination.start, before, use, context, values, covered, seen); problem != nil {
@@ -763,7 +774,7 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 			} else {
 				for _, remaining := range uncoveredViews(view, covered) {
 					storage := mutationTarget{remaining.storage, &elementRange{remaining.start, remaining.end}}
-					if reason, problem := c.decoderInvalidation(call, storage, view.element, before, context); reason != "" {
+					if reason, problem := c.decoderInvalidation(call, storage, view.element, before, context, nil); reason != "" {
 						if problem == nil {
 							problem = c.failedResultProblem(view.element, reason, context.use, make(map[types.Type]valueUse))
 							if problem != nil {
@@ -982,12 +993,16 @@ func (c *zeroChecker) branchCopySources(value ssa.Value, point flowPoint, contex
 	}
 }
 
-// A definite clear over a fixed array range can replace members of the whole
-// value being checked, even when the clear does not replace the value itself.
-func (c *zeroChecker) clearedMembers(execution executedCall, location address) (mutationTarget, bool) {
+// A definite zero write over a fixed array range can replace members of the
+// whole value being checked.
+func (c *zeroChecker) zeroedMembers(execution executedCall, location address) (mutationTarget, bool) {
 	common := execution.call.Common()
 	builtin, ok := common.Value.(*ssa.Builtin)
-	if _, asynchronous := execution.call.(*ssa.Go); !ok || builtin.Name() != "clear" || execution.conditional || asynchronous {
+	if _, asynchronous := execution.call.(*ssa.Go); !ok || execution.conditional || asynchronous {
+		return mutationTarget{}, false
+	}
+	name := builtin.Name()
+	if name != "clear" && name != "copy" {
 		return mutationTarget{}, false
 	}
 	view, known := c.collectionOfIn(common.Args[0], execution.context)
@@ -1005,6 +1020,25 @@ func (c *zeroChecker) clearedMembers(execution executedCall, location address) (
 	end := view.guaranteedEnd()
 	if view.dynamicStart || end <= view.start {
 		return mutationTarget{}, false
+	}
+	if name == "copy" {
+		if _, scalar := view.element.Underlying().(*types.Basic); !scalar {
+			return mutationTarget{}, false
+		}
+		source, known := c.collectionOfIn(common.Args[1], execution.context)
+		source = boundedView(source, execution.context)
+		if !known || source.dynamicStart {
+			return mutationTarget{}, false
+		}
+		end = copyWriteView(view, source).guaranteedEnd()
+		if end <= view.start {
+			return mutationTarget{}, false
+		}
+		copied := end - view.start
+		source.setLengthBounds(copied, copied)
+		if c.collectionElementsTruth(source, execution.before, execution.context, make(map[ssa.Value]bool), nil, make(map[collectionVisit]bool)) != isZero {
+			return mutationTarget{}, false
+		}
 	}
 	return mutationTarget{view.storage, &elementRange{view.start, end}}, true
 }
@@ -1148,6 +1182,9 @@ func (c *zeroChecker) appendEffect(call *ssa.CallCommon, context flowContext) (a
 		before.end < 0 || before.end != before.guaranteedEnd() || before.capacity.max >= 0 && before.end > before.capacity.max {
 		return appendEffect{}, false
 	}
+	if before.capacityMatchesLength() {
+		before.capacity = exactCapacity(before.end)
+	}
 	return appendToBacking(before, added), true
 }
 
@@ -1249,8 +1286,39 @@ func (c *zeroChecker) possibleAppendWriteView(call *ssa.CallCommon) (collectionV
 		destination.start = max(destination.start, destination.guaranteedEnd())
 	}
 	destination.end, destination.shortestEnd = destination.capacity.max, new(destination.start)
+	if destination.capacityMatchesLength() {
+		destination.end = destination.start
+	}
 	destination.length = nil
 	return destination, true
+}
+
+// An unresolved high bound can still leave spare capacity in the observed
+// backing array. A zero in the appended values can then reach an uncovered slot.
+func (c *zeroChecker) possibleAppendProblem(execution executedCall, view collectionView, use flowPoint,
+	values map[valueVisit]bool, covered []elementRange, seen map[collectionVisit]bool) *zeroProblem {
+	call := execution.call.Common()
+	if len(call.Args) != 2 {
+		return nil
+	}
+	destination, known := c.possibleAppendWriteView(call)
+	if !known || !sameStorage(destination.storage, view.storage) || destination.size() == 0 {
+		return nil
+	}
+	affected := intersectView(view, destination.start, destination.possibleEnd())
+	if affected.size() == 0 || rangeCovered(covered, affected.start, affected.end) {
+		return nil
+	}
+	source, known := c.collectionOfIn(call.Args[1], execution.context)
+	if !known || destination.size() >= 0 && source.guaranteedSize() > destination.size() {
+		return nil
+	}
+	problem := relativeElementProblem(c.collectionAtProblem(source, execution.before, use, execution.context, values, nil, seen))
+	if problem == nil {
+		return nil
+	}
+	problem.path = fieldPath(elementLabel(-1), problem.path)
+	return problem.uncertain().step("assignment", execution.call.Pos(), "append can overwrite this backing storage")
 }
 
 func endFromCount(start, count int64) int64 {

@@ -448,6 +448,41 @@ func DecodeAfterPrivateSlotHandoff(data []byte) (encodingvalues.ID, error) {
 	return id, nil
 }
 
+//domain:constructors NewScalarDecodedRecord NewScalarDecodedRecordWithWitness NewRepairedScalarDecodedRecord
+type scalarDecodedRecord struct {
+	Name    string
+	Version int
+}
+
+func NewScalarDecodedRecord() (scalarDecodedRecord, error) {
+	var value scalarDecodedRecord
+	value.Name = "ready"
+	if err := json.Unmarshal([]byte(`""`), &value.Name); err != nil {
+		return scalarDecodedRecord{}, err
+	}
+	return value, nil // want "return may produce a zero decodeflow.scalarDecodedRecord"
+}
+
+func NewScalarDecodedRecordWithWitness() (scalarDecodedRecord, error) {
+	var value scalarDecodedRecord
+	value.Name = "ready"
+	value.Version = 1
+	if err := json.Unmarshal([]byte(`""`), &value.Name); err != nil {
+		return scalarDecodedRecord{}, err
+	}
+	return value, nil
+}
+
+func NewRepairedScalarDecodedRecord() (scalarDecodedRecord, error) {
+	var value scalarDecodedRecord
+	value.Name = "ready"
+	if err := json.Unmarshal([]byte(`""`), &value.Name); err != nil {
+		return scalarDecodedRecord{}, err
+	}
+	value.Name = "restored"
+	return value, nil
+}
+
 func SuccessfulDecodeKeepsDisjointElement(valid encodingvalues.ID) []encodingvalues.ID {
 	values := []encodingvalues.ID{valid, valid}
 	if err := json.Unmarshal([]byte(`""`), (*string)(&values[0])); err != nil {
@@ -587,6 +622,31 @@ func ShortJSONDecodeClearsElement(valid encodingvalues.ID, decoder *json.Decoder
 		return "", err
 	}
 	return values[0], nil // want "return may .* an empty encodingvalues.ID"
+}
+
+type rowWithIDArray struct {
+	ID    encodingvalues.ID
+	Other [1]encodingvalues.ID
+}
+
+func ReadSiblingOfArrayAfterDecode(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	rows := []rowWithIDArray{{ID: valid, Other: [1]encodingvalues.ID{valid}}}
+	field := &rows[0].ID
+	destination := rows
+	if err := json.Unmarshal([]byte(`[{"Other":[]}]`), &destination); err != nil {
+		return "", err
+	}
+	return *field, nil
+}
+
+func ReadClearedArrayFieldAfterDecode(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	rows := []rowWithIDArray{{ID: valid, Other: [1]encodingvalues.ID{valid}}}
+	field := &rows[0].Other[0]
+	destination := rows
+	if err := json.Unmarshal([]byte(`[{"Other":[]}]`), &destination); err != nil {
+		return "", err
+	}
+	return *field, nil // want "return may produce an empty encodingvalues.ID"
 }
 
 func RepairArrayAfterJSONDecode(valid encodingvalues.ID, data []byte) ([1]encodingvalues.ID, error) {

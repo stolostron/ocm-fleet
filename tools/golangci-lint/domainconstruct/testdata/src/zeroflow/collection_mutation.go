@@ -227,6 +227,24 @@ func CopyFields(valid ID, use func(ID)) {
 	use(rows[0].ID)
 }
 
+func ReadOverlappingCopyAfterGuard(valid ID) ID {
+	rows := [3]projectedRow{{valid}, {""}, {valid}}
+	copy(rows[1:], rows[:2])
+	if rows[1].ID != "" { // want "zero check on required zeroflow.ID"
+		return rows[2].ID // want "return produces an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func ReadDisjointCopyAfterGuard(raw string, valid ID) ID {
+	rows := [2]projectedRow{{ID(raw)}, {valid}}
+	copy(rows[1:], rows[:1])
+	if rows[0].ID != "" { // want "zero check on required zeroflow.ID"
+		return rows[1].ID
+	}
+	return valid
+}
+
 func RepairFieldsWithCopy(valid ID, use func(ID)) {
 	rows := make([]projectedRow, 1)
 	copy(rows, []projectedRow{{valid}})

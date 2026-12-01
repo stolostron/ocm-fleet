@@ -26,7 +26,7 @@ func (policies policySet) lookup(t types.Type) *policy {
 }
 
 func (policies policySet) declaration(t types.Type) *policy {
-	if named := domainType(t); named != nil {
+	if named := domainType(exactOperandType(t)); named != nil {
 		return policies[named.Obj()]
 	}
 	return nil

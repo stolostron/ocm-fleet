@@ -87,7 +87,7 @@ func SiblingFieldKeepsNonzero() Marked {
 	return value
 }
 
-//domain:constructors NewBulkClearedRecord NewPartiallyClearedRecord NewRepairedBulkClearedRecord
+//domain:constructors NewBulkClearedRecord NewPartiallyClearedRecord NewRepairedBulkClearedRecord NewCopiedZeroRecord NewCopyWithWitness NewCopyWithNonzeroSource NewRepairedCopiedRecord
 type BulkRecord struct{ names [2]string }
 
 func NewBulkClearedRecord() BulkRecord {
@@ -109,6 +109,35 @@ func NewRepairedBulkClearedRecord() BulkRecord {
 	value.names[0] = "ready"
 	clear(value.names[:])
 	value.names[1] = "repaired"
+	return value
+}
+
+func NewCopiedZeroRecord() BulkRecord {
+	var value BulkRecord
+	value.names[0] = "ready"
+	copy(value.names[:1], []string{"", "replacement"})
+	return value // want "return produces a zero zeroflow.BulkRecord"
+}
+
+func NewCopyWithWitness() BulkRecord {
+	var value BulkRecord
+	value.names[1] = "ready"
+	copy(value.names[:], []string{""})
+	return value
+}
+
+func NewCopyWithNonzeroSource() BulkRecord {
+	var value BulkRecord
+	value.names[0] = "ready"
+	copy(value.names[:], []string{"replacement"})
+	return value
+}
+
+func NewRepairedCopiedRecord() BulkRecord {
+	var value BulkRecord
+	value.names[0] = "ready"
+	copy(value.names[:], []string{""})
+	value.names[0] = "repaired"
 	return value
 }
 

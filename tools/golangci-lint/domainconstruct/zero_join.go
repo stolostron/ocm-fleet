@@ -14,12 +14,14 @@ func (c *zeroChecker) joinedErrorTruth(value ssa.Value, point flowPoint, context
 		return isZero
 	}
 	if view, ok := c.collectionOfIn(value, context); ok {
-		return c.joinedViewTruth(view, point, context, values, nil, make(map[collectionVisit]bool))
+		return c.collectionElementsTruth(view, point, context, values, nil, make(map[collectionVisit]bool))
 	}
 	return unknown
 }
 
-func (c *zeroChecker) joinedViewTruth(view collectionView, point flowPoint, context flowContext, values map[ssa.Value]bool, covered []elementRange, seen map[collectionVisit]bool) truth {
+// collectionElementsTruth reports isZero when every element is zero and
+// notZero when at least one element is provably nonzero.
+func (c *zeroChecker) collectionElementsTruth(view collectionView, point flowPoint, context flowContext, values map[ssa.Value]bool, covered []elementRange, seen map[collectionVisit]bool) truth {
 	view = boundedView(view, context)
 	if view.size() == 0 {
 		return isZero
@@ -162,7 +164,7 @@ func (c *zeroChecker) joinedViewTruth(view collectionView, point flowPoint, cont
 			// earlier iteration's header cannot establish any further bounds.
 			earlierView.length, earlierView.value = nil, nil
 		}
-		actual := c.joinedViewTruth(earlierView, flowPoint{predecessor, len(predecessor.Instrs)}, edge, values, slices.Clone(covered), seen)
+		actual := c.collectionElementsTruth(earlierView, flowPoint{predecessor, len(predecessor.Instrs)}, edge, values, slices.Clone(covered), seen)
 		if found && actual != merged {
 			return unknown
 		}

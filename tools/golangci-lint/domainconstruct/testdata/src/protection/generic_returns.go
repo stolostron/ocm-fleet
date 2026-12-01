@@ -2,6 +2,23 @@ package protection
 
 import "errors"
 
+func exactCountZero[T Count]() T { return T(0) }
+
+func exactCountNonzero[T Count]() T {
+	return T(1) // want "construct protection.Count through NewCount"
+}
+
+//domain:constructors newExactText
+type exactText string // want exactText:"requires constructors"
+
+func newExactText(raw string) exactText { return exactText(raw) }
+
+func exactTextZero[T exactText]() T { return T("") }
+
+func exactTextFromInteger[T exactText]() T {
+	return T(0) // want "construct protection.exactText through newExactText"
+}
+
 func castPresent[T ~int](raw int) (T, bool) { return T(raw), true }
 
 //domain:presence

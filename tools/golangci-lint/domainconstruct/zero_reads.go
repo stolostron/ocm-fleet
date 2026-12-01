@@ -106,7 +106,9 @@ func (c *zeroChecker) loadedStorage(value ssa.Value) (address, flowPoint, bool) 
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
 			if storage, known := addressOf(value.X); known {
-				read = storageRead{storage, instructionPoint(value)}
+				point := instructionPoint(value)
+				point.index++
+				read = storageRead{storage, point}
 			}
 		}
 	}
@@ -119,6 +121,7 @@ func (c *zeroChecker) loadedStorage(value ssa.Value) (address, flowPoint, bool) 
 
 // Every path between observations must leave the storage untouched.
 // Unresolved aliases and deferred effects cannot establish that proof.
+// Flow points denote the next instruction, so the start is inclusive.
 func (c *zeroChecker) storageUnchanged(storage address, start, end flowPoint, seen map[*ssa.BasicBlock]bool) bool {
 	if !start.block.Dominates(end.block) {
 		return false
@@ -129,7 +132,7 @@ func (c *zeroChecker) storageUnchanged(storage address, start, end flowPoint, se
 	seen[end.block] = false
 	low := 0
 	if start.block == end.block {
-		low = start.index + 1
+		low = start.index
 		if low > end.index {
 			return false
 		}

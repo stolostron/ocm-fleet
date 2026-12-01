@@ -28,9 +28,12 @@ func (c *zeroChecker) checkResults(results []ssa.Value, point flowPoint, context
 		}
 		success.statusMayChange = success.statusMayChange || c.deferChangesStatus(results[1])
 	}
+	// Status proofs can exhaust their budget before the payload is checked.
+	c.resetWork()
+	lateWork := workBudget(maxLateOperandWork)
 	for index, result := range results {
 		if !c.errorStatus(result.Type()) {
-			if problem := c.operandProblem(result, point, success); problem != nil {
+			if problem := c.operandProblemWithReserve(result, point, success, &lateWork); problem != nil {
 				c.report(zeroUse{pos: pos, argument: index}, problem, "return", result)
 			}
 		}

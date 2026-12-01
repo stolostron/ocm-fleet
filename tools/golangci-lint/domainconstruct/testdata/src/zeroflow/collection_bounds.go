@@ -96,6 +96,51 @@ func CopyEmptyAtShiftedOffset(index int, valid ID) []ID {
 	return values
 }
 
+func AppendAtUnknownPrefix(valid ID, length int) []ID {
+	values := []ID{valid, valid}
+	_ = append(values[:length], ID(""))
+	return values // want "return may contain an empty zeroflow.ID at path \\[index\\]"
+}
+
+func AppendAtUnknownFullSlice(valid ID, length int) []ID {
+	values := []ID{valid, valid}
+	_ = append(values[:length:length], ID(""))
+	return values
+}
+
+func AppendAtGuardedFullSlice(valid ID, length int) []ID {
+	values := []ID{valid, valid}
+	if length == 1 {
+		_ = append(values[:length:length], ID(""))
+	}
+	return values
+}
+
+func AppendTooMuchAtUnknownPrefix(valid ID, length int) []ID {
+	values := []ID{valid, valid}
+	_ = append(values[:length], ID(""), valid, valid)
+	return values
+}
+
+func AppendValidAtUnknownPrefix(valid ID, length int) []ID {
+	values := []ID{valid, valid}
+	_ = append(values[:length], valid)
+	return values
+}
+
+func AppendPastDisjointPrefix(valid ID, length int) []ID {
+	values := []ID{valid, valid, valid}
+	_ = append(values[1:length], ID(""))
+	return values[:1]
+}
+
+func RepairAfterUnknownPrefixAppend(valid ID, length int) []ID {
+	values := []ID{valid, valid}
+	_ = append(values[:length], ID(""))
+	values[0], values[1] = valid, valid
+	return values
+}
+
 func AppendUnknownLengthIntoSpareCapacity(valid ID, count int) []ID {
 	values := []ID{valid, valid}
 	_ = append(values[:1], make([]ID, count)...)

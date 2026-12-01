@@ -147,12 +147,13 @@ at the conversion. Map writes check implicit construction of the key.
 Channel sends and appended values follow ordinary transfer checks, including
 multiple results passed to `append`. Constrained callbacks and composite
 literals use their common signature or element types. Exact constraints
-retain the construction policy of the constrained type.
+retain the construction and zero-value policies of the constrained type.
 Writing through an embedded field or exposing a pointer to it requires
 permission from its protected owners. Replacing an existing nested value
 requires permission from its enclosing owners. Returning a protected pointer
-field, map field, or slice with accessible backing storage also exposes the
-representation. The return check follows explicit interface conversions and
+field, a pointer read from a protected collection, a map field, or a slice
+with accessible backing storage also exposes the representation.
+The return check follows explicit interface conversions and
 members of returned aggregate literals. Straight-line local bindings retain
 the owner of a slice or map through boxing, comma-ok map lookups, and comma-ok
 assertions of a local interface. A binding retains its owner even inside an
@@ -181,6 +182,7 @@ expression forces allocation when it leaves less spare capacity than the
 append needs, including after a slice conversion. An empty spread to `append`
 preserves the destination's owner. A copy writes zero elements when either
 operand is provably empty, and `clear` of an empty view writes nothing.
+A further slice of a zero-capacity view is still empty.
 Ownership checks on a copy use the individually supplied destination and
 source expressions. Read-only slice views are allowed as inputs to `len`
 and as sources of `copy`.
@@ -197,8 +199,9 @@ prove their validation logic correct.
 All equivalent zero storage forms are allowed by `domainconstruct`: `var value T`,
 `new(T)`, `T{}`, and scalar zero conversions. `domainzero` checks their consumption,
 including successful returns; there is no syntax-only exception for an error
-return. Shared optionals, optional nil pointers, and type-only `reflect.TypeOf` observations are
-allowed. `//domain:zero-valid` declares that zero supports ordinary domain use,
+return. Scalar zero conversions also work when an exact constraint names the
+domain type. Shared optionals, optional nil pointers, and type-only
+`reflect.TypeOf` observations are allowed. `//domain:zero-valid` declares that zero supports ordinary domain use,
 such as an empty `AliasSet`; other nonzero literals still require construction.
 
 An approved constructor retains its construction permission when a `Must*`
@@ -289,7 +292,10 @@ an exact `json:"-"` field in a plain envelope. A tag like `json:"-,"` names the
 field `-`. Declared custom boundaries check the whole selected payload,
 including private fields. Default JSON object traversal applies the text codec
 to map keys. Default JSON traversal of an empty array has no element codec
-requirement. Custom boundaries use their declared codec for the whole payload.
+requirement. Decoding a short JSON array into a fixed array can zero trailing
+slots without invoking their decoders. Fixed arrays of required domain values
+therefore need a checked array decoder when used as JSON destinations.
+Custom boundaries use their declared codec for the whole payload.
 Types with custom JSON or text encoding hooks retain whole-value checks,
 including when a pointer receiver can supply the hook. A field reached
 through an embedded pointer is addressable even when the outer value is passed
@@ -681,16 +687,20 @@ slots, a guarded read, pre-handoff `errors.Join` contents, and an iterator flag'
 earlier initialization. Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
 by a copy or clear. A zero-length guard on the destination header establishes
-that a copy or clear writes nothing. A definite clear of a fixed array range
-removes older writes in that range as evidence that a containing value is nonzero.
+that a copy or clear writes nothing. A definite clear or copy of proven zero
+scalar elements into a fixed array range removes older writes in that range
+as evidence that a containing value is nonzero.
 A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
 prefix written by every feasible source. This covers direct branch joins and
 summarized slice allocations. A field written by a copy or by append into spare
-capacity is traced to its source at the write. An append with an uncertain source
-length can write into available spare capacity. When reuse and allocation are
-both possible, the checker observes the copied prefix and added values at the
+capacity is traced to its source at the write. A dynamic append bound can
+still leave spare capacity and possibly overwrite the original slice.
+A full slice with equal high and maximum bounds leaves no spare capacity.
+An append with an uncertain source length can also write into available spare
+capacity. When reuse and allocation are both possible, the checker observes
+the copied prefix and added values at the
 append and checks shared storage at the later use. Only guaranteed writes
 establish initialization on the original storage.
 An allocating append provides a minimum capacity equal to its result length.
@@ -771,7 +781,10 @@ When two summarized writes reach the same scalar slot, the last write supplies
 the state. A zero written through another direct scalar pointer parameter can
 invalidate the earlier value when the two parameters may alias.
 A protected struct's nonzero proof accounts for intervening field writes.
-An overwrite can invalidate an earlier field or whole-value proof.
+An overwrite can invalidate an earlier field or whole-value proof. Successful
+default JSON decoding into raw scalar field storage can invalidate an earlier
+write to that field. When default JSON reuses slice backing storage, the
+array-clearing check follows the field being read.
 Compiler-generated iterator yields have a bounded local summary for paired
 returns and initialization proved by a checked flag. The flag must describe the
 current invocation when the iterator runs in a loop. The proof requires the
@@ -799,10 +812,12 @@ rounds. Nested substitutions share a work budget and caps apply to the expanded
 facts before export. Independent facts can settle while unresolved contracts
 continue to converge. SSA queries share a work budget across paths, field
 traversals, and related lookups. Sparse `errors.Join` writes also charge for
-the ranges that must be merged. Later call arguments share a small additional
-allowance after that budget is exhausted. Each operand retains the certainty
-established with its own allowance. Direct scalar zeros can still be
-checked in call arguments, map values, or return results after those limits.
+the ranges that must be merged. A return gets a fresh proof budget for its
+payload after checking status. Later call arguments and return results share
+a small additional allowance after the applicable budget is exhausted.
+Each operand retains the certainty established with its own allowance. Direct
+scalar zeros can still be checked in call arguments, map values, or return
+results after those limits.
 When the collection budget runs out, a guaranteed slot of a `make`-backed
 slice can produce a possible zero finding if the backing has no indexed
 writes. An incomplete proof leaves unknown state and can miss other cases.
