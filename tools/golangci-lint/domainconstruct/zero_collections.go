@@ -474,15 +474,18 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		return nil
 	}
 	visit := collectionVisit{point, view.storage.root, pathKey(view.storage.path), view.start, view.end, context.cleanup.first}
-	if seen[visit] || !c.work.take() {
+	if seen[visit] {
 		return nil
+	}
+	if !c.work.take() {
+		return c.collectionBudgetProblem(view, covered, context.use)
 	}
 	seen[visit] = true
 	defer delete(seen, visit)
 	checkedHandoff := false
 	for index := point.index - 1; index >= 0; index-- {
 		if !c.work.take() {
-			return nil
+			return c.collectionBudgetProblem(view, covered, context.use)
 		}
 		instruction := point.block.Instrs[index]
 		if allocation, ok := instruction.(ssa.Value); ok && allocation == view.storage.root {
@@ -611,7 +614,7 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 			}
 		}
 		switch instruction.(type) {
-		case ssa.CallInstruction, *ssa.RunDefers:
+		case ssa.CallInstruction, *ssa.RunDefers, *ssa.Panic:
 		default:
 			continue
 		}
@@ -743,7 +746,10 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 	var alternatives zeroAlternatives
 	for index, predecessor := range point.block.Preds {
 		if c.work.exhausted() {
-			return alternatives.problem().uncertain()
+			if problem := alternatives.problem(); problem != nil {
+				return problem.uncertain()
+			}
+			return c.collectionBudgetProblem(view, covered, context.use)
 		}
 		edge := c.edgeContext(context, point.block, index)
 		if !edge.possible {
@@ -765,6 +771,25 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		}
 	}
 	return alternatives.problem()
+}
+
+func (c *zeroChecker) collectionBudgetProblem(view collectionView, covered []elementRange, use valueUse) *zeroProblem {
+	root := view.storage.root
+	switch allocation := root.(type) {
+	case *ssa.MakeSlice:
+	case *ssa.Alloc:
+		// SSA lowers a constant-size make to a backing array allocation.
+		if allocation.Comment != "makeslice" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	if len(c.stores[root]) != 0 || len(c.collectionWrites[root]) != 0 || firstMissing(covered, view.start) >= view.guaranteedEnd() {
+		return nil
+	}
+	return c.unfilledCollection(view, covered, reasonZeroStorage, use).uncertain().
+		step("source", root.Pos(), "analysis budget exhausted before establishing initialization")
 }
 
 func (c *zeroChecker) collectionHandoffProblem(view collectionView, covered []elementRange, after flowPoint, use valueUse) *zeroProblem {

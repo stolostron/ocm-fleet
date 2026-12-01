@@ -35,6 +35,11 @@ func WrongResult() error { return nil } // want "boundary result index 2 is out 
 //domain:boundary binary encode=value
 func UnknownCodec(value any) {} // want "unknown serialization codec binary"
 
+type FunctionField struct {
+	//domain:boundary json encode=value
+	Encode func(value any) error // want "domain:boundary applies only to functions and methods"
+}
+
 //domain:constructors NewVariadic
 //domain:serialization json
 type Variadic string // want "json serialization requires.*UnmarshalJSON"

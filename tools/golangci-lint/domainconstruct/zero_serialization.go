@@ -180,12 +180,18 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 			}
 			for _, destination := range c.decodeDestinations(value, before, boundary.DefaultJSONDecode, make(map[ssa.Value]bool)) {
 				target, known := c.collectionAddress(destination.value)
-				if !known || target.root != storage.root || !storage.overlaps(target) {
+				if !known {
 					continue
 				}
 				destinationType := destination.value.Type()
 				pointer, ok := destinationType.Underlying().(*types.Pointer)
 				if !ok {
+					continue
+				}
+				if boundary.DefaultJSONDecode && c.jsonSliceWritesOverlap(destinationType, target, storage, before, context) {
+					return reasonInputMayBeZero, nil
+				}
+				if target.root != storage.root || !storage.overlaps(target) {
 					continue
 				}
 				depth := len(target.path) - len(storage.path)
@@ -216,6 +222,32 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 		}
 	}
 	return "", nil
+}
+
+// Default JSON writes through a slice's existing capacity. Decoding a short
+// array into one of those elements can clear slots still visible to an alias.
+func (c *zeroChecker) jsonSliceWritesOverlap(destination types.Type, target address, storage mutationTarget, before flowPoint, context flowContext) bool {
+	decoded := destination.Underlying().(*types.Pointer).Elem()
+	slice, ok := decoded.Underlying().(*types.Slice)
+	if !ok || !jsonCanZeroArray(types.NewPointer(slice.Elem())) || hasJSONDecoder(destination) {
+		return false
+	}
+	origin := c.exactStoredReference(target, before)
+	if origin == nil {
+		return false
+	}
+	view, known := c.collectionOfIn(origin, context)
+	if !known || view.dynamicStart || view.storage.root != storage.root || !pathPrefix(storage.path, view.storage.path) {
+		return false
+	}
+	end := view.capacity.max
+	if end >= 0 && end <= view.start {
+		return false
+	}
+	if len(storage.path) == len(view.storage.path) && storage.elements != nil {
+		return rangesOverlap(view.start, end, storage.elements.start, storage.elements.end)
+	}
+	return (mutationTarget{view.storage, &elementRange{view.start, end}}).overlaps(storage.address)
 }
 
 func (c *zeroChecker) decodeInvalidatesValue(destination, expected types.Type, boundary codecBoundary) bool {

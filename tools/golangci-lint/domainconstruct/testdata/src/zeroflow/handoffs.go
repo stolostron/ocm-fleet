@@ -5,7 +5,27 @@ import (
 	"iter"
 	"sync"
 	"sync/atomic"
+
+	"flowhelpers"
 )
+
+func WriteSummaryAfterChannelHandoff() ID {
+	var raw string
+	start, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		<-start
+		raw = ""
+		close(done)
+	}()
+	flowhelpers.AssignBeforeHandoff(&raw, start, done)
+	return ID(raw) // want "return may produce an empty zeroflow.ID"
+}
+
+func WriteSummaryWithoutHandoff() ID {
+	var raw string
+	flowhelpers.AssignNonempty(&raw)
+	return ID(raw)
+}
 
 func GuardedReadAfterAtomicHandoff(raw string, valid ID) ID {
 	var start, done atomic.Bool

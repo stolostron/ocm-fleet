@@ -128,6 +128,33 @@ func StoredBoxedFailure() (any, error) {
 	return payload, errors.New("failure")
 }
 
+func EmptySliceBoxedFailure() (any, error) {
+	return any([]ID{}), errors.New("failure")
+}
+
+func NilSliceBoxedFailure() (any, error) {
+	return []ID(nil), errors.New("failure")
+}
+
+func PopulatedSliceBoxedFailure() (any, error) {
+	return []ID{""}, errors.New("failure")
+}
+
+func UnknownSliceBoxedFailure(values []ID) (any, error) {
+	return values, errors.New("failure")
+}
+
+func UncheckedBoxedSliceResults(values []ID) {
+	empty, _ := EmptySliceBoxedFailure()
+	AcceptAny(empty)
+	absent, _ := NilSliceBoxedFailure()
+	AcceptAny(absent)
+	populated, _ := PopulatedSliceBoxedFailure()
+	AcceptAny(populated) // want "argument may be an empty zeroflow.ID"
+	unchecked, _ := UnknownSliceBoxedFailure(values)
+	AcceptAny(unchecked) // want "argument may be an empty zeroflow.ID"
+}
+
 func BoxedSuccess() any {
 	var ref Ref
 	return ref // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]Ref\""

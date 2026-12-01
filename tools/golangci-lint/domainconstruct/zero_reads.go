@@ -136,7 +136,8 @@ func (c *zeroChecker) storageUnchanged(storage address, start, end flowPoint, se
 	}
 	for index := low; index < end.index; index++ {
 		instruction := end.block.Instrs[index]
-		if _, cleanup := instruction.(*ssa.RunDefers); cleanup {
+		switch instruction.(type) {
+		case *ssa.RunDefers, *ssa.Panic:
 			return false
 		}
 		if _, scheduled := instruction.(*ssa.Defer); scheduled {

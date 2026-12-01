@@ -76,6 +76,9 @@ func (c *zeroChecker) joinedViewTruth(view collectionView, point flowPoint, cont
 				if actual == unknown {
 					state = unknown
 				}
+				if !c.work.charge(len(covered) + 1) {
+					return unknown
+				}
 				covered = coverRange(covered, offset, offset+1)
 			} else {
 				target := mutationTarget{view.storage, &elementRange{view.start, view.end}}
@@ -110,6 +113,9 @@ func (c *zeroChecker) joinedViewTruth(view collectionView, point flowPoint, cont
 					}
 					if end := target.guaranteedEnd(); end >= 0 {
 						if rangesOverlap(end, target.possibleEnd(), view.start, view.end) {
+							return unknown
+						}
+						if !c.work.charge(len(covered) + 1) {
 							return unknown
 						}
 						covered = coverRange(covered, target.start, end)

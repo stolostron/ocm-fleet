@@ -33,23 +33,11 @@ func (*boundaryFact) AFact() {}
 func (b *contractBuilder) collectBoundaries() {
 	for _, file := range b.pass.Files {
 		ast.Inspect(file, func(node ast.Node) bool {
-			var name *ast.Ident
-			var doc *ast.CommentGroup
-			switch node := node.(type) {
-			case *ast.FuncDecl:
-				name, doc = node.Name, node.Doc
-			case *ast.Field:
-				if _, method := node.Type.(*ast.FuncType); method && len(node.Names) == 1 {
-					name, doc = node.Names[0], node.Doc
-				}
-			}
+			name, doc := callableDeclaration(node)
 			if name == nil || doc == nil {
 				return true
 			}
 			function, ok := b.pass.TypesInfo.Defs[name].(*types.Func)
-			if !ok {
-				return true
-			}
 			fact := new(boundaryFact)
 			valid := true
 			for _, comment := range doc.List {
@@ -57,14 +45,23 @@ func (b *contractBuilder) collectBoundaries() {
 				if len(fields) == 0 || fields[0] != "domain:boundary" {
 					continue
 				}
-				boundary, err := parseBoundary(function.Type().(*types.Signature), fields[1:])
+				var boundary codecBoundary
+				var err error
+				if ok {
+					boundary, err = parseBoundary(function.Type().(*types.Signature), fields[1:])
+				} else {
+					err = fmt.Errorf("domain:boundary applies only to functions and methods")
+				}
 				if err != nil {
 					valid = false
 					b.set.boundaryDiagnostics = append(b.set.boundaryDiagnostics, (diagnostic.Finding{
 						Rule: "domainserialization.invalid-policy", Certainty: diagnostic.Known,
-						Operation: "declaration", Value: function.Name(), Type: typeIdentity(function.Type()),
+						Operation: "declaration", Value: name.Name, Type: typeIdentity(b.pass.TypesInfo.TypeOf(name)),
 						Reason: "invalid-boundary", Pos: name.Pos(), Message: err.Error(),
 					}).Diagnostic())
+					if !ok {
+						return true
+					}
 					continue
 				}
 				fact.Boundaries = append(fact.Boundaries, boundary)

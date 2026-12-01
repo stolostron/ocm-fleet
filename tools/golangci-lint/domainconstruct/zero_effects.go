@@ -168,6 +168,9 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 				return c.memoryMayReference(location, value.Type(), storage, instructionPoint(value), point, seen)
 			}
 		}
+		if value.Op == token.ARROW && referenceValueType(value.Type()) {
+			return c.receiveMayReference(value, storage, point, seen)
+		}
 	case *ssa.Phi:
 		for _, incoming := range value.Edges {
 			if c.mayReferenceStorage(incoming, storage, point, seen) {
@@ -192,6 +195,10 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 			case *ssa.Lookup:
 				if value.Index == 0 {
 					return c.lookupMayReference(tuple, storage, point, seen)
+				}
+			case *ssa.UnOp:
+				if tuple.Op == token.ARROW && value.Index == 0 {
+					return c.receiveMayReference(tuple, storage, point, seen)
 				}
 			}
 		}
@@ -237,8 +244,7 @@ func (c *zeroChecker) mapEntriesMayReference(mapping *ssa.MakeMap, key ssa.Value
 		if !ok || update.Map != mapping || differentMapKeys(key, update.Key) {
 			continue
 		}
-		if update.Block() == before.block && instructionPoint(update).index < before.index ||
-			c.blockReachedFromPredecessors(update.Block(), before.block.Preds) != isZero {
+		if c.instructionMayPrecede(update, before) {
 			if c.mayReferenceStorage(update.Value, storage, use, seen) ||
 				key == nil && c.mayReferenceStorage(update.Key, storage, use, seen) {
 				return true
@@ -246,6 +252,31 @@ func (c *zeroChecker) mapEntriesMayReference(mapping *ssa.MakeMap, key ssa.Value
 		}
 	}
 	return false
+}
+
+// Follow values sent to a directly resolved local channel before the receive.
+// The retrieved value retains that reference at its later use.
+func (c *zeroChecker) receiveMayReference(receive *ssa.UnOp, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
+	channel, known := receive.X.(*ssa.MakeChan)
+	if !known {
+		return false
+	}
+	before := instructionPoint(receive)
+	for _, reference := range *channel.Referrers() {
+		if !c.work.take() {
+			return true
+		}
+		if send, ok := reference.(*ssa.Send); ok && send.Chan == channel && c.instructionMayPrecede(send, before) &&
+			c.mayReferenceStorage(send.X, storage, use, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *zeroChecker) instructionMayPrecede(instruction ssa.Instruction, point flowPoint) bool {
+	return instruction.Block() == point.block && instructionPoint(instruction).index < point.index ||
+		c.blockReachedFromPredecessors(instruction.Block(), point.block.Preds) != isZero
 }
 
 func differentMapKeys(first, second ssa.Value) bool {

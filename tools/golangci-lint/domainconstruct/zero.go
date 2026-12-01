@@ -207,6 +207,12 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 		c.checkCall(instruction, point, context, false)
 	case *ssa.RunDefers:
 		c.checkCleanup(point, context)
+	case *ssa.Panic:
+		if instruction.Pos().IsValid() {
+			check(instruction.X, "panic", wholeValue, 0)
+			c.resetWork()
+			c.checkCleanup(point, context)
+		}
 	case *ssa.Return:
 		c.checkResults(instruction.Results, point, context, instructionPosition(instruction, point))
 	case *ssa.MapUpdate:

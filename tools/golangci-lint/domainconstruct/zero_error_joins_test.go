@@ -67,6 +67,30 @@ func TestErrorJoinProofBounds(t *testing.T) {
 	}
 }
 
+func TestErrorJoinChargesSparseCoverage(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("package flow\nfunc run(uncertain error) []error {\nvalues := make([]error, 64)\n")
+	for index := range 32 {
+		fmt.Fprintf(&source, "values[%d] = uncertain\n", 2*index)
+	}
+	source.WriteString("return values\n}")
+	fn := buildFlowFunction(t, source.String())
+	c := newFlowChecker(fn)
+	block := fn.Blocks[0]
+	ret := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
+	view, known := c.collectionOf(ret.Results[0])
+	if !known {
+		t.Fatal("missing join argument view")
+	}
+	point, context := instructionPoint(ret), c.contextAt(block)
+	work := workBudget(256)
+	c.work = &work
+	got := c.joinedViewTruth(view, point, context, make(map[ssa.Value]bool), nil, make(map[collectionVisit]bool))
+	if got != unknown || !work.exhausted() {
+		t.Errorf("join truth = %v, remaining budget = %d, want unknown at the work limit", got, work)
+	}
+}
+
 func errorJoinFlow(t testing.TB, body string) (*zeroChecker, *ssa.Extract, *ssa.Return) {
 	t.Helper()
 	function := buildFlowFunction(t, `package flow

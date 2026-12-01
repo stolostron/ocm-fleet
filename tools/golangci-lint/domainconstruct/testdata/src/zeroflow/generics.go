@@ -210,6 +210,44 @@ func CheckGenericError[T any](valid T, found bool) T {
 	return value
 }
 
+func ReturnGenericFailure[T any](valid T, found bool) T {
+	value, err := findGenericValue(valid, found)
+	if err != nil {
+		return value
+	}
+	return valid
+}
+
+func ReturnGenericFailureAfterResettingError[T any](valid T, found bool) T {
+	var value, err = findGenericValue(valid, found)
+	if err != nil {
+		err = nil
+		return value
+	}
+	return valid
+}
+
+func ReplaceGenericFailureValue[T any](valid T, found bool) T {
+	value, err := findGenericValue(valid, found)
+	if err != nil {
+		value = valid
+		return value
+	}
+	return valid
+}
+
+func CheckGenericErrorBeforeReplacement[T any](valid T, found bool, other error) T {
+	value, err := findGenericValue(valid, found)
+	if err != nil {
+		return valid
+	}
+	err = other
+	if err != nil {
+		return value
+	}
+	return valid
+}
+
 func findGenericValue[T any](valid T, found bool) (T, error) {
 	if found {
 		return valid, nil

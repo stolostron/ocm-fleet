@@ -431,6 +431,51 @@ func ShortJSONDecodeClearsArray(valid encodingvalues.ID) ([1]encodingvalues.ID, 
 	return values, nil // want "return may contain an empty encodingvalues.ID"
 }
 
+func DecodeThroughAliasedSliceHeader(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	values := [][1]encodingvalues.ID{{valid}}
+	alias := values
+	if err := json.Unmarshal([]byte("[[]]"), &values); err != nil {
+		return "", err
+	}
+	return alias[0][0], nil // want "return may contain an empty encodingvalues.ID"
+}
+
+func ReturnAfterDecodeThroughAliasedSliceHeader(valid encodingvalues.ID) ([][1]encodingvalues.ID, error) {
+	values := [][1]encodingvalues.ID{{valid}}
+	alias := values
+	if err := json.Unmarshal([]byte("[[]]"), &values); err != nil {
+		return nil, err
+	}
+	return alias, nil // want "return may contain an empty encodingvalues.ID"
+}
+
+func DecodeIntoSliceSpareCapacity(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	backing := [1][1]encodingvalues.ID{{valid}}
+	output := backing[:0]
+	if err := json.Unmarshal([]byte("[[]]"), &output); err != nil {
+		return "", err
+	}
+	return backing[0][0], nil // want "return .* an empty encodingvalues.ID"
+}
+
+func DecodeIntoDisjointSliceCapacity(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	backing := [2][1]encodingvalues.ID{{valid}, {valid}}
+	output := backing[:0:1]
+	if err := json.Unmarshal([]byte("[[]]"), &output); err != nil {
+		return "", err
+	}
+	return backing[1][0], nil
+}
+
+func DecodeIntoIndependentSlice(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	values := [][1]encodingvalues.ID{{valid}}
+	other := [][1]encodingvalues.ID{{valid}}
+	if err := json.Unmarshal([]byte("[[]]"), &other); err != nil {
+		return "", err
+	}
+	return values[0][0], nil
+}
+
 func ShortJSONDecodeClearsElement(valid encodingvalues.ID, decoder *json.Decoder) (encodingvalues.ID, error) {
 	values := [1]encodingvalues.ID{valid}
 	if err := decoder.Decode(&values); err != nil {

@@ -95,8 +95,8 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 			ancestors = ancestors[:len(ancestors)-1]
 			return true
 		}
-		if call, ok := node.(*ast.CallExpr); ok && lastWrite.IsValid() && call.Pos() >= lastWrite &&
-			!b.pass.TypesInfo.Types[call.Fun].IsType() {
+		// A later call or handoff can expose the write to another mutator.
+		if lastWrite.IsValid() && node.Pos() >= lastWrite && b.mayChangeAfterWrite(node) {
 			effect.Kind = mutationUnknown
 		}
 		if assignment, ok := node.(*ast.AssignStmt); ok {
@@ -170,4 +170,16 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 		effect.LastWrite = int(lastWrite - body.Pos())
 	}
 	return effect
+}
+
+func (b *contractBuilder) mayChangeAfterWrite(node ast.Node) bool {
+	switch node := node.(type) {
+	case *ast.CallExpr:
+		return !b.pass.TypesInfo.Types[node.Fun].IsType()
+	case *ast.SendStmt:
+		return true
+	case *ast.UnaryExpr:
+		return node.Op == token.ARROW
+	}
+	return false
 }

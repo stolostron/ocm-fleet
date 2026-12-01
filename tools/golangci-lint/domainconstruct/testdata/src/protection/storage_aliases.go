@@ -191,6 +191,22 @@ func ReturnReboundLocalBox(record Record) any {
 	return items
 }
 
+type itemViewResult struct{ Items []int }
+
+func ReturnOwnedLiteralMember(record Record) itemViewResult {
+	return itemViewResult{Items: record.items} // want "do not expose mutable contents of protection.Record"
+}
+
+func ReturnBoxedNestedLiteralMember(record Record) any {
+	return any(&struct{ View itemViewResult }{
+		View: itemViewResult{Items: record.items}, // want "do not expose mutable contents of protection.Record"
+	})
+}
+
+func ReturnClonedLiteralMember(record Record) itemViewResult {
+	return itemViewResult{Items: slices.Clone(record.items)}
+}
+
 func ReturnOwnedPointer(record LinkedRecord) *int {
 	return record.value // want "do not expose mutable contents of protection.LinkedRecord"
 }

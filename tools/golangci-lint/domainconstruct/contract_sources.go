@@ -50,12 +50,25 @@ type sourceLength struct {
 }
 
 type sourceState struct {
-	values map[*types.Var]valueSource
-	errors nilnessEnv
+	values   map[*types.Var]valueSource
+	errors   nilnessEnv
+	failures map[*types.Var]failedBinding
+}
+
+type failedBinding struct {
+	status *types.Var
+	value  valueSource
 }
 
 func (state sourceState) clone() sourceState {
-	return sourceState{maps.Clone(state.values), maps.Clone(state.errors)}
+	return sourceState{maps.Clone(state.values), maps.Clone(state.errors), maps.Clone(state.failures)}
+}
+
+func (state sourceState) boundValue(variable *types.Var) valueSource {
+	if failure, tracked := state.failures[variable]; tracked && state.errors[failure.status] == notZero {
+		return failure.value
+	}
+	return state.values[variable]
 }
 
 type sourceEvaluator struct {
@@ -226,17 +239,16 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}
 		return next
 	case *ast.AssignStmt:
-		unchecked := e.callWithDiscardedError(statement.Rhs, len(statement.Lhs), func(index int) bool {
-			identifier, ok := ast.Unparen(statement.Lhs[index]).(*ast.Ident)
-			return ok && identifier.Name == "_"
-		})
+		bound, failure := e.callWithBoundError(statement.Rhs, len(statement.Lhs), func(index int) ast.Expr {
+			return statement.Lhs[index]
+		}, state)
 		values := make([]valueSource, len(statement.Lhs))
 		for index := range values {
 			switch {
 			case len(statement.Rhs) == len(values):
 				values[index] = e.expression(statement.Rhs[index], state)
-			case unchecked != nil:
-				values[index] = e.uncheckedCallSource(unchecked, index, state)
+			case bound != nil:
+				values[index] = e.boundCallSource(bound, index, state, failure.status == nil)
 			case len(statement.Rhs) == 1:
 				if call, ok := ast.Unparen(statement.Rhs[0]).(*ast.CallExpr); ok {
 					values[index] = e.call(call, index, state)
@@ -252,6 +264,7 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 				}
 				continue
 			}
+			e.forgetFailureOnAssignment(variable, state)
 			if statement.Tok == token.DEFINE || statement.Tok == token.ASSIGN {
 				state.values[variable] = values[index]
 			} else {
@@ -260,6 +273,7 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}
 		nilness.statement(statement, state.errors)
 		e.complete = e.complete && nilness.complete
+		e.trackFailure(&state, statement.Lhs[0], failure)
 	case *ast.DeclStmt:
 		declaration, ok := statement.Decl.(*ast.GenDecl)
 		if !ok || declaration.Tok != token.VAR {
@@ -268,22 +282,23 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}
 		for _, spec := range declaration.Specs {
 			spec := spec.(*ast.ValueSpec)
-			unchecked := e.callWithDiscardedError(spec.Values, len(spec.Names), func(index int) bool {
-				return spec.Names[index].Name == "_"
-			})
+			bound, failure := e.callWithBoundError(spec.Values, len(spec.Names), func(index int) ast.Expr {
+				return spec.Names[index]
+			}, state)
 			for index, name := range spec.Names {
 				variable := e.builder.pass.TypesInfo.Defs[name].(*types.Var)
 				value := implicitZeroSource(variable.Type())
 				switch {
 				case len(spec.Values) == len(spec.Names):
 					value = e.expression(spec.Values[index], state)
-				case unchecked != nil:
-					value = e.uncheckedCallSource(unchecked, index, state)
+				case bound != nil:
+					value = e.boundCallSource(bound, index, state, failure.status == nil)
 				case len(spec.Values) != 0:
 					e.complete = false
 				}
 				state.values[variable] = value
 			}
+			e.trackFailure(&state, spec.Names[0], failure)
 		}
 		nilness.statement(statement, state.errors)
 		e.complete = e.complete && nilness.complete
@@ -300,31 +315,92 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 	return []sourceState{state}
 }
 
-func (e *sourceEvaluator) callWithDiscardedError(values []ast.Expr, bindings int, blank func(int) bool) *ast.CallExpr {
+// Bind the error of a tuple call when it is discarded or stored alongside a
+// single value with a known failure source.
+func (e *sourceEvaluator) callWithBoundError(values []ast.Expr, bindings int, target func(int) ast.Expr, state sourceState) (*ast.CallExpr, failedBinding) {
 	if len(values) != 1 || bindings < 2 {
-		return nil
+		return nil, failedBinding{}
 	}
 	call, ok := ast.Unparen(values[0]).(*ast.CallExpr)
 	if !ok {
-		return nil
+		return nil, failedBinding{}
 	}
-	signature, ok := e.builder.pass.TypesInfo.TypeOf(call.Fun).Underlying().(*types.Signature)
+	info := e.builder.pass.TypesInfo
+	signature, ok := info.TypeOf(call.Fun).Underlying().(*types.Signature)
 	if !ok {
-		return nil
+		return nil, failedBinding{}
 	}
-	if status := errorResult(signature); status >= 0 && status < bindings && blank(status) {
-		return call
+	statusIndex := errorResult(signature)
+	if statusIndex < 0 || statusIndex >= bindings {
+		return nil, failedBinding{}
 	}
-	return nil
+	statusName, ok := ast.Unparen(target(statusIndex)).(*ast.Ident)
+	if !ok {
+		return nil, failedBinding{}
+	}
+	if statusName.Name == "_" {
+		return call, failedBinding{}
+	}
+	status, _ := info.ObjectOf(statusName).(*types.Var)
+	if bindings != 2 || statusIndex != 1 || status == nil || !isBuiltinError(status.Type()) {
+		return nil, failedBinding{}
+	}
+	payload, ok := ast.Unparen(target(0)).(*ast.Ident)
+	if !ok || payload.Name == "_" || info.ObjectOf(payload) == status {
+		return nil, failedBinding{}
+	}
+	if failure := e.inferredSource(call, 0, state, true); failure.Kind != sourceUnknown {
+		return call, failedBinding{status, failure}
+	}
+	return nil, failedBinding{}
 }
 
-func (e *sourceEvaluator) uncheckedCallSource(call *ast.CallExpr, result int, state sourceState) valueSource {
+func (e *sourceEvaluator) boundCallSource(call *ast.CallExpr, result int, state sourceState, discarded bool) valueSource {
 	success := e.call(call, result, state)
+	if !discarded {
+		return success
+	}
 	failure := e.inferredSource(call, result, state, true)
 	if failure.Kind == sourceUnknown {
 		return success
 	}
 	return combineSources([]valueSource{success, failure})
+}
+
+func (e *sourceEvaluator) trackFailure(state *sourceState, target ast.Expr, failure failedBinding) {
+	if failure.status == nil {
+		return
+	}
+	if variable, ok := expressionObject(e.builder.pass.TypesInfo, target).(*types.Var); ok {
+		if state.failures == nil {
+			state.failures = make(map[*types.Var]failedBinding)
+		}
+		state.failures[variable] = failure
+	}
+}
+
+func (e *sourceEvaluator) forgetFailureOnAssignment(variable *types.Var, state sourceState) {
+	delete(state.failures, variable)
+	for payload, failure := range state.failures {
+		if !e.work.take() {
+			e.complete = false
+			return
+		}
+		if failure.status != variable {
+			continue
+		}
+		// A replacement error says nothing about the earlier call. Retain
+		// whichever results were possible before replacing the status.
+		switch state.errors[variable] {
+		case isZero:
+			// The successful result is already stored.
+		case notZero:
+			state.values[payload] = failure.value
+		default:
+			state.values[payload] = combineSources([]valueSource{state.values[payload], failure.value})
+		}
+		delete(state.failures, payload)
+	}
 }
 
 func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceState, nilness *nilnessEvaluator) {
@@ -340,7 +416,7 @@ func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceSt
 		callResult := 0
 		switch {
 		case len(statement.Results) == 0:
-			returned.values[index] = state.values[result]
+			returned.values[index] = state.boundValue(result)
 			actual = state.errors[result]
 		case len(statement.Results) == results.Len():
 			expression := statement.Results[index]
@@ -402,7 +478,7 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 	switch expression := expression.(type) {
 	case *ast.Ident:
 		if variable, ok := expressionObject(e.builder.pass.TypesInfo, expression).(*types.Var); ok {
-			return state.values[variable]
+			return state.boundValue(variable)
 		}
 	case *ast.SelectorExpr:
 		if selection := e.builder.pass.TypesInfo.Selections[expression]; selection != nil && selection.Kind() == types.FieldVal {

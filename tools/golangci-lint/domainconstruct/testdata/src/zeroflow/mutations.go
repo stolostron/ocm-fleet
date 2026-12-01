@@ -85,6 +85,50 @@ func MapUpdateAfterLookup(raw, other string, valid ID) ID {
 	return valid
 }
 
+func MutationThroughChannelReceive(raw string, valid ID) ID {
+	values := make(chan *string, 1)
+	values <- &raw
+	target := <-values
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughCheckedChannelReceive(raw string, valid ID) ID {
+	values := make(chan *string, 1)
+	values <- &raw
+	if target, ok := <-values; ok && raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughDisjointChannelReceive(raw *string, other string, valid ID) ID {
+	values := make(chan *string, 1)
+	values <- &other
+	target := <-values
+	if *raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(*raw)
+	}
+	return valid
+}
+
+func SendAfterChannelReceive(raw, other string, valid ID) ID {
+	values := make(chan *string, 1)
+	values <- &other
+	target := <-values
+	values <- &raw
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw)
+	}
+	return valid
+}
+
 func MutationThroughBranchSelectedSlot(raw, other string, choose bool, valid ID) ID {
 	slot := &other
 	if choose {

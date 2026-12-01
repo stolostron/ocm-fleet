@@ -151,8 +151,9 @@ Writing through an embedded field or exposing a pointer to it requires
 permission from its protected owners. Replacing an existing nested value
 requires permission from its enclosing owners. Returning a protected pointer
 field, map field, or slice with accessible backing storage also exposes the
-representation, including through an explicit interface conversion. Straight-line
-local bindings retain the owner of a slice or map, including values from comma-ok
+representation. The return check follows explicit interface conversions and
+members of returned aggregate literals. Straight-line local bindings retain
+the owner of a slice or map, including values from comma-ok
 map lookups and values boxed in a local interface. A named result retains its
 owner at a bare return. A bare block can rebind an outer variable. An `if`
 branch sees bindings from its initializer and its own assignments. A binding
@@ -171,9 +172,10 @@ a protected slice to a nonempty array pointer exposes the same storage. Rebindin
 a local to fresh storage clears its prior owner.
 Appending into reusable capacity can modify protected storage. A full slice
 expression forces allocation when it leaves less spare capacity than the
-append needs, including after a slice conversion. A copy from a proven empty
-source writes no elements. Read-only slice views are allowed as inputs to `len`
-and as sources of `copy`.
+append needs, including after a slice conversion. A copy writes zero elements
+when either operand is provably empty. Ownership checks on a copy use the
+individually supplied destination and source expressions. Read-only slice
+views are allowed as inputs to `len` and as sources of `copy`.
 Simple generic helpers that convert a raw argument into a protected
 type are checked at their instantiated calls, including imported helpers.
 Retained conversions use their instantiated targets even when the final result
@@ -266,8 +268,10 @@ func Send(payload any) error
 Selectors are comma-separated lists. Use `types=` for function type parameters,
 `encode=` and `decode=` for named parameters or a named method receiver, and
 `results=` for zero-based payload result indices. Decoding requires exactly one
-error result whose nil value means success. Declarations on functions and
-interface methods travel across packages as analysis facts. Declare the
+error result whose nil value means success. Put the directive on a function
+or method declaration. A directive on a function-typed field is invalid.
+Declarations on functions and interface methods travel across packages as
+analysis facts. Declare the
 contract on each shared or forwarding port while concrete payload types are
 still visible. Blank identifiers cannot select a parameter or receiver.
 
@@ -317,12 +321,16 @@ or pointer slot. The checker can retain a bounded set of pointers stored on
 different local branches as possible write targets. Inputs such as `null` can
 replace the slot.
 A defined pointer such as `type P *ID` can bypass a decoder declared on
-`*ID`. An ordinary pointer and an alias for it retain the decoder.
+`*ID`. An ordinary pointer and an alias for it retain the decoder, including
+when the decoder reaches an ordinary inner pointer through another layer.
 Default JSON decoding of a base64 string into a slice of protected byte values
 can bypass the element decoder. Use a slice-level decoder that validates the
 decoded values. A short JSON array also zeroes trailing slots in a Go array
-without calling their element decoders. A checked array-level decoder can
-validate that the input supplies every required slot.
+without calling their element decoders. A default JSON decode into a slice of
+arrays can reuse the slice's capacity. When the slice header's backing is
+known, the overwrite check includes aliases of those array elements. A
+checked array-level decoder can validate that the input supplies every
+required slot.
 Decoding through a raw representation or a different domain type's codec can
 invalidate an earlier domain value even after the error check. This includes
 possible overlap at dynamic indices and writes to protected fields or nested
@@ -519,7 +527,9 @@ Results paired with errors need a successful check of each error status before
 use. Forwarding the result with its matching statuses is also allowed. This includes pointer results:
 `nil` remains valid optional absence, but a failed result may instead contain a
 non-nil pointer to an invalid value. Interface results retain concrete payload
-types visible in the producing function, including across packages. A wrapper
+types visible in the producing function, including across packages. Directly
+returned empty slice literals and typed nil slices have no element payload
+on failure. A wrapper
 that returns a new known error can carry a previously successful boxed type
 into its failure result. Checking the error makes successful values usable
 without defensive validation, subject to any declared presence guard.
@@ -544,8 +554,9 @@ through boxing or pointer storage.
 Facts follow the declaration across packages and statically resolved calls,
 including method values and expressions. Each interface method and concrete
 function or method supplies its own fact. Invalid signatures, duplicate markers,
-and marker arguments produce `domainzero.invalid-presence-policy` findings,
-including in packages without protected types. The contract applies to the
+marker arguments, and directives on function-typed fields produce
+`domainzero.invalid-presence-policy` findings, including in packages without
+protected types. The contract applies to the
 annotated results. Arbitrary parameters and separately stored fields use
 ordinary flow analysis.
 
@@ -611,8 +622,10 @@ registration order. Across blocks it can follow a single nonrepeating
 registration or a definite registration followed by one provably later
 registration. Each supported conditional defer is checked on paths where its
 registration executes. Values, including keys passed to deferred `delete`, are
-captured at registration. Referenced storage is observed during cleanup after
-earlier cleanup effects. A reachable conditional write of a known zero can
+captured at registration. Cleanup checks run on normal returns and explicit
+panics. A panic payload consumes its value. Deferred reference operands are
+observed after evaluation of the payload and any earlier cleanup effects.
+A reachable conditional write of a known zero can
 make a value possibly zero. Map lookups, channel receives, and comma-ok type
 assertions need their successful `ok` check when they can otherwise introduce
 an invalid zero. An `ok` check establishes presence for map lookups and open
@@ -669,8 +682,9 @@ even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
-assertions and lookups of directly written local map values preserve that
-reachability. Direct local pointer slots can retain possible origins from multiple
+assertions, lookups of directly written local map values, and receives from
+direct sends to the same local channel preserve that reachability. Direct
+local pointer slots can retain possible origins from multiple
 branches for mutation checks. Exact indexed reads, including indices
 fixed by a guard, check the selected field or converted type. Collection reads
 also check the field written at a dynamic index. A store through a
@@ -693,9 +707,11 @@ defeat an exact length proof.
 Generic helper summaries retain zero factories, `*new(T)`, fresh `new(T)` and
 `make([]T, n)` results, simple struct construction, and forwarding until the call
 provides concrete types. A wrapper that explicitly discards an error can
-expose a known zero result from the failed call. The instantiated type
-determines whether a zero result is usable. Required domain values must be
-initialized before use.
+expose a known zero result from the failed call. For a directly assigned
+value and error pair, a path where the matching error is known non-nil uses
+the known failure source. Reassigning either binding ends that relationship.
+The instantiated type determines whether a zero result is usable. Required
+domain values must be initialized before use.
 A known fractional argument can truncate to zero at a generic integer
 conversion. An empty byte or rune slice produces an empty string through a generic
 conversion. Local and imported helpers receive the same checks. A constructor
@@ -726,7 +742,8 @@ provenance. This is general mutation tracking, including unrecognized output
 APIs; it does not prove a callback ran or initialized the value. Recognized
 decoding boundaries add the checked native-root initialization contract
 described above. Small body summaries establish read-only use or a definite
-scalar write and are shared across packages. Unsupported bodies remain
+scalar write and are shared across packages. A subsequent channel send or
+receive can invalidate a definite write summary. Unsupported bodies remain
 possible mutations; the checker does not recursively analyze a whole call graph.
 When two summarized writes reach the same scalar slot, the last write supplies
 the state. A zero written through another direct scalar pointer parameter can
@@ -759,11 +776,14 @@ Contract inference limits branch work, recursive source paths, and convergence
 rounds. Nested substitutions share a work budget and caps apply to the expanded
 facts before export. Independent facts can settle while unresolved contracts
 continue to converge. SSA queries share a work budget across paths, field
-traversals, and related lookups. Later call arguments share a small additional
+traversals, and related lookups. Sparse `errors.Join` writes also charge for
+the ranges that must be merged. Later call arguments share a small additional
 allowance after that budget is exhausted. Each operand retains the certainty
 established with its own allowance. Direct scalar zeros can still be
 checked in call arguments, map values, or return results after those limits.
-An incomplete proof leaves unknown state and can miss cases beyond that limit.
+When the collection budget runs out, a guaranteed slot of a `make`-backed
+slice can produce a possible zero finding if the backing has no indexed
+writes. An incomplete proof leaves unknown state and can miss other cases.
 Completed type, reference, and boxed-value traversals can reuse results at the
 same observation point. A query with a different set of facts analyzes that
 state independently.

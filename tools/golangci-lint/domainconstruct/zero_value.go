@@ -729,7 +729,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 				step("mutation", instructionPosition(instruction, before), "shared storage may change during synchronization")
 		}
 		switch instruction.(type) {
-		case ssa.CallInstruction, *ssa.RunDefers:
+		case ssa.CallInstruction, *ssa.RunDefers, *ssa.Panic:
 		default:
 			continue
 		}

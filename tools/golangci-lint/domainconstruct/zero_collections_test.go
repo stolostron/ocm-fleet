@@ -1,9 +1,48 @@
 package domainconstruct
 
 import (
+	"go/types"
 	"slices"
 	"testing"
+
+	"golang.org/x/tools/go/ssa"
 )
+
+func TestCollectionBudgetPreservesUnwrittenMake(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"unwritten", "values := make([]ID, 1)", true},
+		{"empty", "values := make([]ID, 0)", false},
+		{"literal", "values := []ID{valid}", false},
+		{"written", "values := make([]ID, 1); values[0] = valid", false},
+		{"copied", "values := make([]ID, 1); copy(values, []ID{valid})", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fn := buildFlowFunction(t, "package flow\ntype ID string\nfunc run(valid ID, mark func()) []ID {\n"+
+				test.body+"\nmark()\nreturn values\n}")
+			c := newFlowChecker(fn)
+			object := fn.Pkg.Pkg.Scope().Lookup("ID").(*types.TypeName)
+			c.policies = policySet{object: {name: "flow.ID", typ: object.Type(), fact: &constructionFact{Constructors: []string{"NewID"}}}}
+			block := fn.Blocks[0]
+			ret := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
+			point := instructionPoint(ret)
+			view, known := c.collectionOf(ret.Results[0])
+			if !known {
+				t.Fatal("missing collection view")
+			}
+			context := c.contextAt(block)
+			work := workBudget(1)
+			c.work = &work
+			problem := c.collectionAtProblem(view, point, point, context, make(map[valueVisit]bool), nil, make(map[collectionVisit]bool))
+			if (problem != nil) != test.want || problem != nil && !problem.possible {
+				t.Errorf("problem at work limit = %+v, want possible diagnostic %t", problem, test.want)
+			}
+		})
+	}
+}
 
 // Enumerate concrete executions of each abstract append, including those
 // whose source length or backing capacity has no known upper bound.

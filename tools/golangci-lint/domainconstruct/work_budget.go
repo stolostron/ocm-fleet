@@ -11,13 +11,18 @@ const (
 type workBudget int
 
 func (b *workBudget) take() bool {
+	return b.charge(1)
+}
+
+func (b *workBudget) charge(units int) bool {
 	if b == nil {
 		return true
 	}
-	if *b <= 0 {
+	if *b < workBudget(units) {
+		*b = 0
 		return false
 	}
-	*b--
+	*b -= workBudget(units)
 	return true
 }
 

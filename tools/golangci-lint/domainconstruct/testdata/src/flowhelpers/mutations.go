@@ -6,4 +6,10 @@ func AssignEmpty(raw *string) { *raw = "" }
 
 func AssignNonempty(raw *string) { *raw = "nonempty" }
 
+func AssignBeforeHandoff(raw *string, start chan<- struct{}, done <-chan struct{}) {
+	*raw = "nonempty"
+	start <- struct{}{}
+	<-done
+}
+
 func Convert[T ~string](raw string) T { return T(raw) }

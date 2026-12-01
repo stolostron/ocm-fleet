@@ -326,10 +326,17 @@ func (b *contractBuilder) payloadExpression(expression ast.Expr, result int, env
 	if t == nil {
 		return nil
 	}
-	if _, pointer := t.Underlying().(*types.Pointer); pointer {
+	shape := t.Underlying()
+	if literal, ok := expression.(*ast.CompositeLit); ok && len(literal.Elts) == 0 {
+		if _, slice := shape.(*types.Slice); slice {
+			return nil
+		}
+	}
+	switch shape.(type) {
+	case *types.Slice, *types.Pointer:
 		if conversion, ok := expression.(*ast.CallExpr); ok && len(conversion.Args) == 1 &&
 			b.pass.TypesInfo.Types[conversion.Fun].IsType() && b.pass.TypesInfo.Types[conversion.Args[0]].IsNil() {
-			return nil // A boxed nil pointer does not contain a pointee.
+			return nil // A boxed nil slice or pointer has no referenced contents.
 		}
 	}
 	if described := concretePayload(t); len(described) != 0 {

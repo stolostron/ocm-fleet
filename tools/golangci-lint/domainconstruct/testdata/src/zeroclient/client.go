@@ -55,6 +55,13 @@ func ImportedDiscardedError(valid LocalID, found bool) {
 	renamed.Accept(renamed.CheckGenericError(valid, found))
 }
 
+func ImportedGenericFailure(valid LocalID, found bool, other error) {
+	renamed.Accept(renamed.ReturnGenericFailure(valid, found))                    // want "argument may be an empty zeroflow.ID"
+	renamed.Accept(renamed.ReturnGenericFailureAfterResettingError(valid, found)) // want "argument may be an empty zeroflow.ID"
+	renamed.Accept(renamed.ReplaceGenericFailureValue(valid, found))
+	renamed.Accept(renamed.CheckGenericErrorBeforeReplacement(valid, found, other))
+}
+
 func ImportedBoxedFailure() {
 	payload, _ := renamed.StoredBoxedFailure()
 	renamed.AcceptAny(payload) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]Ref\""

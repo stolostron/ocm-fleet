@@ -56,3 +56,8 @@ type Provider interface {
 	//domain:presence
 	Valid() (int, bool)
 }
+
+type FunctionField struct {
+	//domain:presence
+	Lookup func() (int, bool) // want "domain:presence applies only to functions and methods"
+}

@@ -292,7 +292,8 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 	}
 	switch shape := t.Underlying().(type) {
 	case *types.Pointer:
-		if operand.defaultJSONDecode && isDefinedPointer(t) && c.policies.lookup(shape.Elem()).supports(codec) {
+		_, indirect := shape.Elem().Underlying().(*types.Pointer)
+		if !indirect && operand.defaultJSONDecode && isDefinedPointer(t) && c.policies.lookup(shape.Elem()).supports(codec) {
 			return &serializationProblem{typ: shape.Elem(), codec: codec, reason: "json-defined-pointer"}
 		}
 		return c.encodingProblem(shape.Elem(), operand, seen)

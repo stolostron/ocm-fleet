@@ -17,7 +17,7 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 			c.checkWrite(call.Args[0], ancestors)
 			return
 		case "copy":
-			if !c.emptyTransferSource(call.Args[1]) {
+			if c.copyMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors)
 			}
 			return
@@ -49,37 +49,41 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 	}, ancestors)
 }
 
+func (c *checker) copyMayWrite(call *ast.CallExpr) bool {
+	// A tuple-producing call has no directly selected destination.
+	return len(call.Args) == 2 && !c.emptyTransferOperand(call.Args[0]) && !c.emptyTransferOperand(call.Args[1])
+}
+
 func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 	if len(call.Args) < 2 {
 		return false // A tuple has no directly selected destination.
 	}
 	info := c.pass.TypesInfo
 	if view, ok := c.withoutStorageConversions(call.Args[0]).(*ast.SliceExpr); ok && view.Max != nil {
-		high, max := info.Types[view.High].Value, info.Types[view.Max].Value
-		if high != nil && max != nil {
-			if constant.Compare(high, token.EQL, max) {
-				return false
-			}
-			if !call.Ellipsis.IsValid() {
-				added := constant.MakeInt64(int64(len(call.Args) - 1))
-				spare := constant.BinaryOp(max, token.SUB, high)
-				if constant.Compare(added, token.GTR, spare) {
-					return false
-				}
-			}
-		}
-		highName, highIdent := ast.Unparen(view.High).(*ast.Ident)
-		maxName, maxIdent := ast.Unparen(view.Max).(*ast.Ident)
-		if highIdent && maxIdent && info.ObjectOf(highName) == info.ObjectOf(maxName) {
+		if c.equalSliceBounds(view.High, view.Max) {
 			return false
 		}
+		high, max := info.Types[view.High].Value, info.Types[view.Max].Value
+		if high != nil && max != nil && !call.Ellipsis.IsValid() {
+			added := constant.MakeInt64(int64(len(call.Args) - 1))
+			spare := constant.BinaryOp(max, token.SUB, high)
+			if constant.Compare(added, token.GTR, spare) {
+				return false
+			}
+		}
 	}
-	return !call.Ellipsis.IsValid() || !c.emptyTransferSource(call.Args[1])
+	return !call.Ellipsis.IsValid() || !c.emptyTransferOperand(call.Args[1])
 }
 
-func (c *checker) emptyTransferSource(value ast.Expr) bool {
-	literal, isLiteral := ast.Unparen(value).(*ast.CompositeLit)
-	return isLiteral && len(literal.Elts) == 0 || c.isZero(value)
+func (c *checker) emptyTransferOperand(value ast.Expr) bool {
+	value = c.withoutStorageConversions(value)
+	switch value := value.(type) {
+	case *ast.CompositeLit:
+		return len(value.Elts) == 0
+	case *ast.SliceExpr:
+		return c.equalSliceBounds(value.Low, value.High)
+	}
+	return c.isZero(value)
 }
 
 func (c *checker) checkSend(statement *ast.SendStmt, ancestors []ast.Node) {
@@ -128,6 +132,29 @@ func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
 		if p := c.unapprovedOwner(base, ancestors); p != nil {
 			c.reportProtected(value, p, "domainconstruct.mutable-exposure", "return", "mutable-contents",
 				"do not expose mutable contents of "+p.name)
+			return
+		}
+	}
+	switch value := ast.Unparen(value).(type) {
+	case *ast.CompositeLit:
+		_, mapping := compositeShape(c.pass.TypesInfo.TypeOf(value)).(*types.Map)
+		for _, element := range value.Elts {
+			if pair, keyed := element.(*ast.KeyValueExpr); keyed {
+				if mapping {
+					c.checkReturnedStorage(pair.Key, ancestors)
+				}
+				element = pair.Value
+			}
+			c.checkReturnedStorage(element, ancestors)
+		}
+	case *ast.UnaryExpr:
+		if _, literal := ast.Unparen(value.X).(*ast.CompositeLit); value.Op == token.AND && literal {
+			c.checkReturnedStorage(value.X, ancestors)
+		}
+	case *ast.CallExpr:
+		info := c.pass.TypesInfo
+		if len(value.Args) == 1 && info.Types[value.Fun].IsType() && interfaceValueType(info.TypeOf(value)) {
+			c.checkReturnedStorage(value.Args[0], ancestors)
 		}
 	}
 }
@@ -175,16 +202,24 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 
 // A full slice with equal low and maximum bounds exposes no backing storage.
 func (c *checker) emptyCapacity(view *ast.SliceExpr) bool {
-	if view.Max == nil {
+	return c.equalSliceBounds(view.Low, view.Max)
+}
+
+func (c *checker) equalSliceBounds(low, high ast.Expr) bool {
+	if high == nil {
 		return false
 	}
 	info := c.pass.TypesInfo
-	low := constant.MakeInt64(0)
-	if view.Low != nil {
-		low = info.Types[view.Low].Value
+	lower, upper := info.Types[low].Value, info.Types[high].Value
+	if low == nil {
+		lower = constant.MakeInt64(0)
 	}
-	limit := info.Types[view.Max].Value
-	return low != nil && limit != nil && constant.Compare(low, token.EQL, limit)
+	if lower != nil && upper != nil {
+		return constant.Compare(lower, token.EQL, upper)
+	}
+	lowName, lowIdent := ast.Unparen(low).(*ast.Ident)
+	highName, highIdent := ast.Unparen(high).(*ast.Ident)
+	return lowIdent && highIdent && info.ObjectOf(lowName) == info.ObjectOf(highName)
 }
 
 func (c *checker) observedSlice(view *ast.SliceExpr, element types.Type, ancestors []ast.Node) bool {
@@ -204,6 +239,9 @@ func (c *checker) observedSlice(view *ast.SliceExpr, element types.Type, ancesto
 		case "len", "cap":
 			return true
 		case "copy":
+			if !c.copyMayWrite(call) {
+				return true
+			}
 			// Copying scalar elements detaches them. A shallow copy of
 			// references can still expose the protected representation.
 			basic, scalar := operandUnderlying(element).(*types.Basic)

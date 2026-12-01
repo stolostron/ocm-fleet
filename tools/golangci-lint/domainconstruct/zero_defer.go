@@ -69,7 +69,7 @@ func (c *zeroChecker) executedCallsAt(instruction ssa.Instruction, point flowPoi
 		switch instruction := instruction.(type) {
 		case *ssa.Defer:
 			return
-		case *ssa.RunDefers:
+		case *ssa.RunDefers, *ssa.Panic:
 			calls, ordered := c.defersAt(point)
 			first := 0
 			if context.cleanup.point == point {

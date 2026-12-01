@@ -18,21 +18,8 @@ func (*presenceFact) AFact() {}
 func (b *contractBuilder) collectPresences() {
 	for _, file := range b.pass.Files {
 		ast.Inspect(file, func(node ast.Node) bool {
-			var name *ast.Ident
-			var doc *ast.CommentGroup
-			switch node := node.(type) {
-			case *ast.FuncDecl:
-				name, doc = node.Name, node.Doc
-			case *ast.Field:
-				if _, method := node.Type.(*ast.FuncType); method && len(node.Names) == 1 {
-					name, doc = node.Names[0], node.Doc
-				}
-			}
+			name, doc := callableDeclaration(node)
 			if name == nil || doc == nil {
-				return true
-			}
-			function, ok := b.pass.TypesInfo.Defs[name].(*types.Func)
-			if !ok {
 				return true
 			}
 			count, arguments := 0, false
@@ -46,8 +33,11 @@ func (b *contractBuilder) collectPresences() {
 			if count == 0 {
 				return true
 			}
+			function, ok := b.pass.TypesInfo.Defs[name].(*types.Func)
 			message := ""
 			switch {
+			case !ok:
+				message = "domain:presence applies only to functions and methods"
 			case count != 1 || arguments:
 				message = "use domain:presence once, without arguments"
 			case !presenceSignature(function.Type().(*types.Signature)):
@@ -56,7 +46,7 @@ func (b *contractBuilder) collectPresences() {
 			if message != "" {
 				b.set.presenceDiagnostics = append(b.set.presenceDiagnostics, (diagnostic.Finding{
 					Rule: "domainzero.invalid-presence-policy", Certainty: diagnostic.Known,
-					Operation: "declaration", Value: function.Name(), Type: typeIdentity(function.Type()),
+					Operation: "declaration", Value: name.Name, Type: typeIdentity(b.pass.TypesInfo.TypeOf(name)),
 					Reason: "invalid-presence", Pos: name.Pos(), Message: message,
 				}).Diagnostic())
 				return true
@@ -66,6 +56,20 @@ func (b *contractBuilder) collectPresences() {
 			return true
 		})
 	}
+}
+
+// Function-typed fields also need to be visited so a misplaced directive
+// is visible to its author.
+func callableDeclaration(node ast.Node) (*ast.Ident, *ast.CommentGroup) {
+	switch node := node.(type) {
+	case *ast.FuncDecl:
+		return node.Name, node.Doc
+	case *ast.Field:
+		if _, callable := node.Type.(*ast.FuncType); callable && len(node.Names) != 0 {
+			return node.Names[0], node.Doc
+		}
+	}
+	return nil, nil
 }
 
 func presenceSignature(signature *types.Signature) bool {

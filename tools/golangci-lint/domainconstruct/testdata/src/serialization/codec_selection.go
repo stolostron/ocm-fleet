@@ -60,6 +60,9 @@ func DecodeDefinedPointer(data []byte, id encodingvalues.ID, decoder *json.Decod
 	json.Unmarshal(data, &id)
 	json.Unmarshal(data, encodingvalues.IDPointerAlias(&id))
 	json.Unmarshal(data, encodingvalues.IDPointer(&id)) // want "default JSON decoding can bypass encodingvalues.ID validation through a defined pointer"
+	type layeredPointer **encodingvalues.ID
+	var ordinary *encodingvalues.ID
+	json.Unmarshal(data, layeredPointer(&ordinary))
 	boxed := any(encodingvalues.IDPointer(&id))
 	decoder.Decode(boxed) // want "default JSON decoding can bypass encodingvalues.ID validation through a defined pointer"
 	json.Marshal(encodingvalues.IDPointer(&id))
