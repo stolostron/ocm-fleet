@@ -10,7 +10,7 @@ func CopyInspectsOnlyReadSlots(valid ID, use func(ID)) {
 	destination := make([]ID, len(source))
 	copy(destination, source)
 	use(destination[0])
-	use(destination[1]) // want "argument contains an empty zeroflow.ID"
+	use(destination[1]) // want "argument is an empty zeroflow.ID"
 }
 
 func CopyAllowsLaterRepair(valid ID, use func([]ID)) {

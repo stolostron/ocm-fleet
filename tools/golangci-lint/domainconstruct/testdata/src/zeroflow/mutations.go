@@ -106,6 +106,41 @@ func MutationThroughCheckedChannelReceive(raw string, valid ID) ID {
 	return valid
 }
 
+func MutationThroughSelectReceive(raw string, valid ID) ID {
+	values := make(chan *string, 1)
+	values <- &raw
+	select {
+	case target := <-values:
+		if raw != "" {
+			flowhelpers.AssignEmpty(target)
+			return ID(raw) // want "return may produce an empty zeroflow.ID"
+		}
+	default:
+	}
+	return valid
+}
+
+func MutationThroughMixedSelect(raw, other string, valid ID, send chan<- *string) ID {
+	disjoint := make(chan *string, 1)
+	disjoint <- &other
+	values := make(chan *string, 1)
+	values <- &raw
+	select {
+	case target := <-disjoint:
+		if raw != "" {
+			flowhelpers.AssignEmpty(target)
+			return ID(raw)
+		}
+	case send <- &other:
+	case target, ok := <-values:
+		if ok && raw != "" {
+			flowhelpers.AssignEmpty(target)
+			return ID(raw) // want "return may produce an empty zeroflow.ID"
+		}
+	}
+	return valid
+}
+
 func MutationThroughDisjointChannelReceive(raw *string, other string, valid ID) ID {
 	values := make(chan *string, 1)
 	values <- &other

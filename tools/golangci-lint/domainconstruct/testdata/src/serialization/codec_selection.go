@@ -73,6 +73,27 @@ func EncodeBoxedArrayElement(bad encodingvalues.Unsupported) {
 	json.Marshal(([2]any{bad, "plain"})[1])
 }
 
+func EncodeStoredGenericSliceResult(bad encodingvalues.Unsupported) {
+	values := freshSlice[any](1)
+	values[0] = bad
+	json.Marshal(values) // want "does not declare json serialization"
+	values[0] = "plain"
+	json.Marshal(values)
+}
+
+func EncodeStoredGenericTupleResult(bad encodingvalues.Unsupported) {
+	values, err := freshSliceWithStatus[any](1)
+	if err != nil {
+		return
+	}
+	values[0] = bad
+	json.Marshal(values) // want "does not declare json serialization"
+}
+
+func freshSlice[T any](length int) []T { return make([]T, length) }
+
+func freshSliceWithStatus[T any](length int) ([]T, error) { return make([]T, length), nil }
+
 func JSONCodecForEmptyArray(data []byte, value encodingvalues.Unsupported) {
 	var empty [0]encodingvalues.Unsupported
 	json.Marshal(empty)

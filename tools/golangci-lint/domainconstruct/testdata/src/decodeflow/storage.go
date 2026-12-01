@@ -206,7 +206,7 @@ func DynamicNativeDecodeCannotProveInitialization(data []byte, index int) {
 	if err := json.Unmarshal(data, &values[index]); err != nil {
 		return
 	}
-	consume(values[0]) // want "argument .* an empty encodingvalues.ID"
+	consume(values[0]) // want "argument may be an empty encodingvalues.ID"
 }
 
 type decodeRow struct {
@@ -295,7 +295,7 @@ func NativePointerSlotDecodeCanLeavePointeeZero(data []byte) (encodingvalues.ID,
 	if err := json.Unmarshal(data, &pointer); err != nil {
 		return "", err
 	}
-	return id, nil // want "return .* an empty encodingvalues.ID"
+	return id, nil // want "return may produce an empty encodingvalues.ID"
 }
 
 type decoderSlot struct{ ID *encodingvalues.ID }
@@ -349,7 +349,7 @@ func replaceBoxedSlot(slot any, value *encodingvalues.ID) { *slot.(**encodingval
 func DecodeAfterBoxedSlotChanges(data []byte, valid encodingvalues.ID) (encodingvalues.ID, error) {
 	var id encodingvalues.ID
 	slots := [1]*encodingvalues.ID{&id}
-	replaceBoxedSlot(&slots[0], &valid) // want "argument contains an empty encodingvalues.ID"
+	replaceBoxedSlot(&slots[0], &valid) // want "argument is an empty encodingvalues.ID"
 	if err := json.Unmarshal(data, slots[0]); err != nil {
 		return "", err
 	}
@@ -437,7 +437,7 @@ func DecodeThroughAliasedSliceHeader(valid encodingvalues.ID) (encodingvalues.ID
 	if err := json.Unmarshal([]byte("[[]]"), &values); err != nil {
 		return "", err
 	}
-	return alias[0][0], nil // want "return may contain an empty encodingvalues.ID"
+	return alias[0][0], nil // want "return may produce an empty encodingvalues.ID"
 }
 
 func ReturnAfterDecodeThroughAliasedSliceHeader(valid encodingvalues.ID) ([][1]encodingvalues.ID, error) {
@@ -765,7 +765,7 @@ func DecodeAfterSelectedClosure(data []byte, valid encodingvalues.ID, replace bo
 	if err := json.Unmarshal(data, slots[0]); err != nil {
 		return "", err
 	}
-	return id, nil // want "return .* an empty encodingvalues.ID"
+	return id, nil // want "return may produce an empty encodingvalues.ID"
 }
 
 var escapedSibling **encodingvalues.ID

@@ -156,6 +156,36 @@ func FillAfterBorrowedMapPublication(shared map[int][]ID, valid ID, writes chan<
 	return values // want "return may contain an empty zeroflow.ID"
 }
 
+func FillAfterSelectedMapPublication(share bool, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	values := []ID{valid}
+	sink := make(map[int][]ID)
+	if share {
+		sink = publishedMap
+	}
+	sink[0] = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values // want "return may contain an empty zeroflow.ID"
+}
+
+func FillAfterSelectedPrivateMap(second bool, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	values := []ID{valid}
+	sink := make(map[int][]ID)
+	if second {
+		sink = make(map[int][]ID)
+	}
+	sink[0] = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values
+}
+
 func FillAfterPrivateMapInsertion(valid ID, writes chan<- int, ack <-chan struct{}) []ID {
 	values := []ID{valid}
 	private := make(map[int][]ID)

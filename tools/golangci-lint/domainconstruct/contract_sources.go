@@ -216,10 +216,12 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		return e.block(statement.List, []sourceState{state})
 	case *ast.IfStmt:
 		if statement.Init != nil {
-			if states := e.statement(statement.Init, state); len(states) != 1 {
+			states := e.statement(statement.Init, state)
+			if len(states) != 1 {
 				e.complete = false
 				return nil
 			}
+			state = states[0]
 		}
 		condition := nilness.condition(statement.Cond, state.errors)
 		var next []sourceState

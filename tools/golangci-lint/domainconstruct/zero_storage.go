@@ -53,7 +53,7 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function) {
 				}
 				c.resetWork()
 				target, known := c.collectionAddress(store.Addr)
-				if !known || !localStorageRoot(target.root) || target.root.Parent() != function {
+				if !known || target.root.Parent() != function || !c.indexedStoreRoot(target.root) {
 					continue
 				}
 				c.stores[target.root] = append(c.stores[target.root], storageWrite{target, store.Val})
@@ -70,6 +70,16 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function) {
 			}
 		}
 	}
+}
+
+// A recognized slice result can hold locally written values. The zero-storage
+// shortcut has its own eligibility rule for the initial contents of a root.
+func (c *zeroChecker) indexedStoreRoot(value ssa.Value) bool {
+	if localStorageRoot(value) {
+		return true
+	}
+	_, slice := value.Type().Underlying().(*types.Slice)
+	return slice && c.freshStorage(value)
 }
 
 func localStorageRoot(value ssa.Value) bool {

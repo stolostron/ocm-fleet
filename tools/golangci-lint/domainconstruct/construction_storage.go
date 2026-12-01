@@ -69,30 +69,10 @@ func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
 }
 
 // Check the body using bindings at the literal, including writes before a
-// rebind. The closure can also invalidate outer descriptors it can replace.
+// rebind. Creating the closure leaves the surrounding bindings in place.
 func (c *checker) checkClosure(literal *ast.FuncLit, ancestors []ast.Node) {
 	outer := c.storageAliases
 	c.storageAliases = maps.Clone(outer)
-	forget := func(expr ast.Expr) {
-		if name, ok := ast.Unparen(expr).(*ast.Ident); ok {
-			delete(outer, c.localStorageVariable(name))
-		}
-	}
-	for node := range ast.Preorder(literal.Body) {
-		switch n := node.(type) {
-		case *ast.AssignStmt:
-			for _, target := range n.Lhs {
-				forget(target)
-			}
-		case *ast.RangeStmt:
-			forget(n.Key)
-			forget(n.Value)
-		case *ast.UnaryExpr:
-			if n.Op == token.AND {
-				forget(n.X)
-			}
-		}
-	}
 	ancestors = append(ancestors, literal)
 	c.walk(literal.Type, ancestors)
 	c.walk(literal.Body, ancestors)
@@ -123,9 +103,98 @@ func endsWithReturn(block *ast.BlockStmt) bool {
 
 func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node) {
 	c.walk(statement, ancestors)
-	if assignment, ok := statement.(*ast.AssignStmt); ok && (assignment.Tok == token.ASSIGN || assignment.Tok == token.DEFINE) {
-		c.bindLocalStorage(len(assignment.Lhs), func(index int) ast.Expr { return assignment.Lhs[index] }, assignment.Rhs, ancestors)
+	switch statement := statement.(type) {
+	case *ast.AssignStmt:
+		if statement.Tok == token.ASSIGN || statement.Tok == token.DEFINE {
+			c.bindLocalStorage(len(statement.Lhs), func(index int) ast.Expr { return statement.Lhs[index] }, statement.Rhs, ancestors)
+		}
+	case *ast.ExprStmt:
+		if call, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok && len(c.storageAliases) != 0 {
+			c.applyStorageClosure(call)
+		}
 	}
+}
+
+func (c *checker) applyStorageClosure(call *ast.CallExpr) {
+	var literal *ast.FuncLit
+	switch callee := ast.Unparen(call.Fun).(type) {
+	case *ast.FuncLit:
+		literal = callee
+	case *ast.Ident:
+		variable, _ := c.pass.TypesInfo.Uses[callee].(*types.Var)
+		if definition := c.closureDefs[variable]; definition != nil && c.singleFunctionUse(variable) {
+			literal = definition
+		}
+	}
+	if literal != nil {
+		delete(c.storageAliases, c.closureRebind(literal.Body))
+	}
+}
+
+// A straight-line closure can detach a captured descriptor on a direct call.
+// Allow one fresh replacement and scalar element stores with constant operands.
+// Other effects leave the possible ownership in place.
+func (c *checker) closureRebind(body *ast.BlockStmt) *types.Var {
+	info := c.pass.TypesInfo
+	var replaced *types.Var
+	for _, statement := range body.List {
+		assignment, ok := statement.(*ast.AssignStmt)
+		if !ok || assignment.Tok != token.ASSIGN || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
+			return nil
+		}
+		source := assignment.Rhs[0]
+		switch target := ast.Unparen(assignment.Lhs[0]).(type) {
+		case *ast.Ident:
+			if replaced != nil || !c.freshStorageReplacement(source) {
+				return nil
+			}
+			replaced = c.localStorageVariable(target)
+			if c.storageAliases[replaced] == nil {
+				return nil
+			}
+		case *ast.IndexExpr:
+			if _, named := ast.Unparen(target.X).(*ast.Ident); !named || info.Types[target.Index].Value == nil || info.Types[source].Value == nil {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	return replaced
+}
+
+func (c *checker) freshStorageReplacement(value ast.Expr) bool {
+	info := c.pass.TypesInfo
+	if info.Types[value].IsNil() {
+		return true
+	}
+	switch operandUnderlying(info.TypeOf(value)).(type) {
+	case *types.Slice, *types.Map:
+		switch expression := ast.Unparen(value).(type) {
+		case *ast.CompositeLit:
+			return true
+		case *ast.CallExpr:
+			builtin, ok := expressionObject(info, expression.Fun).(*types.Builtin)
+			return ok && builtin.Name() == "make"
+		}
+	}
+	return false
+}
+
+// Any additional use could change the function variable or pass it outside
+// the scope of the direct call. Count uses once when first needed.
+func (c *checker) singleFunctionUse(variable *types.Var) bool {
+	if c.functionUses == nil {
+		c.functionUses = make(map[*types.Var]int)
+		for _, object := range c.pass.TypesInfo.Uses {
+			if local, ok := object.(*types.Var); ok {
+				if _, function := local.Type().Underlying().(*types.Signature); function {
+					c.functionUses[local]++
+				}
+			}
+		}
+	}
+	return c.functionUses[variable] == 1
 }
 
 func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources []ast.Expr, ancestors []ast.Node) {
@@ -141,6 +210,9 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 		}
 		variable := c.localStorageVariable(identifier)
 		if variable == nil {
+			if len(sources) == count {
+				c.bindStorageClosure(identifier, sources[index])
+			}
 			continue
 		}
 		var source ast.Expr
@@ -148,14 +220,17 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 		case len(sources) == count:
 			source = sources[index]
 		case index == 0 && count == 2 && len(sources) == 1:
-			// A comma-ok lookup's type is a tuple. Its first result can still
-			// share the storage of a slice or map held by the outer map.
-			if lookup, ok := ast.Unparen(sources[0]).(*ast.IndexExpr); ok {
-				if _, mapping := operandUnderlying(c.pass.TypesInfo.TypeOf(lookup.X)).(*types.Map); mapping {
-					switch operandUnderlying(variable.Type()).(type) {
-					case *types.Slice, *types.Map:
-						source = lookup.X
+			// Take the storage owner from the container or interface when the
+			// first result of a comma-ok operation is a slice or map.
+			switch operandUnderlying(variable.Type()).(type) {
+			case *types.Slice, *types.Map:
+				switch expression := ast.Unparen(sources[0]).(type) {
+				case *ast.IndexExpr:
+					if _, mapping := operandUnderlying(c.pass.TypesInfo.TypeOf(expression.X)).(*types.Map); mapping {
+						source = expression.X
 					}
+				case *ast.TypeAssertExpr:
+					source = expression.X
 				}
 			}
 		}
@@ -180,6 +255,19 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 			c.storageAliases = make(map[*types.Var]*policy)
 		}
 		c.storageAliases[update.variable] = update.owner
+	}
+}
+
+func (c *checker) bindStorageClosure(identifier *ast.Ident, source ast.Expr) {
+	literal, ok := ast.Unparen(source).(*ast.FuncLit)
+	if !ok || identifier.Name == "_" {
+		return
+	}
+	if variable, ok := c.pass.TypesInfo.Defs[identifier].(*types.Var); ok {
+		if c.closureDefs == nil {
+			c.closureDefs = make(map[*types.Var]*ast.FuncLit)
+		}
+		c.closureDefs[variable] = literal
 	}
 }
 

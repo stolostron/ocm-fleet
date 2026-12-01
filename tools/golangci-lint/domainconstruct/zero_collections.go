@@ -8,6 +8,7 @@ import (
 	"iter"
 	"slices"
 	"strconv"
+	"strings"
 
 	"golang.org/x/exp/typeparams"
 	"golang.org/x/tools/go/ssa"
@@ -113,13 +114,14 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 			return true
 		}
 		if builtin.Name() == "clear" {
-			if slice, ok := collectionOperandShape(call.Args[0].Type()).(*types.Slice); ok {
-				if c.valueTruth(call.Args[0], context, make(map[ssa.Value]bool)) == isZero {
+			destination := call.Args[0]
+			if slice, ok := collectionOperandShape(destination.Type()).(*types.Slice); ok {
+				if guardedEmptySlice(destination, context) || c.valueTruth(destination, context, make(map[ssa.Value]bool)) == isZero {
 					return true
 				}
 				if problem := c.zeroType(slice.Elem(), "", wholeValue); problem != nil {
 					problem.reason = reasonCleared
-					c.report(zeroUse{pos: instruction.Pos(), call: call}, problem.withQueryCertainty(c.work, call.Args[0]), "clear", call.Args[0])
+					c.report(zeroUse{pos: instruction.Pos(), call: call}, problem.withQueryCertainty(c.work, destination), "clear", destination)
 				}
 			}
 		} else {
@@ -256,7 +258,7 @@ func (c *zeroChecker) elementAtProblem(value, index ssa.Value, projection []int,
 				return c.memoryAtProblem(location, t, point, use, context, seen, make(map[memoryVisit]bool))
 			}
 		}
-		return c.collectionAtProblem(view, point, use, context, seen, nil, make(map[collectionVisit]bool))
+		return relativeElementProblem(c.collectionAtProblem(view, point, use, context, seen, nil, make(map[collectionVisit]bool)))
 	}
 	if phi, ok := value.(*ssa.Phi); ok {
 		var alternatives zeroAlternatives
@@ -270,7 +272,18 @@ func (c *zeroChecker) elementAtProblem(value, index ssa.Value, projection []int,
 		}
 		return alternatives.problem()
 	}
-	return c.problem(value, nil, value.Type(), use, context, seen)
+	return relativeElementProblem(c.problem(value, nil, value.Type(), use, context, seen))
+}
+
+// Collection scans report paths from the backing storage. An indexed use
+// consumes only the element, so its diagnostic begins within that element.
+func relativeElementProblem(problem *zeroProblem) *zeroProblem {
+	if problem != nil && strings.HasPrefix(problem.path, "[") {
+		if _, remainder, ok := strings.Cut(problem.path, "]"); ok {
+			problem.path = strings.TrimPrefix(remainder, ".")
+		}
+	}
+	return problem
 }
 
 func (c *zeroChecker) collectionOf(value ssa.Value) (collectionView, bool) {
@@ -909,6 +922,33 @@ func (c *zeroChecker) branchCopySources(value ssa.Value, point flowPoint, contex
 	}
 }
 
+// A definite clear over a fixed array range can replace members of the whole
+// value being checked, even when the clear does not replace the value itself.
+func (c *zeroChecker) clearedMembers(execution executedCall, location address) (mutationTarget, bool) {
+	common := execution.call.Common()
+	builtin, ok := common.Value.(*ssa.Builtin)
+	if _, asynchronous := execution.call.(*ssa.Go); !ok || builtin.Name() != "clear" || execution.conditional || asynchronous {
+		return mutationTarget{}, false
+	}
+	view, known := c.collectionOfIn(common.Args[0], execution.context)
+	if !known || view.storage.root != location.root || !pathPrefix(view.storage.path, location.path) || slices.Contains(view.storage.path, -1) {
+		return mutationTarget{}, false
+	}
+	t := storageType(view.storage)
+	if t == nil {
+		return mutationTarget{}, false
+	}
+	if _, array := t.Underlying().(*types.Array); !array {
+		return mutationTarget{}, false
+	}
+	view = boundedView(view, execution.context)
+	end := view.guaranteedEnd()
+	if view.dynamicStart || end <= view.start {
+		return mutationTarget{}, false
+	}
+	return mutationTarget{view.storage, &elementRange{view.start, end}}, true
+}
+
 // Read a copied field in its source slot at the copy. Observe any storage it
 // references at use, when the copied or appended value is consumed.
 func (c *zeroChecker) collectionWriteProblem(execution executedCall, location address, t types.Type, use flowPoint,
@@ -1175,7 +1215,23 @@ func boundedView(view collectionView, context flowContext) collectionView {
 	return view
 }
 
+func guardedEmptySlice(slice ssa.Value, context flowContext) bool {
+	length, known := guardedIntegerMatching(context, func(value ssa.Value) bool {
+		call, ok := value.(*ssa.Call)
+		if !ok {
+			return false
+		}
+		builtin, ok := call.Call.Value.(*ssa.Builtin)
+		return ok && builtin.Name() == "len" && call.Call.Args[0] == slice
+	})
+	return known && length == 0
+}
+
 func guardedInteger(target ssa.Value, context flowContext) (int64, bool) {
+	return guardedIntegerMatching(context, func(value ssa.Value) bool { return value == target })
+}
+
+func guardedIntegerMatching(context flowContext, matches func(ssa.Value) bool) (int64, bool) {
 	for value, state := range context.facts {
 		comparison, ok := value.(*ssa.BinOp)
 		if !ok {
@@ -1186,7 +1242,7 @@ func guardedInteger(target ssa.Value, context flowContext) (int64, bool) {
 			continue
 		}
 		for _, pair := range [][2]ssa.Value{{comparison.X, comparison.Y}, {comparison.Y, comparison.X}} {
-			if pair[0] == target {
+			if matches(pair[0]) {
 				if upper, known := integerValue(pair[1]); known {
 					return upper, true
 				}

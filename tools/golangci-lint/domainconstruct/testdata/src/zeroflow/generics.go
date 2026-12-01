@@ -39,7 +39,7 @@ func CopyBoxFromOptionalAllocation(absent bool) []any {
 	copy(source, []any{"valid"})
 	destination := []any{ID("")}
 	copy(destination, source)
-	return destination // want "return .* an empty zeroflow.ID"
+	return destination // want "(?s)return may contain an empty zeroflow.ID.*certainty: possible;"
 }
 
 func FillOptionalAllocation(valid ID, absent bool) []ID {
@@ -164,7 +164,7 @@ func CopyPartiallyWrittenChoice(valid ID, short bool) []ID {
 func AppendOptionalAllocationIntoSpareCapacity(valid ID, absent bool) []ID {
 	values := []ID{valid, valid}
 	_ = append(values[:0], allocatedOrNil[ID](absent)...)
-	return values // want "return .* an empty zeroflow.ID"
+	return values // want "return may contain an empty zeroflow.ID"
 }
 
 func AppendInitializedOptionalAllocation(valid ID, absent bool) []ID {
@@ -213,6 +213,20 @@ func CheckGenericError[T any](valid T, found bool) T {
 func ReturnGenericFailure[T any](valid T, found bool) T {
 	value, err := findGenericValue(valid, found)
 	if err != nil {
+		return value
+	}
+	return valid
+}
+
+func ReturnGenericFailureFromIfInit[T any](valid T, found bool) T {
+	if value, err := findGenericValue(valid, found); err != nil {
+		return value
+	}
+	return valid
+}
+
+func ReturnGenericSuccessFromIfInit[T any](valid T, found bool) T {
+	if value, err := findGenericValue(valid, found); err == nil {
 		return value
 	}
 	return valid

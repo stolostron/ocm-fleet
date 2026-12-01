@@ -169,7 +169,7 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 			}
 		}
 		if value.Op == token.ARROW && referenceValueType(value.Type()) {
-			return c.receiveMayReference(value, storage, point, seen)
+			return c.receiveMayReference(value.X, value, storage, point, seen)
 		}
 	case *ssa.Phi:
 		for _, incoming := range value.Edges {
@@ -198,7 +198,23 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 				}
 			case *ssa.UnOp:
 				if tuple.Op == token.ARROW && value.Index == 0 {
-					return c.receiveMayReference(tuple, storage, point, seen)
+					return c.receiveMayReference(tuple.X, tuple, storage, point, seen)
+				}
+			case *ssa.Select:
+				// The first two components are the selected state and receive
+				// status. The remaining components count only receive states.
+				result := value.Index - 2
+				for _, state := range tuple.States {
+					if !c.work.take() {
+						return true
+					}
+					if state.Dir != types.RecvOnly {
+						continue
+					}
+					if result == 0 {
+						return c.receiveMayReference(state.Chan, tuple, storage, point, seen)
+					}
+					result--
 				}
 			}
 		}
@@ -256,8 +272,8 @@ func (c *zeroChecker) mapEntriesMayReference(mapping *ssa.MakeMap, key ssa.Value
 
 // Follow values sent to a directly resolved local channel before the receive.
 // The retrieved value retains that reference at its later use.
-func (c *zeroChecker) receiveMayReference(receive *ssa.UnOp, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
-	channel, known := receive.X.(*ssa.MakeChan)
+func (c *zeroChecker) receiveMayReference(value ssa.Value, receive ssa.Instruction, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
+	channel, known := value.(*ssa.MakeChan)
 	if !known {
 		return false
 	}
@@ -467,6 +483,20 @@ func (storage mutationTarget) overlaps(target address) bool {
 		return index < 0 || index >= storage.elements.start && (storage.elements.end < 0 || index < storage.elements.end)
 	}
 	return true
+}
+
+func (storage mutationTarget) covers(target address) bool {
+	if target.root != storage.root || !pathPrefix(target.path, storage.path) || slices.Contains(storage.path, -1) {
+		return false
+	}
+	if storage.elements == nil {
+		return true
+	}
+	if len(target.path) == len(storage.path) {
+		return false
+	}
+	index := int64(target.path[len(storage.path)])
+	return index >= storage.elements.start && index < storage.elements.end
 }
 
 func borrowedRoot(value ssa.Value) bool {

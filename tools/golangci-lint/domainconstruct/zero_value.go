@@ -29,7 +29,7 @@ type memoryVisit struct {
 }
 
 type fieldWrites struct {
-	paths           [][]int
+	targets         []mutationTarget
 	possiblyNonzero bool
 	latest          token.Pos
 }
@@ -690,15 +690,15 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 				// Its constructor remains responsible for all other invariants.
 				if pathPrefix(destination.path, location.path) {
 					overlaps, replaced := false, false
-					for _, path := range fields.paths {
+					for _, written := range fields.targets {
 						if !c.work.take() {
 							return c.conditionalProblem(t, reasonInputMayBeZero, context.use)
 						}
-						if pathPrefix(destination.path, path) && !slices.Contains(path, -1) {
+						if written.covers(destination) {
 							replaced = true
 							break
 						}
-						overlaps = overlaps || storagePathsOverlap(destination.path, path)
+						overlaps = overlaps || written.overlaps(destination)
 					}
 					if !replaced {
 						state := c.valueTruth(store.Val, context, make(map[ssa.Value]bool))
@@ -706,7 +706,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 							return nil
 						}
 						fields.possiblyNonzero = fields.possiblyNonzero || state != isZero
-						fields.paths = append(fields.paths, destination.path)
+						fields.targets = append(fields.targets, mutationTarget{address: destination})
 						if !fields.latest.IsValid() {
 							fields.latest = store.Pos()
 						}
@@ -762,6 +762,12 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 				}
 				return c.memoryHistoryProblem(location, t, before, use, context, values, seen, fields).uncertain()
 			}
+			if cleared, known := c.clearedMembers(execution, location); known {
+				fields.targets = append(fields.targets, cleared)
+				if !fields.latest.IsValid() {
+					fields.latest = pos
+				}
+			}
 			effect := c.callMutation(call.Common(), location, before)
 			if conditional && effect != mutationReadOnly {
 				// A reachable single defer has no other cleanup that could repair
@@ -815,7 +821,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 }
 
 func (c *zeroChecker) afterFieldWrites(problem *zeroProblem, fields fieldWrites, t types.Type, use valueUse) *zeroProblem {
-	if len(fields.paths) == 0 {
+	if len(fields.targets) == 0 {
 		return problem
 	}
 	if problem == nil {

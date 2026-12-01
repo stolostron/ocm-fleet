@@ -153,20 +153,22 @@ requires permission from its enclosing owners. Returning a protected pointer
 field, map field, or slice with accessible backing storage also exposes the
 representation. The return check follows explicit interface conversions and
 members of returned aggregate literals. Straight-line local bindings retain
-the owner of a slice or map, including values from comma-ok
-map lookups and values boxed in a local interface. A named result retains its
-owner at a bare return. A bare block can rebind an outer variable. An `if`
+the owner of a slice or map through boxing, comma-ok map lookups, and comma-ok
+assertions of a local interface. A named result retains its owner at a bare
+return. A bare block can rebind an outer variable. An `if`
 branch sees bindings from its initializer and its own assignments. A binding
 can protect a later write when either branch retains a protected owner. Each
 specification in a local `var` group is bound before the next initializer is
-checked. A closure body sees the aliases present at the literal. Reassigning
-a captured descriptor or taking its address can invalidate the outer binding.
-Read-only captures preserve it. Saving a pointer-receiver method value can
-implicitly take the address of a protected field and uses the same exposure
-check. Later assignments can establish new bindings. Slice and map
-conversions preserve the owner when they share the original storage. The owner
-check covers constrained slice views and exact generic pointers to protected
-arrays. A zero-capacity array view, a direct length or capacity observation,
+checked. A closure body sees the aliases present at the literal. Creating the
+closure preserves those bindings in the surrounding code. A direct call to a
+literal or a single-use local closure can detach a captured descriptor when
+the body proves a straight-line replacement with fresh storage. Saving a
+pointer-receiver method value can implicitly take the address of a protected
+field and uses the same exposure check. Later assignments can establish new
+bindings. Slice and map conversions preserve the owner when they share the
+original storage. The owner check covers constrained slice views and exact
+generic pointers to protected arrays. A zero-capacity array view, a direct length
+or capacity observation,
 and copying scalar elements into another slice keep the array private. Converting
 a protected slice to a nonempty array pointer exposes the same storage. Rebinding
 a local to fresh storage clears its prior owner.
@@ -293,6 +295,7 @@ selection follows the encoder's breadth-first embedding and tag rules when the
 traversal completes within its budget. Boxed payloads in package initializers
 and their closures are checked alongside function bodies. Field selectors and
 constant array indexes can retain boxed payloads when the stored value is known.
+This includes values assigned to slots in a recognized fresh slice result.
 Conversion between interface types also preserves a known concrete payload.
 
 Decoder destinations accept zero output storage. A parameter selected for both
@@ -390,8 +393,8 @@ giving it a domain type through conversion does not establish otherwise. Other
 reasons distinguish `zero-value`, `source-permits-zero`,
 `conversion-may-produce-zero`, `unchecked-error`, unchecked map/receive/assertion
 results, `zero-initialized-storage`, and `cleared-element`.
-The source expression and path within the consumed value are separate:
-`s.Name` can produce a scalar ID with an empty path.
+The source expression and path within the consumed value are separate.
+`s.Name` and `ids[i]` can produce scalar IDs with empty paths.
 
 Source names come from declarations and expressions, never compiler temporary
 names or allocation comments. Storage without a variable is described in
@@ -642,6 +645,7 @@ calling a wrapper that might swallow it establishes no such implication.
 An independent error can make a boxed payload subject to the wrapper's
 failure contract. Direct tuple forwarding and unchanged bindings from the
 same call preserve the producer's payload and status relationship.
+Generic wrappers retain that relationship for assignments in `if` initializers.
 Range assignments of concrete values into interface variables retain the
 iteration type and any incoming types that can survive an empty loop.
 Presence checks remain independent. This proof has a bounded path budget and
@@ -660,12 +664,14 @@ contract. A complete fill also requires stable backing storage. Channels and
 recognized synchronization operations, including atomic loads and
 read-modify-write operations, can hand control to another owner after a view
 has been published. Publication includes a helper that stores the view in a
-global or an insertion as a key or value into a global or borrowed map. The
-same sharing evidence can invalidate earlier writes to collection slots, a
-guarded read, pre-handoff `errors.Join` contents, and an iterator flag's
+global or an insertion as a key or value into a map that can be global or
+borrowed. The same sharing evidence can invalidate earlier writes to collection
+slots, a guarded read, pre-handoff `errors.Join` contents, and an iterator flag's
 earlier initialization. Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
-by a copy or clear.
+by a copy or clear. A zero-length guard on the destination header establishes
+that a clear writes nothing. A definite clear of a fixed array range removes
+older writes in that range as evidence that a containing value is nonzero.
 A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
@@ -683,11 +689,11 @@ Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
 assertions, lookups of directly written local map values, and receives from
-direct sends to the same local channel preserve that reachability. Direct
-local pointer slots can retain possible origins from multiple
-branches for mutation checks. Exact indexed reads, including indices
-fixed by a guard, check the selected field or converted type. Collection reads
-also check the field written at a dynamic index. A store through a
+direct sends to the same local channel preserve that reachability, including
+receives in `select` cases. Direct local pointer slots can retain possible
+origins from multiple branches for mutation checks. Exact indexed reads,
+including indices fixed by a guard, check the selected field or converted type.
+Collection reads also check the field written at a dynamic index. A store through a
 branch-selected pointer checks the assigned value when an incoming address
 can refer to caller-owned storage.
 Parsing each element and checking its error before continuing is supported, including

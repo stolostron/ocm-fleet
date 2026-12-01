@@ -87,6 +87,31 @@ func SiblingFieldKeepsNonzero() Marked {
 	return value
 }
 
+//domain:constructors NewBulkClearedRecord NewPartiallyClearedRecord NewRepairedBulkClearedRecord
+type BulkRecord struct{ names [2]string }
+
+func NewBulkClearedRecord() BulkRecord {
+	var value BulkRecord
+	value.names[0] = "ready"
+	clear(value.names[:])
+	return value // want "return produces a zero zeroflow.BulkRecord"
+}
+
+func NewPartiallyClearedRecord() BulkRecord {
+	var value BulkRecord
+	value.names[0] = "ready"
+	clear(value.names[1:])
+	return value
+}
+
+func NewRepairedBulkClearedRecord() BulkRecord {
+	var value BulkRecord
+	value.names[0] = "ready"
+	clear(value.names[:])
+	value.names[1] = "repaired"
+	return value
+}
+
 func PreviousIterationError(read func() error, stop func() bool) (ID, error) {
 	previous := errors.New("initial")
 	for {

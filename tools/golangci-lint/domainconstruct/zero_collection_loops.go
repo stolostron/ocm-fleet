@@ -182,9 +182,32 @@ func (c *zeroChecker) publishedValues(instruction ssa.Instruction) iter.Seq[ssa.
 }
 
 func borrowedMap(value ssa.Value) bool {
-	if load, ok := value.(*ssa.UnOp); ok && load.Op == token.MUL {
-		location, known := addressOf(load.X)
-		return known && borrowedRoot(location.root)
+	work := workBudget(maxInferenceWork)
+	return borrowedMapOrigin(value, make(map[*ssa.Phi]bool), &work)
+}
+
+func borrowedMapOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *workBudget) bool {
+	if !work.take() {
+		return true // An unexamined origin may publish the value.
+	}
+	switch value := value.(type) {
+	case *ssa.Phi:
+		if seen[value] {
+			return false
+		}
+		seen[value] = true
+		for _, incoming := range value.Edges {
+			if borrowedMapOrigin(incoming, seen, work) {
+				return true
+			}
+		}
+	case *ssa.ChangeType:
+		return borrowedMapOrigin(value.X, seen, work)
+	case *ssa.UnOp:
+		if value.Op == token.MUL {
+			location, known := addressOf(value.X)
+			return known && borrowedRoot(location.root)
+		}
 	}
 	return borrowedRoot(value)
 }

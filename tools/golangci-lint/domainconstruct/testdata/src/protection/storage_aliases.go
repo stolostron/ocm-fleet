@@ -42,6 +42,20 @@ func WriteIndependentMapValue(groups map[string][]int) {
 	}
 }
 
+func WriteAliasFromCheckedAssertion(record Record, independent any) {
+	boxedItems := any(record.items)
+	if items, ok := boxedItems.([]int); ok {
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+	var boxedKeys any = record.keys
+	if keys, ok := boxedKeys.(map[int]int); ok {
+		keys[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+	if items, ok := independent.([]int); ok {
+		items[0] = 7
+	}
+}
+
 func WriteAliasesInsideBlocks(record Record, enabled bool) {
 	items := record.items
 	{
@@ -252,11 +266,46 @@ func TrackAliasAfterClosure(record Record) {
 	items[0] = 7 // want "modify protection.Record through NewRecord"
 }
 
-func ForgetAliasesThatAClosureCanRebind(record Record) {
+func WriteAroundDirectClosureRebind(record Record) {
 	items := record.items
 	detach := func() { items = []int{1} }
+	items[0] = 7 // want "modify protection.Record through NewRecord"
 	detach()
-	items[0] = 7
+	items[0] = 8
+}
+
+func RetainAliasBeforeDeferredRebind(record Record) {
+	items := record.items
+	reset := func() { items = nil }
+	defer reset()
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func RetainAliasAfterUnusedClosure(record Record) {
+	items := record.items
+	_ = func() { items = nil }
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func RetainAliasAfterConditionalClosureRebind(record Record, replace bool) {
+	items := record.items
+	detach := func() {
+		if replace {
+			items = []int{1}
+		}
+	}
+	detach()
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func RetainAliasAfterReassigningClosure(record Record, replace bool) {
+	items := record.items
+	detach := func() { items = []int{1} }
+	if replace {
+		detach = func() {}
+	}
+	detach()
+	items[0] = 7 // want "modify protection.Record through NewRecord"
 }
 
 func WriteCapturedAliasBeforeRebind(record Record) {

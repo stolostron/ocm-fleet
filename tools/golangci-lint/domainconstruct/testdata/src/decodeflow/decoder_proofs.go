@@ -68,6 +68,9 @@ func decodeDestinations(destinations ...any) error {
 	if len(destinations) == 0 {
 		return nil
 	}
+	if len(destinations) > 1 {
+		return errors.New("expected at most one destination")
+	}
 	destination, ok := destinations[0].(*encodingvalues.ID)
 	if !ok {
 		return errors.New("expected ID destination")

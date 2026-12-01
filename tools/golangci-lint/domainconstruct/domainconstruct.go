@@ -28,6 +28,8 @@ type checker struct {
 	policies       policySet
 	contracts      *contractSet
 	storageAliases map[*types.Var]*policy
+	closureDefs    map[*types.Var]*ast.FuncLit
+	functionUses   map[*types.Var]int
 }
 
 func run(pass *analysis.Pass) (any, error) {

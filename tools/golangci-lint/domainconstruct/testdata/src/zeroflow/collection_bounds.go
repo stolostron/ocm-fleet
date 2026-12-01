@@ -189,7 +189,12 @@ func CopyFromFullLength(length int, valid ID) ID {
 	}
 	destination := []ID{valid}
 	copy(destination, zerosFor[ID](raw))
-	return destination[0] // want "return contains an empty zeroflow.ID"
+	return destination[0] // want `(?s)return produces an empty zeroflow.ID.*path: ""`
+}
+
+func ReadIndexedRecord() projectedRow {
+	rows := make([]projectedRow, 1)
+	return rows[0] // want `(?s)return contains an empty zeroflow.ID.*path: "ID"`
 }
 
 func JoinAfterDynamicClear(index int, use func(ID)) {
@@ -221,6 +226,19 @@ func FillUsingOldHeader(valid ID) []ID {
 func ClearNil(dst []ID) {
 	if dst == nil {
 		clear(dst)
+	}
+}
+
+func ClearGuardedEmpty(dst []ID) {
+	if len(dst) == 0 {
+		clear(dst)
+	}
+}
+
+func ClearAfterGrowingHeader(dst []ID) {
+	if len(dst) == 0 && cap(dst) > 0 {
+		dst = dst[:1]
+		clear(dst) // want "empty zeroflow.ID"
 	}
 }
 
