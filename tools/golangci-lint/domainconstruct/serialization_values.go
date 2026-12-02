@@ -224,13 +224,16 @@ func (c *serializationChecker) checkBoxedCollection(view collectionView, operand
 
 func (c *serializationChecker) checkBoxedStorage(location address, t types.Type, operand encodingOperand, point, use flowPoint, walk *boxedWalk) {
 	storage := walk.storage
-	if c.policies.lookup(t) != nil || standardPlainType(t) || !storage.work.take() {
+	if c.policies.lookup(t) != nil || standardPlainType(t) || !storage.work.take() || storage.work.exhausted() {
 		return
 	}
 	operand = operand.forType(t)
 	switch shape := t.Underlying().(type) {
 	case *types.Struct:
 		for selected := range c.jsonShape.fields(t, operand.use.json()) {
+			if storage.work.exhausted() {
+				return
+			}
 			if child, read, known := storage.fieldStorage(location, shape, selected, point, use); known {
 				field := operand
 				field.path = fieldPath(operand.path, selected.path)

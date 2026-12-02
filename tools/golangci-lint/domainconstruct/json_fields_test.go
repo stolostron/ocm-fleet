@@ -23,3 +23,24 @@ func TestJSONFieldSelectionUsesItsFullBudget(t *testing.T) {
 		t.Errorf("incomplete field discovery published %d selected fields", len(selected))
 	}
 }
+
+func TestBoxedStorageStopsAtExhaustedBudget(t *testing.T) {
+	fields := make([]*types.Var, 128)
+	for index := range fields {
+		fields[index] = types.NewField(token.NoPos, nil, fmt.Sprintf("Field%d", index), types.Typ[types.String], false)
+	}
+	shape := types.NewStruct(fields, nil)
+	c := &serializationChecker{}
+	if selected := slices.Collect(c.jsonShape.fields(shape, true)); len(selected) != len(fields) {
+		t.Fatal("fixture did not populate the field cache")
+	}
+	var work workBudget
+	walk := boxedWalk{storage: &zeroChecker{work: &work}}
+	allocations := testing.AllocsPerRun(3, func() {
+		work = 1 // Enter the struct with no work left for any field.
+		c.checkBoxedStorage(address{}, shape, encodingOperand{use: jsonFields}, flowPoint{}, flowPoint{}, &walk)
+	})
+	if allocations > 8 {
+		t.Errorf("exhausted boxed storage walk allocated %.0f times", allocations)
+	}
+}

@@ -160,6 +160,7 @@ initializers, and members of returned aggregate literals.
 Straight-line local bindings retain the owner of a pointer, slice, or map
 through boxing, copies of protected interface fields or elements, comma-ok map
 lookups, and comma-ok assertions of local interfaces or protected interface fields.
+A successful assertion to another interface preserves the boxed owner.
 A binding retains its owner even inside an approved constructor. Writes
 and exposures check permission at their use site.
 A named result retains its owner at a bare return. A bare block can rebind an
@@ -172,10 +173,10 @@ can give a pointer, slice, or map case variable the guard operand's owner.
 A classic `for` initializer can bind an owner for use inside the loop. A
 classic `for`, `switch`, or `select` can retain an incoming binding within and
 after the statement when it contains no direct assignment to the binding.
-Ranging over a protected slice or map can bind its owner to a pointer, slice, or map
-iteration value inside the loop body. Pointer keys from a protected map also
-carry its owner. A range body can bind an outer variable to protected storage
-for later uses. Incoming owners remain possible after
+Ranging over a protected slice or map can bind its owner to a pointer, slice,
+map, or interface iteration value inside the loop body. Pointer and interface
+keys from a protected map can also carry its owner. A range body can bind an
+outer variable to protected storage for later uses. Incoming owners remain possible after
 the range because the loop can execute zero iterations. Each specification
 in a local `var` group is bound before the next initializer is checked. A closure
 body sees the aliases present at the literal. Creating the closure preserves
@@ -744,9 +745,10 @@ after synchronization, with possible certainty if the storage could change.
 Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
 by a copy or clear. A guard that establishes a nil or zero-length destination
-proves that a copy or clear writes nothing. Clearing a slice already shared
-with a caller checks the resulting elements at the clear. A clear contributes
-a zero proof for the slots it definitely covers. A definite clear or copy of proven
+proves that a copy or clear writes nothing. Writes through `copy`, `clear`, or
+an in-place `append` check for invalid elements after the backing storage is
+shared. An allocating append places the added elements in new storage. A clear
+contributes a zero proof for the slots it definitely covers. A definite clear or copy of proven
 zero scalar elements into a fixed array range removes older writes in that
 range as evidence that a containing value is nonzero.
 A slice-to-array pointer exposes the converted prefix. An array value records
@@ -829,6 +831,7 @@ still require valid results.
 The analysis is local, not a proof for every Go program. Domain-typed parameters
 and successful opaque domain results are trusted according to their types;
 raw parameters and results may still be zero when converted to a domain type.
+Runes read from a string range also follow the rules for raw values.
 A source domain type that permits zero does not establish a nonzero contract
 when converted to a different type.
 Checking a primitive for nonzero can remove that particular zero uncertainty,
@@ -895,7 +898,10 @@ Contract inference limits branch work, recursive source paths, and convergence
 rounds. Nested substitutions share a work budget and caps apply to the expanded
 facts before export. Independent facts can settle while unresolved contracts
 continue to converge. SSA queries share a work budget across paths, field
-traversals, and related lookups. Sparse `errors.Join` writes also charge for
+traversals, and related lookups. Collection reference scans charge each
+instruction they inspect, and a scan stopped by the budget retains possible
+reachability. A boxed serialization walk stops visiting fields at its limit.
+Sparse `errors.Join` writes also charge for
 the ranges that must be merged. A return gets a fresh proof budget for its
 payload after checking status. Later call arguments and return results share
 a small additional allowance after the applicable budget is exhausted.

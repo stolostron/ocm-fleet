@@ -141,6 +141,26 @@ func WriteAliasFromIndexedInterface(record boxedSlice, independent []any) {
 	box.([]int)[0] = 7
 }
 
+func WriteAliasFromRangedInterface(record boxedSlice, independent []any) {
+	for _, box := range record.values {
+		box.([]int)[0] = 7 // want "modify protection.boxedSlice through newBoxedSlice"
+	}
+	for _, box := range independent {
+		box.([]int)[0] = 7
+	}
+}
+
+func WriteAliasFromAssertionToInterface(record Record, independent any) {
+	box := any(record.items)
+	copy := box.(any)
+	copy.([]int)[0] = 7 // want "modify protection.Record through NewRecord"
+	if copy, ok := box.(any); ok {
+		copy.([]int)[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+	copy = independent.(any)
+	copy.([]int)[0] = 7
+}
+
 func WriteAliasFromBoxedSlice(record Record) {
 	any(record.items).([]int)[0] = 7 // want "modify protection.Record through NewRecord"
 }

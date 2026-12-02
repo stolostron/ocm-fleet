@@ -514,6 +514,30 @@ func NegatedGuardedRawInput(raw int, fallback NarrowID) NarrowID {
 	return NarrowID(-raw)
 }
 
+//domain:constructors NewRuneID
+type RuneID rune
+
+func NewRuneID(raw rune) RuneID {
+	if raw == 0 {
+		panic("empty ID")
+	}
+	return RuneID(raw)
+}
+
+func RangedRuneMayBeZero(raw string, use func(RuneID)) {
+	for _, value := range raw {
+		use(RuneID(value)) // want "argument may be a zero zeroflow.RuneID"
+	}
+}
+
+func GuardedRangedRune(raw string, use func(RuneID)) {
+	for _, value := range raw {
+		if value != 0 {
+			use(RuneID(value))
+		}
+	}
+}
+
 func TrustedNonzeroDomainConversion(id InspectionID) { Accept(ID(id)) }
 
 func ConditionalZero(valid ID, condition bool) {

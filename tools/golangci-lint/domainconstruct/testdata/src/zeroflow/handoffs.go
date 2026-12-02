@@ -251,12 +251,19 @@ func GuardedReadAfterLockerHandoff(raw string, valid ID, locker sync.Locker, sha
 	return ID(raw) // want "return may produce an empty zeroflow.ID"
 }
 
-func GuardedReadAfterPoolHandoff(raw string, valid ID, pool *sync.Pool, shared chan<- *string) ID {
-	shared <- &raw
+func GuardedReadAfterPoolHandoff(raw string, valid ID, pool *sync.Pool) ID {
+	start, token := make(chan struct{}), new(int)
+	go func() {
+		<-start
+		raw = ""
+		pool.Put(token)
+	}()
 	if raw == "" {
+		close(start)
 		return valid
 	}
-	if pool.Get() != nil {
+	close(start)
+	if pool.Get() == token {
 		return ID(raw) // want "return may produce an empty zeroflow.ID"
 	}
 	return valid

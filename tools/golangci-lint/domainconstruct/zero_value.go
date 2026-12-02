@@ -214,6 +214,10 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 			if value.Index >= 2 {
 				return c.rawValueProblem(value, path, t, point, context.use)
 			}
+		case *ssa.Next:
+			if tuple.IsString && value.Index == 2 {
+				return c.rawValueProblem(value, path, t, point, context.use)
+			}
 		case *ssa.Call:
 			if problem := c.callResultProblem(tuple, value.Index, path, t, point, context, seen); problem != nil {
 				return problem
@@ -367,9 +371,12 @@ func (c *zeroChecker) rawValueProblem(value ssa.Value, path []int, target types.
 	case *ssa.Call:
 		entry = "is returned"
 	case *ssa.Extract:
-		if _, asserted = value.Tuple.(*ssa.TypeAssert); asserted {
-			entry = "is asserted"
-		} else {
+		switch value.Tuple.(type) {
+		case *ssa.TypeAssert:
+			asserted, entry = true, "is asserted"
+		case *ssa.Next:
+			entry = "is yielded"
+		default:
 			entry = "is returned"
 		}
 	case *ssa.TypeAssert:

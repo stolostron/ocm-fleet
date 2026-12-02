@@ -124,11 +124,9 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 				}
 			}
 		}
-		if c.freshCollection(destination, context, make(map[ssa.Value]bool)) {
-			if name != "clear" || !known || !c.interestingType(view.element) ||
-				!c.storageSharedBefore(mutationTarget{view.storage, &elementRange{view.start, view.possibleEnd()}}, point) {
-				return true
-			}
+		if c.freshCollection(destination, context, make(map[ssa.Value]bool)) &&
+			!c.builtinWritesSharedBacking(call, view, known, point, context) {
+			return true
 		}
 		if name != "append" && c.valueTruth(destination, context, make(map[ssa.Value]bool)) == isZero {
 			return true
@@ -166,6 +164,31 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 		return true
 	}
 	return false
+}
+
+func (c *zeroChecker) builtinWritesSharedBacking(call *ssa.CallCommon, view collectionView, known bool, point flowPoint, context flowContext) bool {
+	switch call.Value.(*ssa.Builtin).Name() {
+	case "append":
+		slice, ok := collectionOperandShape(call.Args[0].Type()).(*types.Slice)
+		if !ok || !c.interestingType(slice.Elem()) {
+			return false
+		}
+		if effect, ok := c.appendEffect(call, context); ok {
+			view, known = effect.writes, true
+		} else {
+			view, known = c.possibleAppendWriteView(call)
+		}
+	case "copy":
+		if known && c.interestingType(view.element) {
+			if source, ok := c.collectionOfIn(call.Args[1], context); ok {
+				view = copyWriteView(view, boundedView(source, context))
+			}
+		}
+	}
+	if !known || view.size() == 0 || !c.interestingType(view.element) {
+		return false
+	}
+	return c.storageSharedBefore(mutationTarget{view.storage, &elementRange{view.start, view.possibleEnd()}}, point)
 }
 
 func (c *zeroChecker) freshCollection(value ssa.Value, context flowContext, seen map[ssa.Value]bool) bool {

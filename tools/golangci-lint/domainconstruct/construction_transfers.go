@@ -350,7 +350,7 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 func (c *checker) assertedStorageBase(assertion *ast.TypeAssertExpr) ast.Expr {
 	if assertion.Type != nil {
 		switch operandUnderlying(c.pass.TypesInfo.TypeOf(assertion.Type)).(type) {
-		case *types.Pointer, *types.Slice, *types.Map:
+		case *types.Pointer, *types.Slice, *types.Map, *types.Interface:
 			return c.boxedStorageBase(assertion.X)
 		}
 	}

@@ -176,10 +176,7 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 			}
 			var owner *policy
 			if mapping || slice && index == 1 {
-				switch operandUnderlying(variable.Type()).(type) {
-				case *types.Pointer, *types.Slice, *types.Map:
-					owner = sourceOwner
-				}
+				owner = sourceOwner
 			}
 			c.setStorageAlias(variable, owner)
 		}
@@ -413,7 +410,7 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 			// Take the storage owner from the container or interface when the
 			// first result of a comma-ok operation carries mutable storage.
 			switch operandUnderlying(variable.Type()).(type) {
-			case *types.Pointer, *types.Slice, *types.Map:
+			case *types.Pointer, *types.Slice, *types.Map, *types.Interface:
 				switch expression := ast.Unparen(sources[0]).(type) {
 				case *ast.IndexExpr:
 					if _, mapping := operandUnderlying(c.pass.TypesInfo.TypeOf(expression.X)).(*types.Map); mapping {

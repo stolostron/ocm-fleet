@@ -500,13 +500,13 @@ func (c *zeroChecker) collectionMayReferenceAt(view collectionView, storage muta
 	// return would revisit every path through a sequence of control-flow joins.
 	written := make(map[string]bool)
 	for index := point.index - 1; index >= 0; index-- {
+		if !c.work.take() {
+			return true
+		}
 		instruction := point.block.Instrs[index]
 		if call, ok := instruction.(*ssa.Call); ok {
 			common := call.Common()
 			if builtin, ok := common.Value.(*ssa.Builtin); ok && (builtin.Name() == "copy" || builtin.Name() == "append") {
-				if !c.work.take() {
-					return true
-				}
 				if call == view.storage.root && builtin.Name() == "append" {
 					if effect, known := c.appendEffect(common, flowContext{}); known && effect.backing == appendAllocates {
 						return c.allocatedAppendMayReference(effect, view, storage, flowPoint{point.block, index}, use, values, seen)

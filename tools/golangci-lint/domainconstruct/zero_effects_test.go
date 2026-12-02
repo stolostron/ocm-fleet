@@ -23,6 +23,38 @@ func TestMutationReachabilityChargesStructDescent(t *testing.T) {
 	}
 }
 
+func TestCollectionReachabilityChargesSkippedInstructions(t *testing.T) {
+	function := buildFlowFunction(t, `package flow
+func run(raw *string, use func([]string, int), count int) {
+  var values [1]string
+  use(values[:], count*2+1)
+}`)
+	for _, instruction := range function.Blocks[0].Instrs {
+		call, ok := instruction.(*ssa.Call)
+		if !ok || call.Call.Value != function.Params[1] {
+			continue
+		}
+		c := newFlowChecker(function)
+		view, known := c.collectionOf(call.Call.Args[0])
+		if !known {
+			t.Fatal("fixture lost the array backing")
+		}
+		storage := mutationTarget{address: address{root: function.Params[0]}}
+		point := instructionPoint(call)
+		work := workBudget(1)
+		c.work = &work
+		if !c.collectionMayReference(view, storage, point, make(map[ssa.Value]bool)) {
+			t.Fatal("a scan past the work limit proved disjointness")
+		}
+		c.resetWork()
+		if c.collectionMayReference(view, storage, point, make(map[ssa.Value]bool)) {
+			t.Fatal("the completed scan found a reference in an uninitialized array")
+		}
+		return
+	}
+	t.Fatal("fixture lost its call")
+}
+
 func TestMutationReachabilityAcrossJoins(t *testing.T) {
 	c, raw, invoke := mutationAcrossJoins(t)
 	if kind := c.callMutation(&invoke.Call, address{root: raw}, instructionPoint(invoke)); kind != mutationReadOnly {

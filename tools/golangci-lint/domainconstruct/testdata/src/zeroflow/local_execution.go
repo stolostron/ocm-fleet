@@ -71,6 +71,23 @@ func ClearAfterPublishingSlice(out *[]ID, valid ID) {
 	clear(private)
 }
 
+func CopyAfterPublishingSlice(out *[]ID, valid ID) {
+	values := []ID{valid}
+	*out = values
+	copy(values, []ID{""}) // want "copy source contains an empty zeroflow.ID"
+	copy(values, make([]ID, 0))
+	copy([]ID{valid}, []ID{""})
+}
+
+func AppendAfterPublishingSlice(out *[]ID, valid ID) {
+	values := []ID{valid, valid}
+	*out = values
+	_ = append(values[:1], "") // want "append argument is an empty zeroflow.ID"
+	_ = append(values[:1:1], "")
+	_ = append(values[:1], "", valid)
+	_ = append([]ID{valid, valid}[:1], "")
+}
+
 func DeferredDeleteChecksCapturedKey(values map[ID]bool, valid ID) {
 	defer delete(values, valid)
 	defer delete(values, ID("")) // want "argument is an empty zeroflow.ID"
