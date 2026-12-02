@@ -78,7 +78,7 @@ func NewCount(raw int) Count { return Count(raw) }
 func Observations(count Count, record Record, id *ID) {
 	_ = any(id)
 	_ = count == (3 + 4)
-	_ = count == (Count(1) + 2) // want "construct protection.Count through NewCount"
+	_ = count == Count(1) // want "construct protection.Count through NewCount"
 	switch count {
 	case (3):
 	}

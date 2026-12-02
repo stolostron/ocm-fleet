@@ -302,7 +302,7 @@ func (c *zeroChecker) lengthCoversViewSeen(length ssa.Value, view collectionView
 				return view.end >= 0 && bound.guaranteedEnd() >= view.end ||
 					bound.lengthBase == view.lengthBase && sameLength(bound.length, view.length)
 			}
-			if producer, result, ok := sliceProducer(call.Call.Args[0]); ok {
+			if producer, result, ok := resultProducer(call.Call.Args[0]); ok {
 				if fact := c.callContract(&producer.Call); fact != nil {
 					for _, bound := range fact.Lengths {
 						if bound.Result != result {
@@ -326,18 +326,6 @@ func (c *zeroChecker) lengthCoversViewSeen(length ssa.Value, view collectionView
 		}
 	}
 	return false
-}
-
-func sliceProducer(value ssa.Value) (*ssa.Call, int, bool) {
-	switch value := value.(type) {
-	case *ssa.Call:
-		return value, 0, true
-	case *ssa.Extract:
-		if call, ok := value.Tuple.(*ssa.Call); ok {
-			return call, value.Index, true
-		}
-	}
-	return nil, 0, false
 }
 
 func sameLength(first, second ssa.Value) bool {

@@ -167,16 +167,19 @@ bindings after the `if`.
 Switch and select clauses track bindings within each clause. A type switch can
 give a slice or map case variable the guard operand's owner. Ranging over a
 protected slice or map can bind its owner to a slice or map iteration value
-inside the loop body. Each specification in a local `var` group is bound before
-the next initializer is checked. A closure body sees the aliases present at
-the literal. Creating the closure preserves those bindings in the surrounding
-code. A direct call to a
-literal or a single-use local closure can rebind a captured descriptor when
-the body proves a straight-line replacement with fresh or protected storage.
+inside the loop body. An incoming owner remains possible after the range,
+including when the loop executes zero iterations. Each specification in a
+local `var` group is bound before the next initializer is checked. A closure
+body sees the aliases present at the literal. Creating the closure preserves
+those bindings in the surrounding code. A direct call to a literal or a single-use local
+closure can rebind a captured descriptor when the body proves a straight-line
+replacement with fresh or protected storage.
 Saving a pointer-receiver method value can implicitly take the address of a
-protected field and uses the same exposure check. Later assignments can establish new
+protected field and uses the same exposure check. Taking the address of a
+descriptor preserves its possible owner. Later assignments can establish new
 bindings. Slice and map conversions and assertions preserve the owner when
-they share the original storage. The owner check covers constrained slice
+they share the original storage. Pointer assertions preserve ownership when
+the boxed source identifies it. The owner check covers constrained slice
 views and exact generic pointers to protected arrays. A zero-capacity array
 view, a direct length or capacity observation, and copying scalar elements
 into another slice keep the array private. Converting a protected slice to a
@@ -192,15 +195,17 @@ A copy writes zero elements when either operand is provably empty. An empty
 A further slice of a zero-capacity view is still empty.
 Ownership checks use the supplied destination and source expressions. Copies
 and spread appends of pointer, slice, or map elements from protected storage
-can expose their mutable contents. Read-only slice views are allowed as inputs
-to `len` and as sources of scalar copies.
+can expose their mutable contents. An append that forces allocation can also
+expose references copied from its nonempty destination prefix. Read-only slice
+views are allowed as inputs to `len` and as sources of scalar copies.
 Simple generic helpers that convert a raw argument into a protected
-type are checked at their instantiated calls, including imported helpers.
-Retained conversions use their instantiated targets even when the final result
-has another type or is boxed into an interface. Field reads through conversions
-between structs with the same layout and fixed reads from array literals retain
-their sources. Tuple call results keep their sources through assignments and
-`var` declarations. The call's argument expressions are checked independently.
+type or return a nonzero struct literal of a type parameter are checked at
+their instantiated calls, including imported helpers. Retained conversions and
+literals use their instantiated targets even when the final result has another
+type or is boxed into an interface. Field reads through conversions between
+structs with the same layout and fixed reads from array literals retain their
+sources. Tuple call results keep their sources through assignments and `var`
+declarations. The call's argument expressions are checked independently.
 The checks include conversions returned on a known failure or absence path.
 Calls to approved constructors remain ordinary Go calls; the checker does not
 prove their validation logic correct.
@@ -312,21 +317,25 @@ through an embedded pointer is addressable even when the outer value is passed
 by value. A concrete value boxed in an interface is unaddressable. A boxed
 pointer still allows the encoder to use the pointee's pointer hook. A visible
 field promoted from a protected embedded value also requires that owner's codec.
+Default JSON decoding rejects promoted fields that would bypass the protected
+embedded value's decoder. A decoder on the envelope controls its field selection.
 An explicit promoted method call checks the selected receiver. Default field
 selection follows the encoder's breadth-first embedding and tag rules when the
 traversal completes within its budget. Boxed payloads in package initializers
 and their closures are checked alongside function bodies. Field selectors and
 constant array indexes can retain boxed payloads when the stored value is known.
-This includes values assigned to slots in a recognized fresh slice result.
+This includes values assigned to slots in a recognized fresh slice result or
+written through a slice parameter.
 Conversion between interface types also preserves a known concrete payload.
 
 Decoder destinations accept zero output storage. A parameter selected for both
-encoding and decoding must already be valid. Native SQL `Scan` into `*any`
-replaces the current interface payload with the column value. After the error
-is checked, the analyzer trusts a successfully decoded native root and its required
-members when the runtime destination establishes the tracked type's policy and
-the outputs considered together preserve it. A variadic slot can establish
-initialization when it lies within the guaranteed argument length. A possible
+encoding and decoding must already be valid. Native SQL `Scan` into a pointer
+to an empty interface, including a defined empty interface, replaces the
+current payload with the column value. After the error is checked, the analyzer
+trusts a successfully decoded native root and its required members when the
+runtime destination establishes the tracked type's policy and the outputs
+considered together preserve it. A variadic slot can establish initialization
+when it lies within the guaranteed argument length. A possible
 slot in a known backing range can still invalidate an earlier value when
 the spread length varies. Later field writes can invalidate an earlier
 whole-value decode proof. Merged destinations can establish that proof when
@@ -666,8 +675,10 @@ A reachable conditional write of a known zero can
 make a value possibly zero. Map lookups, channel receives, and comma-ok type
 assertions need their successful `ok` check when they can otherwise introduce
 an invalid zero. An `ok` check establishes presence for map lookups and open
-channel receives. An assertion to a raw type still needs a validity check
-before conversion to a domain type, including at a constructor's return.
+channel receives. A known type mismatch in a comma-ok assertion contributes
+the zero of the asserted type. An assertion to a raw type still needs a
+validity check before conversion to a domain type, including at a constructor's
+return.
 
 A checked or forwarded error can retain its original result guard through local
 branch merges. For example, `if err != nil { err = fmt.Errorf("lookup: %w", err) }`
@@ -695,14 +706,14 @@ and complete sequential fills using `range` or an
 index from zero to the length. A fill must assign every element on every back
 edge; a `continue` that skips an assignment or a `break` does not establish that
 contract. A complete fill also requires stable backing storage. Channels and
-recognized synchronization operations, including `sync.Once.Do`, successful
-mutex lock attempts, atomic loads, and read-modify-write operations, can hand
-control to another owner after a view has been published. Publication includes a
-helper that stores the view in a
-global or an insertion as a key or value into a map that can be global or
-borrowed. The same sharing evidence can invalidate earlier writes to collection
-slots, a guarded read, pre-handoff `errors.Join` contents, and an iterator flag's
-earlier initialization. Later writes can reestablish validity in slots they
+recognized synchronization operations, including `sync.Once.Do`, `sync.Map.Load`,
+successful mutex lock attempts, atomic loads, and atomic read-modify-write
+operations, can hand control to another owner after a view has been published.
+Publication includes a helper that stores the view in a global or an insertion
+as a key or value into a map that can be global or borrowed. The same sharing
+evidence can invalidate earlier writes to collection slots, a guarded read,
+pre-handoff `errors.Join` contents, and an iterator flag's earlier
+initialization. Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
 by a copy or clear. A guard that establishes a nil or zero-length destination
 proves that a copy or clear writes nothing. A clear contributes a zero proof
@@ -713,9 +724,11 @@ A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
 prefix written by every feasible source. This covers direct branch joins and
-summarized slice allocations. A field written by a copy or by append into spare
-capacity is traced to its source at the write. A dynamic append bound can
-still leave spare capacity and possibly overwrite the original slice.
+summarized slice allocations. A shifted copy with unresolved offset can
+contribute a possible zero from the reachable source range. A field written by
+a copy or by append into spare capacity is traced to its source at the write.
+A dynamic append bound can leave spare capacity and possibly overwrite the
+original slice.
 A full slice with equal high and maximum bounds leaves no spare capacity.
 An append with an uncertain source length can also write into available spare
 capacity. When reuse and allocation are both possible, the checker observes
@@ -726,26 +739,28 @@ An allocating append provides a minimum capacity equal to its result length.
 A subsequent append into a shortened view can therefore prove an overwrite,
 even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
-is observed at the use. The destination bounds which source slots can transfer
-a reference in a copy, including when the source length varies. When an append
-allocates, the checker observes the copied references at the append and follows
-them at their later use.
+is observed at the use. Known source and destination bounds limit which slots
+can transfer a reference. A copy can still transfer references when both
+lengths are unknown. When an append allocates, the checker observes the copied
+references at the append and follows them at their later use.
 Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
 assertions, local map lookups, and local channel receives preserve that
-reachability, including sends and receives in `select` cases. Local lookups and
-receives also consider earlier direct calls that took the container and the reference.
+reachability, including sends and receives in `select` cases and through
+directional channel aliases. Local lookups and receives also consider earlier
+direct calls that took the container and the reference.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.
-Collection reads also check the field written at a dynamic index. A store through a
-branch-selected pointer checks the assigned value when an incoming address
-can refer to caller-owned storage. Collection history accounts for possible
-invalid stores through resolved alternatives of an element address.
-An indexed store through a global slice header checks the assigned value
-even when the backing allocation is unknown.
-Stores and collection builtins treat a slice result as fresh once its allocation
-and successful return are established.
+Collection reads also check the field written at a dynamic index. A read through
+a read-only pointer merge can inspect the selected pointee at the load. A store
+through a branch-selected pointer checks the assigned value when an incoming
+address can refer to caller-owned storage. Collection history accounts for
+possible invalid stores through resolved alternatives of an element address.
+Stores through a pointer loaded from a parameter or global slot check the
+assigned value, as do indexed stores through a global slice header.
+Stores treat a pointer or slice result as fresh once its allocation and
+successful return are established. Collection builtins use the same slice proof.
 Parsing each element and checking its error before continuing is supported, including
 assigning the result to its slot before checking the error.
 Map writes check both keys and values; missing reads still need `ok` when zero

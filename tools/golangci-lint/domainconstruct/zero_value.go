@@ -165,6 +165,9 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 				location.path = append(location.path, path...)
 				return c.memoryAtProblem(location, t, instructionPoint(value), point, context, seen, make(map[memoryVisit]bool))
 			}
+			if merge, ok := value.X.(*ssa.Phi); ok {
+				return c.mergedPointerRead(merge, path, t, instructionPoint(value), point, context, seen)
+			}
 			if _, array := value.Type().Underlying().(*types.Array); array {
 				if view, ok := c.collectionOf(value); ok {
 					// The array load copies the elements at this instruction.
@@ -223,6 +226,45 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 	return nil
 }
 
+// Read each directly resolved pointee at the load, after possible later writes.
+func (c *zeroChecker) mergedPointerRead(merge *ssa.Phi, path []int, t types.Type, read, use flowPoint, context flowContext, seen map[valueVisit]bool) *zeroProblem {
+	// Each pointee history can resolve its own writes. A store through the
+	// merge would require tracking which target the store selected.
+	for _, reference := range *merge.Referrers() {
+		if !c.work.take() {
+			return nil
+		}
+		switch reference := reference.(type) {
+		case *ssa.DebugRef:
+			continue
+		case *ssa.UnOp:
+			if reference.Op == token.MUL {
+				continue
+			}
+		}
+		return nil
+	}
+	var alternatives zeroAlternatives
+	for index, incoming := range merge.Edges {
+		if !c.work.take() {
+			return alternatives.problem().uncertain()
+		}
+		edge := c.edgeContext(context, merge.Block(), index)
+		if !edge.possible {
+			continue
+		}
+		var problem *zeroProblem
+		if location, known := c.collectionAddress(incoming); known {
+			location.path = append(location.path, path...)
+			problem = c.memoryAtProblem(location, t, read, use, edge, seen, make(map[memoryVisit]bool))
+		}
+		if alternatives.add(problem) {
+			break
+		}
+	}
+	return alternatives.problem().step("branch", merge.Pos(), "merge pointers from incoming branches")
+}
+
 func (c *zeroChecker) assertedProblem(result ssa.Value, assertion *ssa.TypeAssert, path []int, t types.Type, point flowPoint, context flowContext, seen map[valueVisit]bool) *zeroProblem {
 	boxed := assertion.X
 	for {
@@ -232,8 +274,21 @@ func (c *zeroChecker) assertedProblem(result ssa.Value, assertion *ssa.TypeAsser
 		}
 		boxed = change.X
 	}
-	if concrete, ok := boxed.(*ssa.MakeInterface); ok && types.Identical(concrete.X.Type(), assertion.AssertedType) {
-		return c.problem(concrete.X, path, t, point, context, seen)
+	if concrete, ok := boxed.(*ssa.MakeInterface); ok {
+		if types.Identical(concrete.X.Type(), assertion.AssertedType) {
+			return c.problem(concrete.X, path, t, point, context, seen)
+		}
+		// A generic body can compare types whose identity depends on the
+		// instantiation.
+		if assertion.Parent().TypeParams().Len() == 0 {
+			if asserted, ok := assertion.AssertedType.Underlying().(*types.Interface); ok && types.Implements(concrete.X.Type(), asserted) {
+				return c.problem(concrete.X, path, concrete.X.Type(), point, context, seen)
+			}
+			if assertion.CommaOk {
+				return c.zeroType(t, "", context.use)
+			}
+			return nil // A failed single-result assertion has no value.
+		}
 	}
 	if problem := c.rawValueProblem(result, path, t, point, context.use); problem != nil {
 		return problem

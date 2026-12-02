@@ -65,14 +65,31 @@ type boxedRecord struct{ value any } // want boxedRecord:"requires constructors"
 
 func newBoxedRecord(value any) boxedRecord { return boxedRecord{value: value} }
 
-func WriteAliasFromSingleAssertion(record boxedRecord, independent any) {
+func WriteAliasFromSingleSliceAssertion(record boxedRecord) {
 	record.value.([]int)[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
-	delete(record.value.(map[int]int), 0) // want "modify protection.boxedRecord through newBoxedRecord"
 	items := record.value.([]int)
 	items[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
+}
+
+func WriteAliasFromSingleMapAssertion(record boxedRecord) {
+	delete(record.value.(map[int]int), 0) // want "modify protection.boxedRecord through newBoxedRecord"
+}
+
+func WriteIndependentAssertedSlice(independent any) {
 	independent.([]int)[0] = 7
+}
+
+func WriteCopiedAssertedArray(record boxedRecord) {
 	array := record.value.([1]int)
 	array[0] = 7
+}
+
+func ReturnAssertedPointer(record LinkedRecord) *int {
+	return any(record.value).(*int) // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
+func ReturnIndependentAssertedPointer(value int) *int {
+	return any(&value).(*int)
 }
 
 func WriteAliasFromCheckedFieldAssertion(record boxedRecord) {
@@ -126,6 +143,29 @@ func WriteAliasFromRange(record LinkedRecord, independent [][]int) {
 		list = []int{1}
 		list[0] = 7
 	}
+}
+
+func WriteAliasAfterRange(record Record, count int) {
+	items := record.items
+	for range count {
+		items = []int{1}
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+	items = []int{1}
+	items[0] = 7
+}
+
+//domain:constructors newAddressedAliasRecord
+type addressedAliasRecord struct{ items []int } // want addressedAliasRecord:"requires constructors"
+
+func newAddressedAliasRecord(record addressedAliasRecord, replace bool) func() {
+	items := record.items
+	_ = &items
+	if replace {
+		items = []int{1}
+		return func() { items[0] = 7 }
+	}
+	return func() { items[0] = 7 } // want "modify protection.addressedAliasRecord through newAddressedAliasRecord"
 }
 
 func WriteAliasInsideSwitch(record Record, ready bool) {

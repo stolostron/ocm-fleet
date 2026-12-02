@@ -196,7 +196,7 @@ func (c *zeroChecker) sourceSliceView(call *ssa.Call, result int, value ssa.Valu
 		return collectionView{}, false
 	}
 	view, known := c.sliceSourceView(source, call, value, slice, context)
-	if !known || c.sliceResultChecked(call, result, context) {
+	if !known || c.resultStatusesChecked(call, result, context) {
 		return view, known
 	}
 	// A successful result's allocation may have a different length and
@@ -209,7 +209,7 @@ func (c *zeroChecker) sourceSliceView(call *ssa.Call, result int, value ssa.Valu
 	return view, true
 }
 
-func (c *zeroChecker) sliceResultChecked(call *ssa.Call, result int, context flowContext) bool {
+func (c *zeroChecker) resultStatusesChecked(call *ssa.Call, result int, context flowContext) bool {
 	results := call.Call.Signature().Results()
 	if results.Len() < 2 {
 		return true
@@ -318,17 +318,23 @@ func callResultValue(call *ssa.Call, result int) ssa.Value {
 }
 
 func (c *zeroChecker) rootSource(root ssa.Value) (valueSource, *ssa.Call, int, bool) {
-	switch root := root.(type) {
-	case *ssa.Call:
-		source, known := c.resultSource(&root.Call, 0)
-		return source, root, 0, known
-	case *ssa.Extract:
-		if call, ok := root.Tuple.(*ssa.Call); ok {
-			source, known := c.resultSource(&call.Call, root.Index)
-			return source, call, root.Index, known
-		}
+	if call, result, ok := resultProducer(root); ok {
+		source, known := c.resultSource(&call.Call, result)
+		return source, call, result, known
 	}
 	return valueSource{}, nil, 0, false
+}
+
+func resultProducer(value ssa.Value) (*ssa.Call, int, bool) {
+	switch value := value.(type) {
+	case *ssa.Call:
+		return value, 0, true
+	case *ssa.Extract:
+		if call, ok := value.Tuple.(*ssa.Call); ok {
+			return call, value.Index, true
+		}
+	}
+	return nil, 0, false
 }
 
 func (c *zeroChecker) pointeeSourceProblem(source valueSource, call *ssa.Call, result int, path []int, t types.Type, point flowPoint, context flowContext, seen map[valueVisit]bool) *zeroProblem {

@@ -93,6 +93,36 @@ func ReadPrivateAfterOnce(raw string, once *sync.Once, valid ID) ID {
 	return ID(raw)
 }
 
+func ReadSharedAfterMapLoad(raw string, valid ID) ID {
+	var ready sync.Map
+	go func() {
+		for {
+			if _, started := ready.Load("start"); started {
+				break
+			}
+		}
+		raw = ""
+		ready.Store("done", true)
+	}()
+	if raw == "" {
+		ready.Store("start", true)
+		return valid
+	}
+	ready.Store("start", true)
+	if _, complete := ready.Load("done"); complete {
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func ReadPrivateAfterMapLoad(raw string, ready *sync.Map, valid ID) ID {
+	if raw == "" {
+		return valid
+	}
+	ready.Load("done")
+	return ID(raw)
+}
+
 func ReadSharedAfterTryLock(raw string, valid ID) ID {
 	var mutex sync.Mutex
 	mutex.Lock()

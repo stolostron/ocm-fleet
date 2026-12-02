@@ -50,6 +50,27 @@ func ConstructionInGenericArgument(raw int, text string, known exactText) {
 	_ = castCount[Count](exactText(text) == known, raw) // want "construct protection.Count through NewCount" "construct protection.exactText through newExactText"
 }
 
+//domain:constructors newLiteralRecord
+type literalRecord struct{ Value int } // want literalRecord:"requires constructors"
+
+func newLiteralRecord(value int) literalRecord { return literalRecord{Value: value} }
+
+func buildLiteral[T ~struct{ Value int }](value int) T { return T{Value: value} }
+
+func boxLiteral[T ~struct{ Value int }](value int) any { return buildLiteral[T](value) }
+
+func buildEmptyLiteral[T ~struct{ Value int }]() T { return T{} }
+
+func buildZeroLiteral[T ~struct{ Value int }]() T { return T{Value: 0} }
+
+func GenericLiteralConstruction(value int) {
+	_ = buildLiteral[literalRecord](value) // want "construct protection.literalRecord through newLiteralRecord"
+	_ = boxLiteral[literalRecord](value)   // want "construct protection.literalRecord through newLiteralRecord"
+	_ = buildLiteral[struct{ Value int }](value)
+	_ = buildEmptyLiteral[literalRecord]()
+	_ = buildZeroLiteral[literalRecord]()
+}
+
 func convertThroughArray[T ~int](raw int) T { return [1]T{T(raw)}[0] }
 
 func convertThroughKeyedArray[T ~int](raw int) T { return [2]T{1: T(raw)}[1] }

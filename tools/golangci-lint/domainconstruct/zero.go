@@ -183,7 +183,7 @@ func runZero(pass *analysis.Pass) (any, error) {
 		return nil, nil // Interfaces alone cannot introduce an enrolled domain type.
 	}
 	input := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
-	c.indexStores(input.SrcFuncs)
+	c.indexStores(input.SrcFuncs, false)
 	for _, function := range input.SrcFuncs {
 		for _, block := range function.Blocks {
 			c.resetWork()
@@ -279,13 +279,15 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 			if !c.freshStorageAt(address.root, context) {
 				check(instruction.Val, "assignment", wholeValue, 0)
 			}
-		} else if globalSliceElement(instruction.Addr) {
-			check(instruction.Val, "assignment", wholeValue, 0)
-		} else if phi, ok := instruction.Addr.(*ssa.Phi); ok && c.interestingType(instruction.Val.Type()) {
-			for _, incoming := range phi.Edges {
-				if address, known := c.collectionAddress(incoming); !known || !c.freshStorageAt(address.root, context) {
-					check(instruction.Val, "assignment", wholeValue, 0)
-					break
+		} else if c.interestingType(instruction.Val.Type()) {
+			if globalSliceElement(instruction.Addr) || c.pointerLoadedFromBorrowedSlot(instruction.Addr) {
+				check(instruction.Val, "assignment", wholeValue, 0)
+			} else if phi, ok := instruction.Addr.(*ssa.Phi); ok {
+				for _, incoming := range phi.Edges {
+					if address, known := c.collectionAddress(incoming); !known || !c.freshStorageAt(address.root, context) {
+						check(instruction.Val, "assignment", wholeValue, 0)
+						break
+					}
 				}
 			}
 		}

@@ -48,19 +48,22 @@ func (c *zeroChecker) checkYieldReturn(store *ssa.Store, point flowPoint, contex
 	if store.Parent().Synthetic != "range-over-func yield" || !c.returns[store.Pos()] {
 		return false
 	}
-	var results []ssa.Value
-	first := -1
-	for index, instruction := range point.block.Instrs {
-		if result, ok := instruction.(*ssa.Store); ok && result.Pos() == store.Pos() {
-			if first < 0 {
-				first = index
-			}
-			results = append(results, result.Val)
+	// The SSA builder evaluates and converts return operands before emitting
+	// the contiguous stores to the enclosing function's result slots.
+	if point.index > 0 {
+		if previous, ok := point.block.Instrs[point.index-1].(*ssa.Store); ok && previous.Pos() == store.Pos() {
+			return true
 		}
 	}
-	if first == point.index {
-		c.checkResults(results, point, context, store.Pos())
+	var results []ssa.Value
+	for _, instruction := range point.block.Instrs[point.index:] {
+		result, ok := instruction.(*ssa.Store)
+		if !ok || result.Pos() != store.Pos() {
+			break
+		}
+		results = append(results, result.Val)
 	}
+	c.checkResults(results, point, context, store.Pos())
 	return true
 }
 

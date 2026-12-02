@@ -29,14 +29,18 @@ func (c *checker) checkGenericConstruction(call *ast.CallExpr, ancestors []ast.N
 }
 
 func (c *checker) checkGenericSource(source valueSource, target types.Type, call *ast.CallExpr, function *types.Func, ancestors []ast.Node) bool {
+	constructsTarget := source.Kind == sourceConversion
+	if concrete := calledTypeArgument(c.pass.TypesInfo, call, source.ConstructionType); concrete != nil {
+		target = concrete
+		constructsTarget = true
+	}
 	if source.Kind == sourceConversion {
-		if concrete := calledTypeArgument(c.pass.TypesInfo, call, source.ConversionType); concrete != nil {
-			target = concrete
-		}
 		argument := source.Values[0]
 		if literalZeroConversion(argument, target) || c.genericIdentityConversion(argument, target, call) {
 			return true
 		}
+	}
+	if constructsTarget {
 		if p := c.policy(target); p != nil && !c.approved(p, ancestors) && !constructorCall(p, target, function) {
 			c.reportConstruction(call, p)
 			return false

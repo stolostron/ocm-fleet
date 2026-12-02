@@ -93,6 +93,15 @@ func ScanReplacesInterface(row *sql.Row, rows *sql.Rows, bad encodingvalues.Unsu
 	scanCustomInterface(&destination) // want "encodingvalues.Unsupported does not declare sql serialization"
 }
 
+type scanBox any
+
+func ScanReplacesDefinedInterface(row *sql.Row, rows *sql.Rows, bad encodingvalues.Unsupported) {
+	var destination scanBox = bad
+	row.Scan(&destination)
+	destination = bad
+	rows.Scan(&destination)
+}
+
 //domain:boundary sql decode=destination
 func scanCustomInterface(destination *any) error {
 	if scanner, ok := (*destination).(sql.Scanner); ok {
@@ -105,6 +114,92 @@ func scanCustomInterface(destination *any) error {
 func EncodeBoxedArrayElement(bad encodingvalues.Unsupported) {
 	json.Marshal(([1]any{bad})[0]) // want "does not declare json serialization"
 	json.Marshal(([2]any{bad, "plain"})[1])
+}
+
+func EncodeBorrowedSlice(values []any, bad encodingvalues.Unsupported) {
+	values[0] = bad
+	json.Marshal(values) // want "encodingvalues.Unsupported does not declare json serialization"
+	values[0] = "replacement"
+	json.Marshal(values)
+}
+
+//domain:constructors newEmbeddedName
+//domain:serialization json
+type embeddedName struct{ Name string }
+
+func newEmbeddedName(name string) embeddedName { return embeddedName{Name: name} }
+
+func (value embeddedName) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct{ Name string }{Name: value.Name})
+}
+
+func (value *embeddedName) UnmarshalJSON(data []byte) error {
+	var dto struct{ Name string }
+	if err := json.Unmarshal(data, &dto); err != nil {
+		return err
+	}
+	if dto.Name == "" {
+		return errors.New("missing name")
+	}
+	*value = newEmbeddedName(dto.Name)
+	return nil
+}
+
+//domain:constructors newEmbeddedCode
+//domain:serialization json
+type embeddedCode struct{ Code string }
+
+func newEmbeddedCode(code string) embeddedCode { return embeddedCode{Code: code} }
+
+func (value embeddedCode) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct{ Code string }{Code: value.Code})
+}
+
+func (value *embeddedCode) UnmarshalJSON(data []byte) error {
+	var dto struct{ Code string }
+	if err := json.Unmarshal(data, &dto); err != nil {
+		return err
+	}
+	if dto.Code == "" {
+		return errors.New("missing code")
+	}
+	*value = newEmbeddedCode(dto.Code)
+	return nil
+}
+
+type defaultEmbeddedEnvelope struct {
+	embeddedName
+	embeddedCode
+}
+
+func DecodeThroughProtectedEmbeddedField(data []byte, envelope *defaultEmbeddedEnvelope) error {
+	json.Marshal(envelope)
+	return json.Unmarshal(data, envelope) // want "embeddedName.*default JSON decoding can bypass the decoder"
+}
+
+func DecodeThroughNamedField(data []byte, envelope *struct{ Name embeddedName }) error {
+	return json.Unmarshal(data, envelope)
+}
+
+type checkedEmbeddedEnvelope struct {
+	embeddedName
+	embeddedCode
+}
+
+func (envelope *checkedEmbeddedEnvelope) UnmarshalJSON(data []byte) error {
+	var dto struct {
+		Name embeddedName
+		Code embeddedCode
+	}
+	if err := json.Unmarshal(data, &dto); err != nil {
+		return err
+	}
+	*envelope = checkedEmbeddedEnvelope{embeddedName: dto.Name, embeddedCode: dto.Code}
+	return nil
+}
+
+func DecodeThroughEnvelopeDecoder(data []byte, envelope *checkedEmbeddedEnvelope) error {
+	return json.Unmarshal(data, envelope)
 }
 
 func EncodeStoredGenericSliceResult(bad encodingvalues.Unsupported) {

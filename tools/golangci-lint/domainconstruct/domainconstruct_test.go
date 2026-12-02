@@ -20,3 +20,28 @@ func TestConstruction(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminatedBranchWithTrailingEmptyStatement(t *testing.T) {
+	source := `package alias
+
+//domain:constructors NewRecord
+type Record struct{ items []int } // want Record:"requires constructors"
+
+func NewRecord() Record { return Record{items: []int{1}} }
+
+func WriteAfterBranch(record Record, stop bool) {
+	items := []int{1}
+	if stop {
+		items = record.items
+		return; ;
+	}
+	items[0] = 7
+}
+`
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"alias/alias.go": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	analysistest.Run(t, dir, domainconstruct.Analyzer, "alias")
+}

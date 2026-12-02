@@ -249,6 +249,16 @@ func IteratorFailureClearedAtExit(values iter.Seq[bool], valid ID) (id ID, err e
 	return valid, nil
 }
 
+func IteratorReturnTuple(values iter.Seq[bool], valid ID) (ID, ID, error) {
+	for ready := range values {
+		if ready {
+			return valid, "", nil // want "return produces an empty zeroflow.ID"
+		}
+		return "", "", errors.New("not ready")
+	}
+	return valid, valid, nil
+}
+
 func setIteratorFlag(flag *bool) { *flag = true }
 
 func IteratorFlagWrittenIndirectly(values iter.Seq[ID], skip bool, use func(ID)) {

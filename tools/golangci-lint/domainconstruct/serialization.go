@@ -261,6 +261,12 @@ func (c *serializationChecker) checkType(operand encodingOperand, t types.Type) 
 				problem.typ, problem.path)
 			return
 		}
+		if problem.reason == "json-promoted-decoder" {
+			c.report(operand.node, "unsupported-codec", operand.operation, problem.reason,
+				fmt.Sprintf("%sdefault JSON decoding can bypass the decoder of embedded %s", path, typeName(problem.typ)),
+				problem.typ, problem.path)
+			return
+		}
 		if problem.reason == "json-byte-slice" {
 			c.report(operand.node, "unsupported-codec", operand.operation, problem.reason,
 				fmt.Sprintf("%sdefault JSON decoding can bypass %s validation for base64 slice values; use a checked slice decoder", path, typeName(problem.typ)),
@@ -366,7 +372,7 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 			return nil
 		}
 		for selected := range c.jsonShape.fields(t, operand.use.json()) {
-			if problem := c.promotedCodecProblem(shape, selected, codec); problem != nil {
+			if problem := c.promotedCodecProblem(shape, selected, operand); problem != nil {
 				return problem
 			}
 			field := operand
@@ -441,13 +447,18 @@ func isDefinedPointer(t types.Type) bool {
 	return pointer && !ordinary
 }
 
-func (c *serializationChecker) promotedCodecProblem(shape *types.Struct, selected structField, codec string) *serializationProblem {
+func (c *serializationChecker) promotedCodecProblem(shape *types.Struct, selected structField, operand encodingOperand) *serializationProblem {
 	var path string
 	for _, index := range selected.indices[:len(selected.indices)-1] {
 		field := shape.Field(index)
 		path = fieldPath(path, field.Name())
-		if p := c.policies.lookup(field.Type()); p != nil && !p.supports(codec) {
-			return &serializationProblem{typ: field.Type(), path: path, codec: codec}
+		if p := c.policies.lookup(field.Type()); p != nil {
+			if !p.supports(operand.codec) {
+				return &serializationProblem{typ: field.Type(), path: path, codec: operand.codec}
+			}
+			if operand.defaultJSONDecode {
+				return &serializationProblem{typ: field.Type(), path: path, codec: operand.codec, reason: "json-promoted-decoder"}
+			}
 		}
 		shape = compositeShape(field.Type()).(*types.Struct)
 	}

@@ -347,6 +347,26 @@ func IndirectZero[T any]() T { return *new(T) }
 
 func FreshPointer[T any]() *T { return new(T) }
 
+func allocateOrBorrowPointer[T any](allocate bool, fallback *T) (*T, error) {
+	if allocate {
+		return new(T), nil
+	}
+	return fallback, errors.New("did not allocate")
+}
+
+func StoreThroughUncheckedPointer(allocate bool, fallback *ID) {
+	value, _ := allocateOrBorrowPointer(allocate, fallback)
+	*value = "" // want "assignment stores an empty zeroflow.ID"
+}
+
+func StoreThroughCheckedFreshPointer(allocate bool, fallback *ID) {
+	value, err := allocateOrBorrowPointer(allocate, fallback)
+	if err != nil {
+		return
+	}
+	*value = ""
+}
+
 func FreshSlice[T any](size int) []T { return make([]T, size) }
 
 func Identity[T any](value T) T { return value }

@@ -33,6 +33,8 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 			}
 			if c.appendMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors)
+			} else if len(call.Args) > 1 && !c.emptyTransferOperand(call.Args[0]) {
+				c.checkTransferredReferences(call.Args[0], ancestors, "append")
 			}
 			if call.Ellipsis.IsValid() {
 				c.checkTransferredReferences(call.Args[1], ancestors, "append")
@@ -156,7 +158,7 @@ func (c *checker) emptyTransferOperand(value ast.Expr) bool {
 			return true
 		}
 	}
-	return c.isZero(value)
+	return isZeroExpression(c.pass.TypesInfo, value)
 }
 
 func (c *checker) constantMakeLength(call *ast.CallExpr) constant.Value {
@@ -195,7 +197,7 @@ func (c *checker) checkLiteralTransfers(literal *ast.CompositeLit, ancestors []a
 				c.checkTransfer(pair.Key, info.TypeOf(pair.Key), mapping.Key(), ancestors)
 			}
 		}
-		c.checkTransfer(value, info.TypeOf(value), c.literalElementType(shape, element, index), ancestors)
+		c.checkTransfer(value, info.TypeOf(value), literalElementType(info, shape, element, index), ancestors)
 	}
 }
 
@@ -297,8 +299,11 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 
 // The syntax names the asserted type in both single-result and comma-ok forms.
 func (c *checker) assertedStorageBase(assertion *ast.TypeAssertExpr) ast.Expr {
-	if assertion.Type != nil && isSliceOrMap(c.pass.TypesInfo.TypeOf(assertion.Type)) {
-		return c.boxedStorageBase(assertion.X)
+	if assertion.Type != nil {
+		switch operandUnderlying(c.pass.TypesInfo.TypeOf(assertion.Type)).(type) {
+		case *types.Pointer, *types.Slice, *types.Map:
+			return c.boxedStorageBase(assertion.X)
+		}
 	}
 	return nil
 }
@@ -432,7 +437,7 @@ func (c *checker) checkTransfer(value ast.Expr, source, target types.Type, ances
 	}
 	// Contextual scalar constants already carry the destination type. Here
 	// Go kept an unnamed representation while assigning it to a named type.
-	if _, named := types.Unalias(source).(*types.Named); !named && !c.isZero(value) && !c.approved(p, ancestors) {
+	if _, named := types.Unalias(source).(*types.Named); !named && !isZeroExpression(c.pass.TypesInfo, value) && !c.approved(p, ancestors) {
 		c.reportConstruction(value, p)
 	}
 }
@@ -458,11 +463,11 @@ func compositeShape(t types.Type) types.Type {
 	return shape
 }
 
-func (c *checker) literalElementType(shape types.Type, element ast.Expr, index int) types.Type {
+func literalElementType(info *types.Info, shape types.Type, element ast.Expr, index int) types.Type {
 	switch shape := shape.(type) {
 	case *types.Struct:
 		if pair, keyed := element.(*ast.KeyValueExpr); keyed {
-			return c.pass.TypesInfo.TypeOf(pair.Key)
+			return info.TypeOf(pair.Key)
 		}
 		return shape.Field(index).Type()
 	case *types.Slice:

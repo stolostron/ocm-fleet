@@ -341,6 +341,24 @@ func CopyEmptyBranchSource(valid ID, skip bool) []ID {
 	return destination
 }
 
+func CopyShiftedSource(valid ID, offset int) []ID {
+	destination := []ID{valid}
+	source := make([]ID, 2)
+	source[0] = valid
+	copy(destination, source[offset:offset][:1])
+	return destination // want "return may contain an empty zeroflow.ID at path \\[index\\]"
+}
+
+func CopyGuardedSourceOffset(valid ID, offset int) []ID {
+	destination := []ID{valid}
+	if offset != 0 {
+		return destination
+	}
+	source := []ID{valid, ""}
+	copy(destination, source[offset:offset][:1])
+	return destination
+}
+
 func eraseFirstString(values []*string) { *values[0] = "" }
 
 func ReturnAfterAppendCopiesReference(raw, other string) (ID, error) {
@@ -429,6 +447,28 @@ func ReturnAfterCopyingDisjointRuntimePrefix(raw, other string, length int) (ID,
 	copy(values, source[:length])
 	eraseFirstString(values)
 	return ID(raw), nil
+}
+
+func ReturnAfterCopyingVariableLengthReferences(raw string, valid ID, length int) ID {
+	source, destination := make([]*string, length), make([]*string, length)
+	source[0] = &raw
+	copy(destination, source)
+	if raw == "" {
+		return valid
+	}
+	eraseFirstString(destination)
+	return ID(raw) // want "return may produce an empty zeroflow.ID"
+}
+
+func ReturnAfterEmptyCopyOfVariableLengthReferences(raw, other string, valid ID, length int) ID {
+	source, destination := make([]*string, length), make([]*string, length)
+	source[0], destination[0] = &raw, &other
+	copy(destination[:0], source)
+	if raw == "" {
+		return valid
+	}
+	eraseFirstString(destination)
+	return ID(raw)
 }
 
 func pointerAndStatus(value *string) (*string, bool) { return value, true }

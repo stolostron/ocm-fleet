@@ -179,6 +179,12 @@ func BoxedAssertion() {
 	Accept(payload.(ID)) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
 }
 
+func FailedAssertionDiscardsBoxedValue() *ID {
+	var boxed any = ID("")
+	value, _ := boxed.(*ID)
+	return value
+}
+
 func PointerFailure() (*ID, error) { return new(ID), errors.New("failure") }
 
 func UncheckedPointerResult() {

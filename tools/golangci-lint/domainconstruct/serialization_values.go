@@ -40,7 +40,7 @@ func (c *serializationChecker) checkBoxedCalls() {
 	}
 	functions = append(functions, input.SrcFuncs...)
 	storage := &zeroChecker{pass: c.pass, policies: c.policies, contracts: c.contracts, locating: make(map[ssa.Value]bool), work: new(workBudget)}
-	storage.indexStores(functions)
+	storage.indexStores(functions, true)
 	for _, function := range functions {
 		for _, block := range function.Blocks {
 			for instructionIndex, instruction := range block.Instrs {
@@ -103,8 +103,10 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 	t := value.Type()
 	if operand.defaultSQLScan {
 		// Native Scan replaces the payload at a pointer to an empty interface.
-		if pointer, ok := t.Underlying().(*types.Pointer); ok && types.Identical(pointer.Elem(), types.Universe.Lookup("any").Type()) {
-			return
+		if pointer, ok := t.Underlying().(*types.Pointer); ok {
+			if destination, ok := pointer.Elem().Underlying().(*types.Interface); ok && destination.Empty() {
+				return
+			}
 		}
 	}
 	observation := boxedObservation{value, point}

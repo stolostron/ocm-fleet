@@ -103,7 +103,7 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		c.checkGenericConstruction(node, ancestors)
 	case *ast.CompositeLit:
 		if p := c.policy(c.pass.TypesInfo.TypeOf(node)); p != nil &&
-			!c.approved(p, ancestors) && !c.zeroCompositeContents(node) {
+			!c.approved(p, ancestors) && !zeroCompositeContents(c.pass.TypesInfo, node) {
 			c.reportConstruction(node, p)
 			return false
 		}
@@ -181,7 +181,7 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		if c.constantObservation(expr, ancestors) {
 			return true
 		}
-		if !c.isZero(expr) {
+		if !isZeroExpression(c.pass.TypesInfo, expr) {
 			c.reportConstruction(expr, p)
 			return false
 		}
@@ -260,11 +260,8 @@ func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node) bool {
 }
 
 func (c *checker) checkAddressExposure(expression, target ast.Expr, ancestors []ast.Node) bool {
+	// Taking a descriptor's address preserves its possible storage owner.
 	p := c.unapprovedOwner(target, ancestors)
-	if id, ok := ast.Unparen(target).(*ast.Ident); ok {
-		// The descriptor can now be reassigned through its address.
-		delete(c.storageAliases, c.localStorageVariable(id))
-	}
 	if p == nil {
 		return true
 	}
@@ -379,18 +376,18 @@ func (c *checker) constantObservation(expr ast.Expr, ancestors []ast.Node) bool 
 	return false
 }
 
-func (c *checker) isZero(expr ast.Expr) bool {
+func isZeroExpression(info *types.Info, expr ast.Expr) bool {
 	expr = ast.Unparen(expr)
 	if literal, ok := expr.(*ast.CompositeLit); ok {
-		_, address := c.pass.TypesInfo.TypeOf(literal).Underlying().(*types.Pointer)
-		return !address && c.zeroCompositeContents(literal)
+		_, address := info.TypeOf(literal).Underlying().(*types.Pointer)
+		return !address && zeroCompositeContents(info, literal)
 	}
-	value := c.pass.TypesInfo.Types[expr]
+	value := info.Types[expr]
 	return value.IsNil() || constantZero(value.Value)
 }
 
 func (c *checker) isZeroConversion(call *ast.CallExpr, target types.Type) bool {
-	if c.isZero(call) {
+	if isZeroExpression(c.pass.TypesInfo, call) {
 		return true
 	}
 	if _, generic := types.Unalias(c.pass.TypesInfo.TypeOf(call)).(*types.TypeParam); !generic {
@@ -403,8 +400,8 @@ func (c *checker) isZeroConversion(call *ast.CallExpr, target types.Type) bool {
 	return ok && constantZero(value) && (scalar.Kind() != types.String || value.Kind() == constant.String)
 }
 
-func (c *checker) zeroCompositeContents(literal *ast.CompositeLit) bool {
-	shape := compositeShape(c.pass.TypesInfo.TypeOf(literal))
+func zeroCompositeContents(info *types.Info, literal *ast.CompositeLit) bool {
+	shape := compositeShape(info.TypeOf(literal))
 	switch shape.(type) {
 	case *types.Array, *types.Struct:
 		for index, element := range literal.Elts {
@@ -412,7 +409,7 @@ func (c *checker) zeroCompositeContents(literal *ast.CompositeLit) bool {
 			if pair, keyed := element.(*ast.KeyValueExpr); keyed {
 				value = pair.Value
 			}
-			if !c.isZero(value) || boxedByConversion(c.pass.TypesInfo.TypeOf(value), c.literalElementType(shape, element, index)) {
+			if !isZeroExpression(info, value) || boxedByConversion(info.TypeOf(value), literalElementType(info, shape, element, index)) {
 				return false
 			}
 		}

@@ -96,6 +96,32 @@ func MutationThroughChannelReceive(raw string, valid ID) ID {
 	return valid
 }
 
+func MutationThroughDirectionalChannel(raw string, valid ID) ID {
+	values := make(chan *string, 1)
+	var send chan<- *string = values
+	send <- &raw
+	var receive <-chan *string = values
+	target := <-receive
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughDisjointDirectionalChannel(raw *string, other string, valid ID) ID {
+	values := make(chan *string, 1)
+	var send chan<- *string = values
+	send <- &other
+	var receive <-chan *string = values
+	target := <-receive
+	if *raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(*raw)
+	}
+	return valid
+}
+
 func MutationThroughCheckedChannelReceive(raw string, valid ID) ID {
 	values := make(chan *string, 1)
 	values <- &raw
@@ -209,6 +235,35 @@ func StoreThroughMergedBorrowedPointers(first, second *ID, choose bool) {
 		destination = second
 	}
 	*destination = "" // want "assignment stores an empty zeroflow.ID"
+}
+
+func StoreThroughLoadedParameterPointer(pp **ID) {
+	**pp = "" // want "assignment stores an empty zeroflow.ID"
+}
+
+func ReadThroughMergedPointer(valid ID, choose bool) ID {
+	target := new(ID)
+	if choose {
+		target = &valid
+	}
+	return *target // want "return may produce an empty zeroflow.ID"
+}
+
+func ReadThroughMergedValidPointers(first, second ID, choose bool) ID {
+	target := &first
+	if choose {
+		target = &second
+	}
+	return *target
+}
+
+func ReadAfterRepairThroughMergedPointer(valid ID, choose bool) ID {
+	target := new(ID)
+	if choose {
+		target = &valid
+	}
+	*target = valid
+	return *target
 }
 
 func StoreThroughMergedPrivatePointers(choose bool) {

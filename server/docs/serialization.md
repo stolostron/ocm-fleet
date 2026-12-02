@@ -81,8 +81,10 @@ to hydration, use it on trusted serialized state.
 Use value receivers for encoding methods so values in interfaces and maps can
 be encoded. Check for missing required data on decode. JSON `null` can bypass
 a text decoder, and a SQL scanner can succeed without assigning a value.
-Translate Go optional values, including `Optional[T]`, into raw nullable
-fields or optional pointers in the serialized representation.
+Translate Go optional values, including `Optional[T]`, into boundary DTO
+fields. A raw nullable field or optional pointer can represent absence when
+every present payload is nonnil. When `Optional[*T]` can be present with a nil
+payload, encode presence explicitly so restoration preserves both states.
 Use plain string keys in JSON maps. JSON writes a defined string key's
 underlying text and can invoke its text decoder when reading it back.
 

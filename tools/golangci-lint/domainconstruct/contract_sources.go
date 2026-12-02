@@ -33,14 +33,14 @@ type resultSource struct {
 }
 
 type valueSource struct {
-	Kind            sourceKind
-	Parameter       int // -1 is the receiver.
-	Path            []int
-	Values          []valueSource
-	Length          sourceLength
-	ZeroKind        constant.Kind
-	ConversionType  int // One-based function type parameter of the target.
-	PreservesFields bool
+	Kind             sourceKind
+	Parameter        int // -1 is the receiver.
+	Path             []int
+	Values           []valueSource
+	Length           sourceLength
+	ZeroKind         constant.Kind
+	ConstructionType int // One-based function type parameter of a conversion or literal target.
+	PreservesFields  bool
 }
 
 type sourceLength struct {
@@ -497,7 +497,9 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 			return valueSource{Kind: sourcePointer, Values: []valueSource{e.expression(expression.X, state)}}
 		}
 	case *ast.CompositeLit:
-		if structure, ok := e.builder.pass.TypesInfo.TypeOf(expression).Underlying().(*types.Struct); ok {
+		info := e.builder.pass.TypesInfo
+		target := info.TypeOf(expression)
+		if structure, ok := operandUnderlying(target).(*types.Struct); ok {
 			count := workBudget(structure.NumFields())
 			if count > e.work {
 				e.complete = false
@@ -510,7 +512,7 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 			}
 			for index, element := range expression.Elts {
 				if keyed, ok := element.(*ast.KeyValueExpr); ok {
-					field := expressionObject(e.builder.pass.TypesInfo, keyed.Key)
+					field := expressionObject(info, keyed.Key)
 					for position := range structure.NumFields() {
 						if !e.work.take() {
 							e.complete = false
@@ -524,9 +526,13 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 					fields[index] = e.expression(element, state)
 				}
 			}
-			return valueSource{Kind: sourceFields, Values: fields}
+			source := valueSource{Kind: sourceFields, Values: fields}
+			if index := declaredTypeParameter(target, e.signature); index != 0 && !zeroCompositeContents(info, expression) {
+				source.ConstructionType = index
+			}
+			return source
 		}
-		if _, array := e.builder.pass.TypesInfo.TypeOf(expression).Underlying().(*types.Array); array && len(expression.Elts) == 0 {
+		if _, array := target.Underlying().(*types.Array); array && len(expression.Elts) == 0 {
 			return valueSource{Kind: sourceZero}
 		}
 	case *ast.CallExpr:
@@ -583,10 +589,10 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 		}
 		structure, structTarget := target.Underlying().(*types.Struct)
 		return valueSource{
-			Kind:            sourceConversion,
-			Values:          []valueSource{e.expression(call.Args[0], state)},
-			ConversionType:  declaredTypeParameter(target, e.signature),
-			PreservesFields: structTarget && types.IdenticalIgnoreTags(structure, operand.Underlying()),
+			Kind:             sourceConversion,
+			Values:           []valueSource{e.expression(call.Args[0], state)},
+			ConstructionType: declaredTypeParameter(target, e.signature),
+			PreservesFields:  structTarget && types.IdenticalIgnoreTags(structure, operand.Underlying()),
 		}
 	}
 	if builtin, ok := expressionObject(e.builder.pass.TypesInfo, call.Fun).(*types.Builtin); ok {
@@ -747,8 +753,8 @@ func substituteSource(source valueSource, parameter func(int) valueSource, typeP
 		}
 		source.Values[index] = bound
 	}
-	if source.ConversionType != 0 {
-		source.ConversionType = typeParameter(source.ConversionType)
+	if source.ConstructionType != 0 {
+		source.ConstructionType = typeParameter(source.ConstructionType)
 	}
 	if source.Kind == sourceSlice && source.Length.Parameter >= 0 {
 		argument := parameter(source.Length.Parameter)

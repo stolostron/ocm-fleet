@@ -190,11 +190,9 @@ func (c *zeroChecker) freshStorageAt(root ssa.Value, context flowContext) bool {
 	if !c.hasFreshStorageSource(root) {
 		return false
 	}
-	if call, result, ok := sliceProducer(root); ok {
-		if _, slice := root.Type().Underlying().(*types.Slice); slice {
-			// An inferred source can describe only the successful result.
-			return c.sliceResultChecked(call, result, context)
-		}
+	if call, result, ok := resultProducer(root); ok {
+		// An inferred source can describe only the successful result.
+		return c.resultStatusesChecked(call, result, context)
 	}
 	return true
 }
@@ -700,7 +698,7 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 						destination = boundedView(destination, context)
 						if source, ok := c.collectionOfIn(common.Args[1], context); ok {
 							source = boundedView(source, context)
-							if destination.dynamicStart || source.dynamicStart {
+							if destination.dynamicStart {
 								continue
 							}
 							writes := copyWriteView(destination, source)
@@ -716,6 +714,10 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 									problem = problem.uncertain()
 								}
 								return problem
+							}
+							if source.dynamicStart {
+								// Only an exact source mapping supplies coverage.
+								continue
 							}
 							if covers {
 								return nil
@@ -1148,7 +1150,11 @@ func (c *zeroChecker) copiedCollectionProblem(source, destination collectionView
 		mapped.end = endFromCount(mapped.start, span.size())
 		if problem := c.collectionAtProblem(mapped, point, use, context, values, nil, seen); problem != nil {
 			if index, rest, ok := splitElementPath(problem.path); ok {
-				problem.path = fieldPath(elementLabel(int64(index)-source.start+start), rest)
+				destinationIndex := int64(index) - source.start + start
+				if source.dynamicStart {
+					destinationIndex = -1
+				}
+				problem.path = fieldPath(elementLabel(destinationIndex), rest)
 			}
 			return problem
 		}

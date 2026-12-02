@@ -234,7 +234,7 @@ func newFlowChecker(function *ssa.Function) *zeroChecker {
 		locating:    make(map[ssa.Value]bool),
 		expressions: make(map[token.Pos]sourceExpression),
 	}
-	c.indexStores([]*ssa.Function{function})
+	c.indexStores([]*ssa.Function{function}, false)
 	return c
 }
 

@@ -20,7 +20,7 @@ type slotPublication struct {
 
 // Index destinations used by backward storage tracing. Copy and append can
 // also write a new concrete payload into existing backing storage.
-func (c *zeroChecker) indexStores(functions []*ssa.Function) {
+func (c *zeroChecker) indexStores(functions []*ssa.Function, includeSliceParameters bool) {
 	c.stores = make(map[ssa.Value][]storageWrite)
 	c.publications = make(map[ssa.Value][]slotPublication)
 	for _, function := range functions {
@@ -53,7 +53,7 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function) {
 				}
 				c.resetWork()
 				target, known := c.collectionAddress(store.Addr)
-				if !known || target.root.Parent() != function || !c.indexedStoreRoot(target.root) {
+				if !known || target.root.Parent() != function || !c.indexedStoreRoot(target.root, includeSliceParameters) {
 					continue
 				}
 				c.stores[target.root] = append(c.stores[target.root], storageWrite{target, store.Val})
@@ -72,14 +72,32 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function) {
 	}
 }
 
-// A recognized slice result can hold locally written values. The zero-storage
-// shortcut has its own eligibility rule for the initial contents of a root.
-func (c *zeroChecker) indexedStoreRoot(value ssa.Value) bool {
+// Slice results and borrowed buffers can hold values written in this function.
+// The zero-storage shortcut has its own eligibility rule for initial contents.
+func (c *zeroChecker) indexedStoreRoot(value ssa.Value, includeSliceParameters bool) bool {
 	if localStorageRoot(value) {
 		return true
 	}
 	_, slice := value.Type().Underlying().(*types.Slice)
-	return slice && c.hasFreshStorageSource(value)
+	_, parameter := value.(*ssa.Parameter)
+	return slice && (includeSliceParameters && parameter || c.hasFreshStorageSource(value))
+}
+
+// A pointer loaded from a parameter or global slot can address borrowed storage.
+func (c *zeroChecker) pointerLoadedFromBorrowedSlot(value ssa.Value) bool {
+	load, ok := value.(*ssa.UnOp)
+	if !ok || load.Op != token.MUL {
+		return false
+	}
+	slot, known := c.collectionAddress(load.X)
+	if !known {
+		return false
+	}
+	switch slot.root.(type) {
+	case *ssa.Parameter, *ssa.Global:
+		return true
+	}
+	return false
 }
 
 // A global slice header can expose elements of an unknown backing allocation.

@@ -283,11 +283,24 @@ func (c *zeroChecker) mapEntriesMayReference(mapping *ssa.MakeMap, key ssa.Value
 // including references passed to a helper together with that channel.
 // The retrieved value retains that reference at its later use.
 func (c *zeroChecker) receiveMayReference(value ssa.Value, receive ssa.Instruction, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
+	for {
+		alias, ok := value.(*ssa.ChangeType)
+		if !ok {
+			break
+		}
+		if !c.work.take() {
+			return true
+		}
+		value = alias.X
+	}
 	channel, known := value.(*ssa.MakeChan)
 	if !known {
 		return false
 	}
-	before := instructionPoint(receive)
+	return c.channelMaySupplyReference(channel, storage, instructionPoint(receive), use, seen)
+}
+
+func (c *zeroChecker) channelMaySupplyReference(channel ssa.Value, storage mutationTarget, before, use flowPoint, seen map[ssa.Value]bool) bool {
 	for _, reference := range *channel.Referrers() {
 		if !c.work.take() {
 			return true
@@ -296,6 +309,10 @@ func (c *zeroChecker) receiveMayReference(value ssa.Value, receive ssa.Instructi
 			return true
 		}
 		switch write := reference.(type) {
+		case *ssa.ChangeType:
+			if write.X == channel && c.channelMaySupplyReference(write, storage, before, use, seen) {
+				return true
+			}
 		case *ssa.Send:
 			if write.Chan == channel && c.instructionMayPrecede(write, before) &&
 				c.mayReferenceStorage(write.X, storage, use, seen) {
@@ -540,7 +557,7 @@ func (c *zeroChecker) writtenReferenceSource(call *ssa.CallCommon, observed coll
 	} else if destination, known = c.builtinWriteView(call); known {
 		source, known = c.collectionOf(call.Args[1])
 	}
-	if !known || destination.dynamicStart || destination.end < 0 || source.dynamicStart ||
+	if !known || destination.dynamicStart || source.dynamicStart ||
 		!sameStorage(destination.storage, observed.storage) {
 		return collectionView{}, false
 	}
@@ -549,7 +566,7 @@ func (c *zeroChecker) writtenReferenceSource(call *ssa.CallCommon, observed coll
 		return collectionView{}, false
 	}
 	source.start += overlap.start - destination.start
-	source.end = source.start + overlap.size()
+	source.end = endFromCount(source.start, overlap.size())
 	return source, true
 }
 

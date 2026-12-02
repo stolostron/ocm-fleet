@@ -156,6 +156,12 @@ func AppendSpreadFromOwnedSlice(record Record, linked LinkedRecord) []*int {
 	return append([]*int(nil), linked.pointers...) // want "do not expose mutable contents of protection.LinkedRecord"
 }
 
+func DetachAppendFromOwnedSlice(record Record, linked LinkedRecord) []*int {
+	_ = append(record.items[:1:1], 1)
+	_ = append(linked.pointers[:0:1], nil, nil)
+	return append(linked.pointers[:1:1], nil) // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
 //domain:constructors newByteRecord
 type byteRecord struct{ contents []byte } // want byteRecord:"requires constructors"
 

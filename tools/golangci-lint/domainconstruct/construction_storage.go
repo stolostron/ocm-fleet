@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"slices"
 )
 
 // Check bindings in source order. A nested block can rebind outer variables.
@@ -27,8 +28,13 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 				}
 				continue
 			}
-		case *ast.TypeSwitchStmt, *ast.RangeStmt:
-			// These guards can use incoming bindings. Their bodies have
+		case *ast.RangeStmt:
+			// The incoming owner can still reach uses after a range that
+			// executes no iterations.
+			c.walk(statement, ancestors)
+			continue
+		case *ast.TypeSwitchStmt:
+			// The guard can use incoming bindings. Its clauses have
 			// separate scopes for any storage they bind.
 			c.walk(statement, ancestors)
 			clear(c.storageAliases)
@@ -177,19 +183,21 @@ func (c *checker) leaveStorageScope(node ast.Node) {
 }
 
 func (c *checker) blockTerminates(block *ast.BlockStmt) bool {
-	if len(block.List) == 0 {
-		return false
-	}
-	switch last := block.List[len(block.List)-1].(type) {
-	case *ast.ReturnStmt:
-		return true
-	case *ast.BlockStmt:
-		return c.blockTerminates(last)
-	case *ast.ExprStmt:
-		if call, ok := ast.Unparen(last.X).(*ast.CallExpr); ok {
-			builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin)
-			return ok && builtin.Name() == "panic"
+	for _, v := range slices.Backward(block.List) {
+		switch last := v.(type) {
+		case *ast.EmptyStmt:
+			continue
+		case *ast.ReturnStmt:
+			return true
+		case *ast.BlockStmt:
+			return c.blockTerminates(last)
+		case *ast.ExprStmt:
+			if call, ok := ast.Unparen(last.X).(*ast.CallExpr); ok {
+				builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin)
+				return ok && builtin.Name() == "panic"
+			}
 		}
+		return false
 	}
 	return false
 }
