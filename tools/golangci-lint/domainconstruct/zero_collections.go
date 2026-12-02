@@ -100,7 +100,7 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 	if !ok {
 		return false
 	}
-	switch builtin.Name() {
+	switch name := builtin.Name(); name {
 	case "len", "cap":
 		if c.ownRepresentation(call.Args[0].Type(), point) {
 			return true
@@ -110,23 +110,23 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 			return true
 		}
 	case "append", "copy", "clear":
-		if builtin.Name() != "append" {
-			if guardedEmptySlice(call.Args[0], context) {
+		destination := call.Args[0]
+		if name != "append" {
+			if guardedEmptySlice(destination, context) {
 				return true
 			}
-			if view, ok := c.collectionOfIn(call.Args[0], context); ok && boundedView(view, context).size() == 0 {
+			if view, ok := c.collectionOfIn(destination, context); ok && boundedView(view, context).size() == 0 {
 				return true
 			}
 		}
-		if c.freshCollection(call.Args[0], context, make(map[ssa.Value]bool)) {
+		if c.freshCollection(destination, context, make(map[ssa.Value]bool)) {
 			return true
 		}
-		if builtin.Name() == "clear" {
-			destination := call.Args[0]
+		if name != "append" && c.valueTruth(destination, context, make(map[ssa.Value]bool)) == isZero {
+			return true
+		}
+		if name == "clear" {
 			if slice, ok := collectionOperandShape(destination.Type()).(*types.Slice); ok {
-				if c.valueTruth(destination, context, make(map[ssa.Value]bool)) == isZero {
-					return true
-				}
 				if problem := c.zeroType(slice.Elem(), "", wholeValue); problem != nil {
 					problem.reason = reasonCleared
 					c.report(zeroUse{pos: instruction.Pos(), call: call}, problem.withQueryCertainty(c.work, destination), "clear", destination)
@@ -137,7 +137,7 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 				var problem *zeroProblem
 				destination, destKnown := c.collectionOfIn(call.Args[0], context)
 				source, sourceKnown := c.collectionOfIn(argument, context)
-				if builtin.Name() == "copy" && destKnown && sourceKnown {
+				if name == "copy" && destKnown && sourceKnown {
 					destination, source = boundedView(destination, context), boundedView(source, context)
 					writes := copyWriteView(destination, source)
 					count := writes.size()

@@ -69,6 +69,23 @@ func TestAppendWritesOnOriginalBacking(t *testing.T) {
 	}
 }
 
+func TestAppendBackingClassification(t *testing.T) {
+	source := collectionView{end: 1}
+	for _, test := range []struct {
+		capacity capacityBounds
+		want     appendBacking
+	}{
+		{exactCapacity(2), appendReuses},
+		{exactCapacity(1), appendAllocates},
+		{capacityBounds{1, 2}, appendMayAllocate},
+	} {
+		base := collectionView{end: 1, capacity: test.capacity}
+		if got := appendToBacking(base, source).backing; got != test.want {
+			t.Errorf("backing for capacity %+v = %v, want %v", test.capacity, got, test.want)
+		}
+	}
+}
+
 func checkAppendExecutions(t *testing.T, base, source collectionView) {
 	t.Helper()
 	effect := appendToBacking(base, source)

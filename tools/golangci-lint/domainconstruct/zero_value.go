@@ -761,7 +761,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 			}
 			if problem, definite, overlaps := c.collectionWriteProblem(execution, location, t, use, values, seen); overlaps {
 				if definite {
-					return problem
+					return c.afterFieldWrites(problem, fields, t, context.use)
 				}
 				if problem != nil {
 					return problem.uncertain()

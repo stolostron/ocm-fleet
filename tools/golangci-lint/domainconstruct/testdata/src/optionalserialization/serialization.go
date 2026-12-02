@@ -25,3 +25,9 @@ func Serialization(value optional.Optional[optionalvalues.ID]) {
 	_, _ = json.Marshal(boxed) // want "does not declare json serialization"
 	_, _ = json.Marshal(optional.Some(1)) // want "does not declare json serialization"
 }
+
+func JSONDefaultArrayDecodeIntoAbsentOptional(data []byte) {
+	_ = json.Unmarshal(data, new([1]struct {
+		Name optional.Optional[optionalvalues.ID] `json:"-"`
+	}))
+}

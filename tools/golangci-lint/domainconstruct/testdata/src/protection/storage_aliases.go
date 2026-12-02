@@ -28,6 +28,8 @@ type LinkedRecord struct { // want LinkedRecord:"requires constructors"
 	value    *int
 	pointers []*int
 	byName   map[string]*int
+	lists    [][]int
+	mappings []map[int]int
 }
 
 func NewLinkedRecord() LinkedRecord { return LinkedRecord{} }
@@ -71,6 +73,15 @@ func WriteAliasFromSingleAssertion(record boxedRecord, independent any) {
 	independent.([]int)[0] = 7
 	array := record.value.([1]int)
 	array[0] = 7
+}
+
+func WriteAliasFromCheckedFieldAssertion(record boxedRecord) {
+	if items, ok := record.value.([]int); ok {
+		items[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
+	}
+	if keys, ok := record.value.(map[int]int); ok {
+		keys[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
+	}
 }
 
 func WriteAliasFromBoxedSlice(record Record) {
@@ -211,6 +222,24 @@ func WriteAfterReturningBranch(record Record, skip bool) {
 		items = []int{1}
 	}
 	items[0] = 7
+}
+
+func WriteAfterPanickingBranch(record Record, stop bool) {
+	items := make([]int, 1)
+	if stop {
+		items = record.items
+		panic("stop")
+	}
+	items[0] = 7
+}
+
+func WriteAfterShadowedPanic(record Record, stop bool, panic func(string)) {
+	items := make([]int, 1)
+	if stop {
+		items = record.items
+		panic("continue")
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
 }
 
 func WriteAfterReturningNestedBlock(record Record, skip bool) {

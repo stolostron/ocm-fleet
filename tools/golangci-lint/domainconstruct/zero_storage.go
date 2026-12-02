@@ -82,6 +82,34 @@ func (c *zeroChecker) indexedStoreRoot(value ssa.Value) bool {
 	return slice && c.hasFreshStorageSource(value)
 }
 
+// A global slice header can expose elements of an unknown backing allocation.
+func globalSliceElement(value ssa.Value) bool {
+	switch value := value.(type) {
+	case *ssa.FieldAddr:
+		return globalSliceElement(value.X)
+	case *ssa.IndexAddr:
+		source := value.X
+		for {
+			switch origin := source.(type) {
+			case *ssa.Slice:
+				source = origin.X
+			case *ssa.ChangeType:
+				source = origin.X
+			case *ssa.UnOp:
+				if _, slice := collectionOperandShape(origin.Type()).(*types.Slice); origin.Op == token.MUL && slice {
+					location, known := addressOf(origin.X)
+					_, global := location.root.(*ssa.Global)
+					return known && global
+				}
+				return false
+			default:
+				return false
+			}
+		}
+	}
+	return false
+}
+
 func localStorageRoot(value ssa.Value) bool {
 	switch value.(type) {
 	case *ssa.MakeSlice:

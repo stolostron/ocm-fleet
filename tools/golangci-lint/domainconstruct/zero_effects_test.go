@@ -84,14 +84,14 @@ func run(mutate func(...any)) {
 			t.Errorf("field %d mutation=%v, want %v", index, got, want)
 		}
 	}
-	for _, index := range []int64{0, 1, 0} {
+	for _, span := range []elementRange{{0, 1}, {0, 2}, {0, 1}, {1, 2}} {
 		want := mutationReadOnly
-		if index == 1 {
+		if span.end == 2 {
 			want = mutationUnknown
 		}
-		view := collectionView{storage: address{root: elements}, start: index, end: index + 1}
+		view := collectionView{storage: address{root: elements}, start: span.start, end: span.end}
 		if got := c.collectionMutation(&calls[1].Call, view, instructionPoint(calls[1])); got != want {
-			t.Errorf("element %d mutation=%v, want %v", index, got, want)
+			t.Errorf("range %+v mutation=%v, want %v", span, got, want)
 		}
 	}
 }

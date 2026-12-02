@@ -59,7 +59,10 @@ func (c *zeroChecker) collectionElementsTruth(view collectionView, point flowPoi
 		if store, ok := instruction.(*ssa.Store); ok {
 			if destination, ok := c.collectionAddress(store.Addr); ok && destination.root == view.storage.root {
 				if len(destination.path) != len(view.storage.path)+1 || !pathPrefix(destination.path, view.storage.path) {
-					return unknown
+					if storagePathsOverlap(destination.path, view.storage.path) {
+						return unknown
+					}
+					continue
 				}
 				offset := int64(destination.path[len(view.storage.path)])
 				if offset < 0 {

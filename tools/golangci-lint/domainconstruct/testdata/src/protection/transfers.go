@@ -114,6 +114,15 @@ func CopyIntoNestedOwnedView(record Record) {
 	copy(record.items[:0][:1], []int{7}) // want "modify protection.Record through NewRecord"
 }
 
+func CopyFromOwnedSlice(record Record, linked LinkedRecord, scalars []int, pointers []*int, lists [][]int, mappings []map[int]int) {
+	copy(scalars, record.items)
+	copy(pointers, linked.pointers) // want "do not expose mutable contents of protection.LinkedRecord"
+	copy(lists, linked.lists) // want "do not expose mutable contents of protection.LinkedRecord"
+	copy(mappings, linked.mappings) // want "do not expose mutable contents of protection.LinkedRecord"
+	copy(pointers[:0], linked.pointers)
+	copy(pointers, linked.pointers[:0])
+}
+
 func AppendIntoConvertedOwnedSlice(record Record) {
 	type view []int
 	_ = append(view(record.items[:0:0]), 7)
@@ -131,6 +140,26 @@ func AppendIntoOwnedSlice(record Record, rest []int) {
 	_ = append(record.items, []int{}...)
 }
 
+func AppendSpreadIntoOwnedSlice(record Record, rest []int, length int) {
+	_ = append(record.items[:0:1], make([]int, 0)...)
+	_ = append(record.items[:0:1], []int{7, 8}...)
+	_ = append(record.items[:0:1], []int{3: 7}...)
+	_ = append(record.items[:0:1], make([]int, 2)...)
+	_ = append(record.items[:0:1], []int{7}...) // want "modify protection.Record through NewRecord"
+	_ = append(record.items[:0:1], rest...) // want "modify protection.Record through NewRecord"
+	_ = append(record.items[:0:1], make([]int, length)...) // want "modify protection.Record through NewRecord"
+}
+
+//domain:constructors newByteRecord
+type byteRecord struct{ contents []byte } // want byteRecord:"requires constructors"
+
+func newByteRecord() byteRecord { return byteRecord{contents: []byte{7}} }
+
+func AppendStringIntoOwnedBytes(record byteRecord) {
+	_ = append(record.contents[:0:1], "é"...)
+	_ = append(record.contents[:0:1], "a"...) // want "modify protection.byteRecord through newByteRecord"
+}
+
 func AppendIntoNestedView(record Record) {
 	_ = append(record.items[:0:0][:0], 7)
 	_ = append(record.items[:0:1][:0], 7) // want "modify protection.Record through NewRecord"
@@ -146,6 +175,10 @@ func WriteAfterEmptyAppend(record Record) {
 
 func ReturnAfterEmptyAppend(record Record) []int {
 	return append(record.items, []int{}...) // want "do not expose mutable contents of protection.Record"
+}
+
+func ReturnAfterEmptyAllocatedSpread(record Record) []int {
+	return append(record.items, make([]int, 0)...) // want "do not expose mutable contents of protection.Record"
 }
 
 func ReturnEmptyAppendOfZeroCapacity(record Record) []int {
@@ -181,6 +214,14 @@ func ConvertOwnedSlice(record Record) {
 	_ = (*[1]int)(record.items) // want "do not expose mutable representation of protection.Record"
 	_ = (*[0]int)(record.items)
 	_ = [1]int(record.items)
+}
+
+func ConvertOwnedSliceToConstrainedArray[P ~*[1]int, E ~*[0]int, A ~[1]int, Mixed ~*[0]int | ~[1]int | ~*[1]int](record Record, independent []int) {
+	_ = P(record.items) // want "do not expose mutable representation of protection.Record"
+	_ = Mixed(record.items) // want "do not expose mutable representation of protection.Record"
+	_ = E(record.items)
+	_ = A(record.items)
+	_ = P(independent)
 }
 
 func ReturnOwnedMap(record Record) map[int]int {

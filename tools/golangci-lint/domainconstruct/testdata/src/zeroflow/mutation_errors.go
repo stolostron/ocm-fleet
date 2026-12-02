@@ -2,6 +2,24 @@ package zeroflow
 
 import "errors"
 
+type joinState struct {
+	errs  [1]error
+	count int
+}
+
+func JoinAfterDisjointFieldStore() (ID, error) {
+	var state joinState
+	state.errs[0] = errors.New("failure")
+	state.count++
+	return "", errors.Join(state.errs[:]...)
+}
+
+func JoinAfterWholeValueStore(state joinState) (ID, error) {
+	state.errs[0] = errors.New("failure")
+	state = joinState{}
+	return "", errors.Join(state.errs[:]...) // want "return produces an empty zeroflow.ID"
+}
+
 func makePossiblyEmpty[T any](empty bool) []T {
 	if empty {
 		return make([]T, 0, 1)

@@ -225,11 +225,9 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 			owner = p
 		}
 	}
-	if pointer, ok := target.Underlying().(*types.Pointer); ok {
-		if array, ok := pointer.Elem().Underlying().(*types.Array); ok && array.Len() != 0 {
-			if _, slice := operandUnderlying(source).(*types.Slice); slice {
-				owner = c.unapprovedOwner(call.Args[0], ancestors)
-			}
+	if nonemptyArrayPointer(target) {
+		if _, slice := operandUnderlying(source).(*types.Slice); slice {
+			owner = c.unapprovedOwner(call.Args[0], ancestors)
 		}
 	}
 	if owner != nil {
@@ -293,13 +291,7 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 			return c.unapprovedOwner(c.mutableStorageBase(source), ancestors)
 		}
 	case *ast.TypeAssertExpr:
-		switch operandUnderlying(c.pass.TypesInfo.TypeOf(expr)).(type) {
-		case *types.Slice, *types.Map:
-			if base := c.mutableStorageBase(expr.X); base != nil {
-				return c.unapprovedOwner(base, ancestors)
-			}
-			return c.unapprovedOwner(expr.X, ancestors)
-		}
+		return c.unapprovedOwner(c.assertedStorageBase(expr), ancestors)
 	case *ast.SelectorExpr:
 		if selection := c.pass.TypesInfo.Selections[expr]; selection != nil && selection.Kind() == types.FieldVal {
 			owner := selection.Recv()

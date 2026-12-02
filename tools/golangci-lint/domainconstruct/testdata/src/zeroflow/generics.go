@@ -226,7 +226,7 @@ func CopyPartiallyWrittenChoice(valid ID, short bool) []ID {
 	copy(source, []ID{valid})
 	destination := []ID{valid, valid}
 	copy(destination, source)
-	return destination // want "return may contain an empty zeroflow.ID"
+	return destination // want "return may contain an empty zeroflow.ID at path \\[1\\]"
 }
 
 func AppendOptionalAllocationIntoSpareCapacity(valid ID, absent bool) []ID {

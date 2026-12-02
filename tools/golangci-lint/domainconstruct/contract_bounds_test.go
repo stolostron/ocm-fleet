@@ -64,6 +64,16 @@ func TestContractInferenceBounds(t *testing.T) {
 						t.Errorf("%s lost its field sources: %v", name, contract)
 						continue
 					}
+					if name == "SmallComposition" {
+						for first := range 2 {
+							for second := range 2 {
+								source := projectSource(contract.Sources[0].Value, []int{first, second})
+								if source.Kind != sourceParameter || source.Parameter != 0 || len(source.Path) != 0 {
+									t.Errorf("field [%d,%d] = %+v, want parameter 0", first, second, source)
+								}
+							}
+						}
+					}
 					if name == "AtSourceDepth" {
 						source := contract.Sources[0].Value
 						for depth := range 8 {

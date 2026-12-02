@@ -79,6 +79,29 @@ func FieldReinitialized() Ref {
 	return ref
 }
 
+type refRow struct{ Ref Ref }
+
+func NewCopiedRef(valid Ref) Ref {
+	values := make([]refRow, 1)
+	copy(values, []refRow{{Ref: valid}})
+	return values[0].Ref
+}
+
+func NewClearedCopiedRef(valid Ref) Ref {
+	values := make([]refRow, 1)
+	copy(values, []refRow{{Ref: valid}})
+	values[0].Ref.key = ""
+	return values[0].Ref // want "return may produce a zero zeroflow.Ref"
+}
+
+func NewRepairedCopiedRef(valid Ref) Ref {
+	values := make([]refRow, 1)
+	copy(values, []refRow{{Ref: valid}})
+	values[0].Ref.key = ""
+	values[0].Ref.key = "repaired"
+	return values[0].Ref
+}
+
 func SiblingFieldKeepsNonzero() Marked {
 	var value Marked
 	value.mark = 1
@@ -208,9 +231,16 @@ func PublishedFill(length int, valid ID, writes chan<- int, ack <-chan struct{})
 
 func PublishedWorker(writes <-chan int, ack chan<- struct{}) {
 	for index := range writes {
-		published[index] = ""
+		published[index] = "" // want "assignment stores an empty zeroflow.ID"
 		ack <- struct{}{}
 	}
+}
+
+var publishedRows []projectedRow
+
+func WriteThroughPublishedView(index int) {
+	rows := publishedRows[:1]
+	rows[index].ID = "" // want "assignment stores an empty zeroflow.ID"
 }
 
 func PublishedFillWithoutHandoff(length int, valid ID) []ID {

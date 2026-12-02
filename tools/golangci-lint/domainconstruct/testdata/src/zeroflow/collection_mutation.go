@@ -237,7 +237,7 @@ func ReadOverlappingCopyAfterGuard(valid ID) ID {
 }
 
 func ReadDisjointCopyAfterGuard(raw string, valid ID) ID {
-	rows := [2]projectedRow{{ID(raw)}, {valid}}
+	rows := [2]projectedRow{{ID(raw)}, {""}}
 	copy(rows[1:], rows[:1])
 	if rows[0].ID != "" { // want "zero check on required zeroflow.ID"
 		return rows[1].ID
@@ -364,6 +364,28 @@ func CallWithDisjointCopiedPointer(raw *string, use func(ID)) {
 		eraseFirstString(values[:1:1])
 		use(ID(*raw))
 	}
+}
+
+func ReturnAfterCopyingRuntimePrefix(raw string, length int) (ID, error) {
+	if raw == "" {
+		return "", errors.New("empty identifier")
+	}
+	source := []*string{&raw}
+	values := make([]*string, 1)
+	copy(values, source[:length])
+	eraseFirstString(values)
+	return ID(raw), nil // want "return may produce an empty zeroflow.ID"
+}
+
+func ReturnAfterCopyingDisjointRuntimePrefix(raw, other string, length int) (ID, error) {
+	if raw == "" {
+		return "", errors.New("empty identifier")
+	}
+	source := []*string{&other, &raw}
+	values := make([]*string, 1)
+	copy(values, source[:length])
+	eraseFirstString(values)
+	return ID(raw), nil
 }
 
 func pointerAndStatus(value *string) (*string, bool) { return value, true }

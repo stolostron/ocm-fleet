@@ -393,9 +393,12 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		return nil // An interface payload that is not a pointer is replaced.
 	}
 	view, ok := c.collectionOf(value)
-	if !ok || view.end < 0 || view.dynamicStart {
+	if !ok || view.dynamicStart {
 		return []decodeDestination{{}}
 	}
+	// Stored slots within the backing capacity remain possible destinations
+	// when the length is unknown.
+	end := minEnd(view.end, view.capacity.max)
 	var destinations []decodeDestination
 	visited := make(map[int64]bool)
 	for _, store := range c.stores[view.storage.root] {
@@ -406,7 +409,7 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 			continue
 		}
 		index := int64(store.target.path[len(view.storage.path)])
-		if index < view.start || index >= view.end {
+		if index < view.start || end >= 0 && index >= end {
 			continue
 		}
 		if visited[index] {

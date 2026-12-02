@@ -60,14 +60,14 @@ func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
 	c.storageAliases = maps.Clone(elseAliases)
 	c.checkBlock(statement.Body, ancestors)
 	thenAliases := c.storageAliases
-	if endsWithReturn(statement.Body) {
+	if c.blockTerminates(statement.Body) {
 		thenAliases = nil
 	}
 
 	c.storageAliases = elseAliases
 	if statement.Else != nil {
 		c.walk(statement.Else, ancestors)
-		if block, ok := statement.Else.(*ast.BlockStmt); ok && endsWithReturn(block) {
+		if block, ok := statement.Else.(*ast.BlockStmt); ok && c.blockTerminates(block) {
 			c.storageAliases = nil
 		}
 	}
@@ -115,7 +115,7 @@ func (c *checker) leaveStorageScope(node ast.Node) {
 	}
 }
 
-func endsWithReturn(block *ast.BlockStmt) bool {
+func (c *checker) blockTerminates(block *ast.BlockStmt) bool {
 	if len(block.List) == 0 {
 		return false
 	}
@@ -123,7 +123,12 @@ func endsWithReturn(block *ast.BlockStmt) bool {
 	case *ast.ReturnStmt:
 		return true
 	case *ast.BlockStmt:
-		return endsWithReturn(last)
+		return c.blockTerminates(last)
+	case *ast.ExprStmt:
+		if call, ok := ast.Unparen(last.X).(*ast.CallExpr); ok {
+			builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin)
+			return ok && builtin.Name() == "panic"
+		}
 	}
 	return false
 }
@@ -265,7 +270,7 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 						source = expression.X
 					}
 				case *ast.TypeAssertExpr:
-					source = expression.X
+					source = expression
 				}
 			}
 		}

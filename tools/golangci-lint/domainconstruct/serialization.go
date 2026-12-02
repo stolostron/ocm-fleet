@@ -326,17 +326,14 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 		if shape.Len() == 0 && operand.use.json() {
 			return nil
 		}
-		if operand.defaultJSONDecode {
-			// A short input zeroes trailing slots without calling the
-			// element decoders, including when those decoders validate.
-			element := exactOperandType(shape.Elem())
-			if _, pointer := element.Underlying().(*types.Pointer); !pointer {
-				if policy := c.policies.lookup(element); policy != nil && !policy.fact.ZeroValid && policy.supports(codec) {
-					return &serializationProblem{typ: element, codec: codec, reason: "json-short-array"}
-				}
-			}
+		if problem := c.encodingProblem(shape.Elem(), operand, seen); problem != nil {
+			return problem
 		}
-		return c.encodingProblem(shape.Elem(), operand, seen)
+		if operand.defaultJSONDecode {
+			work := workBudget(maxInferenceWork)
+			return c.clearedJSONElement(shape.Elem(), &work)
+		}
+		return nil
 	case *types.Map:
 		key := operand
 		defaultJSONKeys := codec == "json" && operand.use.json()
@@ -376,6 +373,43 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 			field.use = operand.use.forField(selected)
 			if problem := c.encodingProblem(selected.field.Type(), field, seen); problem != nil {
 				problem.path = fieldPath(selected.path, problem.path)
+				return problem
+			}
+		}
+	}
+	return nil
+}
+
+// A short JSON array zeroes trailing slots, including inline fields that the
+// default decoder would otherwise skip. Nil references and absent optionals
+// carry no payload.
+func (c *serializationChecker) clearedJSONElement(t types.Type, work *workBudget) *serializationProblem {
+	if !work.take() {
+		return nil
+	}
+	t = exactOperandType(t)
+	shape := t.Underlying()
+	if _, pointer := shape.(*types.Pointer); pointer || optionalPayload(t) != nil {
+		return nil
+	}
+	if policy := c.policies.lookup(t); policy != nil && !policy.fact.ZeroValid {
+		return &serializationProblem{typ: t, codec: "json", reason: "json-short-array"}
+	}
+	switch shape := shape.(type) {
+	case *types.Struct:
+		for field := range c.jsonShape.fields(t, false) {
+			if work.exhausted() {
+				break
+			}
+			if problem := c.clearedJSONElement(field.field.Type(), work); problem != nil {
+				problem.path = fieldPath(field.path, problem.path)
+				return problem
+			}
+		}
+	case *types.Array:
+		if shape.Len() != 0 {
+			if problem := c.clearedJSONElement(shape.Elem(), work); problem != nil {
+				problem.path = fieldPath("[0]", problem.path)
 				return problem
 			}
 		}

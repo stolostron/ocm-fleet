@@ -24,6 +24,7 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 		case "copy":
 			if c.copyMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors)
+				c.checkCopiedReferences(call.Args[1], ancestors)
 			}
 			return
 		case "append":
@@ -59,6 +60,22 @@ func (c *checker) copyMayWrite(call *ast.CallExpr) bool {
 	return len(call.Args) == 2 && !c.emptyTransferOperand(call.Args[0]) && !c.emptyTransferOperand(call.Args[1])
 }
 
+func (c *checker) checkCopiedReferences(source ast.Expr, ancestors []ast.Node) {
+	slice, ok := operandUnderlying(c.pass.TypesInfo.TypeOf(source)).(*types.Slice)
+	if !ok {
+		return
+	}
+	switch operandUnderlying(slice.Elem()).(type) {
+	case *types.Pointer, *types.Slice, *types.Map:
+		if base := c.mutableStorageBase(source); base != nil {
+			if owner := c.unapprovedOwner(base, ancestors); owner != nil {
+				c.reportProtected(source, owner, "domainconstruct.mutable-exposure", "copy", "mutable-contents",
+					"do not expose mutable contents of "+owner.name)
+			}
+		}
+	}
+}
+
 func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 	if len(call.Args) < 2 {
 		return false // A tuple has no directly selected destination.
@@ -73,15 +90,47 @@ func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 			return false
 		}
 		high, max := info.Types[view.High].Value, info.Types[view.Max].Value
-		if high != nil && max != nil && !call.Ellipsis.IsValid() {
-			added := constant.MakeInt64(int64(len(call.Args) - 1))
+		if high != nil && max != nil {
+			added := c.appendCount(call)
 			spare := constant.BinaryOp(max, token.SUB, high)
-			if constant.Compare(added, token.GTR, spare) {
+			if added != nil && constant.Compare(added, token.GTR, spare) {
 				return false
 			}
 		}
 	}
 	return !c.zeroCapacitySlice(destination)
+}
+
+func (c *checker) appendCount(call *ast.CallExpr) constant.Value {
+	if !call.Ellipsis.IsValid() {
+		return constant.MakeInt64(int64(len(call.Args) - 1))
+	}
+	info := c.pass.TypesInfo
+	source := c.withoutStorageWrappers(call.Args[1])
+	switch source := source.(type) {
+	case *ast.CompositeLit:
+		var length, index int64
+		for _, element := range source.Elts {
+			if pair, keyed := element.(*ast.KeyValueExpr); keyed {
+				var known bool
+				index, known = constant.Int64Val(info.Types[pair.Key].Value)
+				if !known {
+					return nil
+				}
+			}
+			index++
+			length = max(length, index)
+		}
+		return constant.MakeInt64(length)
+	case *ast.CallExpr:
+		if length := c.constantMakeLength(source); length != nil {
+			return length
+		}
+	}
+	if value := info.Types[source].Value; value != nil && value.Kind() == constant.String {
+		return constant.MakeInt64(int64(len(constant.StringVal(value))))
+	}
+	return nil
 }
 
 func (c *checker) emptySpreadAppendSource(call *ast.CallExpr) ast.Expr {
@@ -101,8 +150,20 @@ func (c *checker) emptyTransferOperand(value ast.Expr) bool {
 		return len(value.Elts) == 0
 	case *ast.SliceExpr:
 		return c.equalSliceBounds(value, value.Low, value.High) || c.zeroCapacitySlice(value)
+	case *ast.CallExpr:
+		if constantZero(c.constantMakeLength(value)) {
+			return true
+		}
 	}
 	return c.isZero(value)
+}
+
+func (c *checker) constantMakeLength(call *ast.CallExpr) constant.Value {
+	info := c.pass.TypesInfo
+	if builtin, ok := expressionObject(info, call.Fun).(*types.Builtin); ok && builtin.Name() == "make" && len(call.Args) >= 2 {
+		return info.Types[call.Args[1]].Value
+	}
+	return nil
 }
 
 func (c *checker) zeroCapacitySlice(value ast.Expr) bool {
@@ -191,6 +252,9 @@ func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
 func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 	info := c.pass.TypesInfo
 	value = ast.Unparen(value)
+	if assertion, ok := value.(*ast.TypeAssertExpr); ok {
+		return c.assertedStorageBase(assertion)
+	}
 	// Explicit boxing keeps the backing storage. A local interface can also
 	// carry a previously tracked owner.
 	for interfaceValueType(info.TypeOf(value)) {
@@ -228,6 +292,21 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 		}
 		value = view.X
 	}
+}
+
+// The syntax names the asserted type in both single-result and comma-ok forms.
+func (c *checker) assertedStorageBase(assertion *ast.TypeAssertExpr) ast.Expr {
+	if assertion.Type == nil {
+		return nil
+	}
+	switch operandUnderlying(c.pass.TypesInfo.TypeOf(assertion.Type)).(type) {
+	case *types.Slice, *types.Map:
+		if base := c.mutableStorageBase(assertion.X); base != nil {
+			return base
+		}
+		return assertion.X
+	}
+	return nil
 }
 
 // A full slice with equal low and maximum bounds exposes no backing storage.
@@ -438,6 +517,20 @@ func operandUnderlying(t types.Type) types.Type {
 		return terms[0].Type().Underlying()
 	}
 	return t.Underlying()
+}
+
+func nonemptyArrayPointer(t types.Type) bool {
+	if parameter, ok := types.Unalias(t).(*types.TypeParam); ok {
+		terms, err := typeparams.NormalTerms(parameter)
+		return err == nil && slices.ContainsFunc(terms, func(term *types.Term) bool {
+			return nonemptyArrayPointer(term.Type())
+		})
+	}
+	if pointer, ok := t.Underlying().(*types.Pointer); ok {
+		array, ok := pointer.Elem().Underlying().(*types.Array)
+		return ok && array.Len() != 0
+	}
+	return false
 }
 
 // An exact constraint retains the concrete operand's domain identity.

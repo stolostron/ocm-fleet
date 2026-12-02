@@ -156,12 +156,14 @@ with accessible backing storage also exposes the representation.
 The return check follows explicit interface conversions and
 members of returned aggregate literals. Straight-line local bindings retain
 the owner of a slice or map through boxing, comma-ok map lookups, and comma-ok
-assertions of a local interface. A binding retains its owner even inside an
-approved constructor. Writes and exposures check permission at their use site.
+assertions of local interfaces or protected interface fields. A binding retains
+its owner even inside an approved constructor. Writes and exposures check
+permission at their use site.
 A named result retains its owner at a bare return. A bare block can rebind an
 outer variable. An `if` branch sees bindings from its initializer and its own
-assignments. A binding
-can protect a later write when a reachable branch retains a protected owner.
+assignments. A reachable branch can preserve a binding's owner for a later
+write. A branch that returns or ends with the builtin `panic` contributes no
+bindings after the `if`.
 Switch and select clauses track bindings within each clause. Each
 specification in a local `var` group is bound before the next initializer is
 checked. A closure body sees the aliases present at the literal. Creating the
@@ -175,17 +177,20 @@ they share the original storage. The owner check covers constrained slice
 views and exact generic pointers to protected arrays. A zero-capacity array
 view, a direct length or capacity observation, and copying scalar elements
 into another slice keep the array private. Converting a protected slice to a
-nonempty array pointer exposes the same storage. Rebinding a local to fresh
-storage clears its prior owner.
+nonempty array pointer exposes the same storage, including when a type
+parameter can select that pointer type. Rebinding a local to fresh storage
+clears its prior owner.
 Appending into reusable capacity can modify protected storage. A full slice
 expression forces allocation when it leaves less spare capacity than the
-append needs, including after a slice conversion. An empty spread to `append`
-preserves the destination's owner. A copy writes zero elements when either
+append needs, including after a slice conversion or with a spread of known
+length. An empty spread to `append` preserves the destination's owner.
+A copy writes zero elements when either
 operand is provably empty, and `clear` of an empty view writes nothing.
 A further slice of a zero-capacity view is still empty.
 Ownership checks on a copy use the individually supplied destination and
-source expressions. Read-only slice views are allowed as inputs to `len`
-and as sources of `copy`.
+source expressions. A copy of pointer, slice, or map elements from protected
+storage can expose their mutable contents. Read-only slice views are allowed
+as inputs to `len` and as sources of scalar copies.
 Simple generic helpers that convert a raw argument into a protected
 type are checked at their instantiated calls, including imported helpers.
 Retained conversions use their instantiated targets even when the final result
@@ -293,8 +298,9 @@ field `-`. Declared custom boundaries check the whole selected payload,
 including private fields. Default JSON object traversal applies the text codec
 to map keys. Default JSON traversal of an empty array has no element codec
 requirement. Decoding a short JSON array into a fixed array can zero trailing
-slots without invoking their decoders. Fixed arrays of required domain values
-therefore need a checked array decoder when used as JSON destinations.
+slots without invoking their decoders. This clears required values in inline
+fields and nested arrays, including fields tagged `json:"-"`. Use a checked
+array decoder for those destinations.
 Custom boundaries use their declared codec for the whole payload.
 Types with custom JSON or text encoding hooks retain whole-value checks,
 including when a pointer receiver can supply the hook. A field reached
@@ -315,9 +321,11 @@ encoding and decoding must already be valid. After the error is checked,
 the analyzer trusts a successfully decoded native root and its required
 members when the runtime destination establishes the tracked type's policy and
 the outputs considered together preserve it. A variadic slot can establish
-initialization when it lies within the guaranteed argument length. Later
-field writes can invalidate an earlier whole-value decode proof. Merged
-destinations can establish that proof when they agree on the storage and
+initialization when it lies within the guaranteed argument length. A possible
+slot in a known backing range can still invalidate an earlier value when
+the spread length varies. Later field writes can invalidate an earlier
+whole-value decode proof. Merged destinations can establish that proof when
+they agree on the storage and
 runtime pointer type. An overlapping write through a merged pointer or a
 helper can invalidate the supplying slot's earlier origin. This includes
 writes through pointer-slot addresses boxed in an
@@ -623,6 +631,7 @@ The checker recognizes branch
 conditions, `errors.New`, `fmt.Errorf`, and `errors.Join` when local argument
 contents establish its nilness. A non-nil element proves a non-nil join when
 the slice includes that element on every path and later writes preserve it.
+Writes to disjoint fields leave that proof intact.
 An earlier iteration can supply writes to the slice, while its loop-local
 length may differ from the observed slice length.
 The checker infers non-nil package sentinels from their initialization and
@@ -686,10 +695,10 @@ borrowed. The same sharing evidence can invalidate earlier writes to collection
 slots, a guarded read, pre-handoff `errors.Join` contents, and an iterator flag's
 earlier initialization. Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
-by a copy or clear. A zero-length guard on the destination header establishes
-that a copy or clear writes nothing. A definite clear or copy of proven zero
-scalar elements into a fixed array range removes older writes in that range
-as evidence that a containing value is nonzero.
+by a copy or clear. A guard that establishes a nil or zero-length destination
+proves that a copy or clear writes nothing. A definite clear or copy of proven
+zero scalar elements into a fixed array range removes older writes in that
+range as evidence that a containing value is nonzero.
 A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
@@ -707,7 +716,9 @@ An allocating append provides a minimum capacity equal to its result length.
 A subsequent append into a shortened view can therefore prove an overwrite,
 even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
-is observed at the use. Reference-typed results of a call, including individual
+is observed at the use. The destination bounds which source slots can transfer
+a reference in a copy, including when the source length varies.
+Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
 assertions, local map lookups, and local channel receives preserve that
 reachability, including sends and receives in `select` cases. Local lookups and
@@ -719,6 +730,8 @@ Collection reads also check the field written at a dynamic index. A store throug
 branch-selected pointer checks the assigned value when an incoming address
 can refer to caller-owned storage. Collection history accounts for possible
 invalid stores through resolved alternatives of an element address.
+An indexed store through a global slice header checks the assigned value
+even when the backing allocation is unknown.
 Stores and collection builtins treat a slice result as fresh once its allocation
 and successful return are established.
 Parsing each element and checking its error before continuing is supported, including
@@ -781,7 +794,8 @@ When two summarized writes reach the same scalar slot, the last write supplies
 the state. A zero written through another direct scalar pointer parameter can
 invalidate the earlier value when the two parameters may alias.
 A protected struct's nonzero proof accounts for intervening field writes.
-An overwrite can invalidate an earlier field or whole-value proof. Successful
+An overwrite can invalidate an earlier field or whole-value proof,
+including one established by a collection write. Successful
 default JSON decoding into raw scalar field storage can invalidate an earlier
 write to that field. When default JSON reuses slice backing storage, the
 array-clearing check follows the field being read.

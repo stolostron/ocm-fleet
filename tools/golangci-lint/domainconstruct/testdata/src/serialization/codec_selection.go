@@ -153,6 +153,20 @@ func JSONDefaultArrayDecode(data []byte, decoder *json.Decoder, valid encodingva
 	json.Unmarshal(data, new(checkedIDs))
 }
 
+type rowWithRequiredID struct{ ID encodingvalues.ID }
+
+func JSONDefaultArrayDecodeWithInlineFields(data []byte, decoder *json.Decoder, valid encodingvalues.ID) {
+	json.Unmarshal(data, new([1]rowWithRequiredID)) // want "at path ID: default JSON decoding can clear required array elements of type encodingvalues.ID"
+	var hidden [1]struct {
+		Rows [2]rowWithRequiredID `json:"-"`
+	}
+	decoder.Decode(&hidden) // want "at path Rows\\[0\\].ID: default JSON decoding can clear required array elements of type encodingvalues.ID"
+	json.Marshal([1]rowWithRequiredID{{ID: valid}})
+	json.Unmarshal(data, new([0]rowWithRequiredID))
+	json.Unmarshal(data, new([1]*rowWithRequiredID))
+	json.Unmarshal(data, new([1]struct{ ID *encodingvalues.ID }))
+}
+
 //domain:boundary json encode=value
 func encodeArrayLength(value [0]encodingvalues.Unsupported) ([]byte, error) {
 	return json.Marshal(struct{ Length int }{Length: len(value)})

@@ -201,6 +201,42 @@ func ScanThroughPointerAliasInitializes(row *sql.Row) (encodingvalues.ID, error)
 	return id, nil
 }
 
+func ScanRawThroughRuntimePrefix(rows *sql.Rows, length int, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	id := valid
+	destinations := []any{(*string)(&id)}
+	if err := rows.Scan(destinations[:length]...); err != nil {
+		return "", err
+	}
+	return id, nil // want "return may produce an empty encodingvalues.ID"
+}
+
+func ScanNativeThroughRuntimePrefix(rows *sql.Rows, length int) (encodingvalues.ID, error) {
+	var id encodingvalues.ID
+	destinations := []any{&id}
+	if err := rows.Scan(destinations[:length]...); err != nil {
+		return "", err
+	}
+	return id, nil // want "return may produce an empty encodingvalues.ID"
+}
+
+func ScanRawThroughEmptyPrefix(rows *sql.Rows, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	id := valid
+	destinations := []any{(*string)(&id)}
+	if err := rows.Scan(destinations[:0]...); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func ScanNativeThroughKnownSlice(rows *sql.Rows) (encodingvalues.ID, error) {
+	var id encodingvalues.ID
+	destinations := []any{&id}
+	if err := rows.Scan(destinations...); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 func RawDecodeCanInvalidateBorrowedAlias(first, second *encodingvalues.ID, valid encodingvalues.ID) encodingvalues.ID {
 	if err := json.Unmarshal([]byte(`""`), (*string)(second)); err != nil {
 		return valid

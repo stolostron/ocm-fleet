@@ -510,7 +510,7 @@ func (c *zeroChecker) writtenReferenceSource(call *ssa.CallCommon, observed coll
 	} else if destination, known = c.builtinWriteView(call); known {
 		source, known = c.collectionOf(call.Args[1])
 	}
-	if !known || destination.dynamicStart || destination.end < 0 || source.dynamicStart || source.end < 0 ||
+	if !known || destination.dynamicStart || destination.end < 0 || source.dynamicStart ||
 		!sameStorage(destination.storage, observed.storage) {
 		return collectionView{}, false
 	}

@@ -20,7 +20,7 @@ func NewID(raw string) (ID, error) {
 
 // Ref is a composite value with an invalid zero.
 //
-//domain:constructors NewRef
+//domain:constructors NewRef NewCopiedRef NewClearedCopiedRef NewRepairedCopiedRef
 type Ref struct{ key string }
 
 func NewRef(raw string) (Ref, error) {
