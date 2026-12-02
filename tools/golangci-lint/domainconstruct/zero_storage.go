@@ -100,6 +100,18 @@ func (c *zeroChecker) pointerLoadedFromBorrowedSlot(value ssa.Value) bool {
 	return false
 }
 
+func pointerAssertion(value ssa.Value) *ssa.TypeAssert {
+	if extract, ok := value.(*ssa.Extract); ok && extract.Index == 0 {
+		value = extract.Tuple
+	}
+	if assertion, ok := value.(*ssa.TypeAssert); ok {
+		if _, pointer := assertion.AssertedType.Underlying().(*types.Pointer); pointer {
+			return assertion
+		}
+	}
+	return nil
+}
+
 // A global slice header can expose elements of an unknown backing allocation.
 func globalSliceElement(value ssa.Value) bool {
 	switch value := value.(type) {

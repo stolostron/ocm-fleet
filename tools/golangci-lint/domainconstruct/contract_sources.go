@@ -417,9 +417,11 @@ func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceSt
 		status := presence || isErrorType(result.Type())
 		actual := unknown
 		var call *ast.CallExpr
+		var variable *types.Var
 		callResult := 0
 		switch {
 		case len(statement.Results) == 0:
+			variable = result
 			returned.values[index] = state.boundValue(result)
 			actual = state.errors[result]
 		case len(statement.Results) == results.Len():
@@ -428,7 +430,14 @@ func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceSt
 			if status {
 				actual = nilness.converted(expression, result.Type(), state.errors)
 			} else {
-				call, _ = ast.Unparen(expression).(*ast.CallExpr)
+				switch expression := ast.Unparen(expression).(type) {
+				case *ast.CallExpr:
+					call = expression
+				case *ast.Ident:
+					if len(state.failures) != 0 {
+						variable, _ = e.builder.pass.TypesInfo.ObjectOf(expression).(*types.Var)
+					}
+				}
 			}
 		default:
 			if spread, ok := ast.Unparen(statement.Results[0]).(*ast.CallExpr); ok {
@@ -451,19 +460,40 @@ func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceSt
 		if status && (presence && actual == isZero || !presence && actual == notZero) {
 			returned.successful = false
 		}
+		var failureSource valueSource
 		if call != nil {
-			if value := e.inferredSource(call, callResult, state, true); value.Kind != sourceUnknown {
-				if forwarded == nil {
-					forwarded = make([]valueSource, results.Len())
-				}
-				forwarded[index] = value
+			failureSource = e.inferredSource(call, callResult, state, true)
+		} else if binding, tracked := state.failures[variable]; tracked && state.errors[binding.status] == unknown {
+			if e.forwardsError(statement, binding.status) {
+				failureSource = binding.value
+			} else {
+				// The returned status cannot distinguish the two payload sources.
+				returned.values[index] = combineSources([]valueSource{returned.values[index], binding.value})
 			}
+		}
+		if failureSource.Kind != sourceUnknown {
+			if forwarded == nil {
+				forwarded = make([]valueSource, results.Len())
+			}
+			forwarded[index] = failureSource
 		}
 	}
 	e.returns = append(e.returns, returned)
 	if forwarded != nil {
 		e.returns = append(e.returns, sourceReturn{values: forwarded})
 	}
+}
+
+func (e *sourceEvaluator) forwardsError(statement *ast.ReturnStmt, status *types.Var) bool {
+	index := errorResult(e.signature)
+	if index < 0 {
+		return false
+	}
+	if len(statement.Results) == 0 {
+		return e.signature.Results().At(index) == status
+	}
+	identifier, ok := ast.Unparen(statement.Results[index]).(*ast.Ident)
+	return ok && e.builder.pass.TypesInfo.ObjectOf(identifier) == status
 }
 
 func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) valueSource {

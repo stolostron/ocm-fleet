@@ -96,20 +96,29 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 			return true
 		}
 		// A later call or handoff can expose the write to another mutator.
-		if lastWrite.IsValid() && node.Pos() >= lastWrite && b.mayChangeAfterWrite(node) {
+		afterLastWrite := !lastWrite.IsValid() || node.Pos() >= lastWrite
+		if lastWrite.IsValid() && afterLastWrite && b.mayChangeAfterWrite(node) {
 			effect.Kind = mutationUnknown
 		}
-		if assignment, ok := node.(*ast.AssignStmt); ok {
-			for index, target := range assignment.Lhs {
-				if variable, ok := expressionObject(b.pass.TypesInfo, target).(*types.Var); ok &&
-					variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope() {
-					if !lastWrite.IsValid() || assignment.Pos() >= lastWrite {
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			for index, target := range node.Lhs {
+				if b.packageStorage(target) {
+					if afterLastWrite {
 						effect.LocalStorageOnly = true // A borrowed argument may address the same global.
 					}
-					if len(assignment.Rhs) == len(assignment.Lhs) && expressionObject(b.pass.TypesInfo, assignment.Rhs[index]) == parameter {
+					if len(node.Rhs) == len(node.Lhs) && expressionObject(b.pass.TypesInfo, node.Rhs[index]) == parameter {
 						effect.Publishes = true
 					}
 				}
+			}
+		case *ast.IncDecStmt:
+			if afterLastWrite && b.packageStorage(node.X) {
+				effect.LocalStorageOnly = true
+			}
+		case *ast.RangeStmt:
+			if afterLastWrite && node.Tok == token.ASSIGN && (b.packageStorage(node.Key) || b.packageStorage(node.Value)) {
+				effect.LocalStorageOnly = true
 			}
 		}
 		if id, ok := node.(*ast.Ident); ok && b.pass.TypesInfo.ObjectOf(id) == parameter {
@@ -170,6 +179,33 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 		effect.LastWrite = int(lastWrite - body.Pos())
 	}
 	return effect
+}
+
+func (b *contractBuilder) packageStorage(target ast.Expr) bool {
+	info := b.pass.TypesInfo
+	for {
+		var object types.Object
+		switch targetExpr := ast.Unparen(target).(type) {
+		case *ast.Ident:
+			object = info.ObjectOf(targetExpr)
+		case *ast.SelectorExpr:
+			if info.Selections[targetExpr] != nil {
+				target = targetExpr.X
+				continue
+			}
+			object = info.ObjectOf(targetExpr.Sel)
+		case *ast.StarExpr:
+			target = targetExpr.X
+			continue
+		case *ast.IndexExpr:
+			target = targetExpr.X
+			continue
+		default:
+			return false
+		}
+		variable, ok := object.(*types.Var)
+		return ok && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+	}
 }
 
 func (b *contractBuilder) mayChangeAfterWrite(node ast.Node) bool {

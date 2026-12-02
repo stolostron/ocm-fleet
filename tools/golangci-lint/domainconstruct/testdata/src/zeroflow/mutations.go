@@ -241,10 +241,39 @@ func StoreThroughLoadedParameterPointer(pp **ID) {
 	**pp = "" // want "assignment stores an empty zeroflow.ID"
 }
 
+func StoreThroughAssertedPointer(destination any) {
+	*destination.(*ID) = "" // want "assignment stores an empty zeroflow.ID"
+}
+
+func StoreThroughCheckedAssertedPointer(destination any) {
+	if id, ok := destination.(*ID); ok {
+		*id = "" // want "assignment stores an empty zeroflow.ID"
+	}
+}
+
+func InitializeThroughBoxedPrivatePointer(valid ID) ID {
+	id := new(ID)
+	var boxed any = id
+	*boxed.(*ID) = ""
+	*boxed.(*ID) = valid
+	return *id
+}
+
 func ReadThroughMergedPointer(valid ID, choose bool) ID {
 	target := new(ID)
 	if choose {
 		target = &valid
+	}
+	return *target // want "return may produce an empty zeroflow.ID"
+}
+
+func ReadThroughNestedMergedPointer(first, second ID, useZero, useSecond bool) ID {
+	target := &first
+	if useZero {
+		target = new(ID)
+	}
+	if useSecond {
+		target = &second
 	}
 	return *target // want "return may produce an empty zeroflow.ID"
 }
@@ -364,6 +393,18 @@ func inspectRaw(raw *string) bool { return *raw == "" }
 func assignEmpty(raw *string) { *raw = "" }
 
 func assignNonempty(raw *string) { *raw = "nonempty" }
+
+var sharedText struct{ value string }
+
+func writeThenClearGlobalField(raw *string) {
+	*raw = "nonempty"
+	sharedText.value = ""
+}
+
+func ReadAfterPossibleGlobalFieldClear(raw *string) ID {
+	writeThenClearGlobalField(raw)
+	return ID(*raw) // want "return may produce an empty zeroflow.ID"
+}
 
 func ReadOnlyHelperPreservesZero() {
 	var raw string

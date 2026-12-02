@@ -121,11 +121,11 @@ func TestContractRoundLimitRetainsIndependentFacts(t *testing.T) {
 		Requires: []*analysis.Analyzer{contractsAnalyzer},
 		Run: func(pass *analysis.Pass) (any, error) {
 			contracts := pass.ResultOf[contractsAnalyzer].(*contractSet)
-			for _, name := range []string{"Independent", "AlsoIndependent", "First", "DependencyOnUnfinished"} {
+			for _, name := range []string{"Independent", "AlsoIndependent", "next16", "First", "DependencyOnUnfinished"} {
 				function := pass.Pkg.Scope().Lookup(name).(*types.Func)
 				fact := contracts.functions[function]
 				want, count := 0, 0
-				if name == "Independent" || name == "AlsoIndependent" {
+				if name == "Independent" || name == "AlsoIndependent" || name == "next16" {
 					want = 1
 				}
 				if fact != nil {

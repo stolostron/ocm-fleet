@@ -1153,6 +1153,9 @@ func (c *zeroChecker) copiedCollectionProblem(source, destination collectionView
 				destinationIndex := int64(index) - source.start + start
 				if source.dynamicStart {
 					destinationIndex = -1
+					if !span.dynamicStart && span.size() == 1 {
+						destinationIndex = span.start
+					}
 				}
 				problem.path = fieldPath(elementLabel(destinationIndex), rest)
 			}
@@ -1419,6 +1422,11 @@ func (c *zeroChecker) collectionAddress(value ssa.Value) (address, bool) {
 				offset = int(view.start + fixed)
 			}
 			return address{root: view.storage.root, path: append(slices.Clone(view.storage.path), offset)}, true
+		}
+	}
+	if assertion := pointerAssertion(value); assertion != nil {
+		if concrete := unboxSlotArgument(assertion.X); types.Identical(concrete.Type(), assertion.AssertedType) {
+			return c.collectionAddress(concrete)
 		}
 	}
 	return addressOf(value)

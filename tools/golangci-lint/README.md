@@ -153,8 +153,10 @@ permission from its protected owners. Replacing an existing nested value
 requires permission from its enclosing owners. Returning a protected pointer
 field, a pointer read from a protected collection, a map field, or a slice
 with accessible backing storage also exposes the representation.
-The return check follows explicit interface conversions and
-members of returned aggregate literals. Straight-line local bindings retain
+A copied array or struct field can expose the protected contents when its
+elements or fields include mutable references. The return check follows
+explicit interface conversions and members of returned aggregate literals.
+Straight-line local bindings retain
 the owner of a slice or map through boxing, comma-ok map lookups, and comma-ok
 assertions of local interfaces or protected interface fields. A binding retains
 its owner even inside an approved constructor. Writes and exposures check
@@ -576,7 +578,9 @@ types visible in the producing function, including across packages. Directly
 returned empty slice literals and typed nil slices have no element payload
 on failure. A wrapper
 that returns a new known error can carry a previously successful boxed type
-into its failure result. Checking the error makes successful values usable
+into its failure result. Generic wrappers retain a bound payload's failure
+source when forwarding its matching error, including with named returns.
+Checking the error makes successful values usable
 without defensive validation, subject to any declared presence guard.
 
 An API returning `(T, bool)` or `(T, bool, error)` can declare boolean presence:
@@ -754,13 +758,16 @@ direct calls that took the container and the reference.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.
-Collection reads also check the field written at a dynamic index. A read through
-a read-only pointer merge can inspect the selected pointee at the load. A store
+Collection reads also check the field written at a dynamic index. A read
+through successive pointer merges can inspect the selected pointee at the
+load when the merges have supported uses. A store
 through a branch-selected pointer checks the assigned value when an incoming
 address can refer to caller-owned storage. Collection history accounts for
 possible invalid stores through resolved alternatives of an element address.
 Stores through a pointer loaded from a parameter or global slot check the
-assigned value, as do indexed stores through a global slice header.
+assigned value, as do indexed stores through a global slice header. A pointer
+asserted from an interface retains its directly known storage. Stores through
+assertions with an unknown origin check the assigned value.
 Stores treat a pointer or slice result as fresh once its allocation and
 successful return are established. Collection builtins use the same slice proof.
 Parsing each element and checking its error before continuing is supported, including
@@ -818,6 +825,8 @@ described above. Small body summaries establish read-only use or a definite
 scalar write and are shared across packages. A subsequent channel send,
 receive, or range can invalidate a definite write summary. A range over a
 function invokes the iterator and can also invalidate that summary.
+Writes to package-level fields and pointer targets can restrict a summary to
+private storage when a borrowed argument could alias the package storage.
 Unsupported bodies remain
 possible mutations; the checker does not recursively analyze a whole call graph.
 When two summarized writes reach the same scalar slot, the last write supplies

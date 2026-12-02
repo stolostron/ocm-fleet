@@ -478,6 +478,45 @@ func GenericCheckedPayload(valid ID, fail bool) {
 	}
 }
 
+func boundGenericErrorPayload[T any](valid T, fail bool) (T, error) {
+	value, err := GenericErrorPayload(valid, fail)
+	return value, err
+}
+
+func namedGenericErrorPayload[T any](valid T, fail bool) (value T, err error) {
+	value, err = GenericErrorPayload(valid, fail)
+	return
+}
+
+func discardForwardedError[T any](valid T, fail bool) T {
+	value, _ := boundGenericErrorPayload(valid, fail)
+	return value
+}
+
+func discardNamedForwardedError[T any](valid T, fail bool) T {
+	value, _ := namedGenericErrorPayload(valid, fail)
+	return value
+}
+
+func returnSuccessWithoutPairedError[T any](valid T, fail bool) (T, error) {
+	value, err := GenericErrorPayload(valid, fail)
+	_ = err
+	return value, nil
+}
+
+func GenericForwardedPayload(valid ID, fail bool) {
+	Accept(discardForwardedError(valid, fail))      // want "argument may be an empty zeroflow.ID"
+	Accept(discardNamedForwardedError(valid, fail)) // want "argument may be an empty zeroflow.ID"
+	checked, err := boundGenericErrorPayload(valid, fail)
+	if err == nil {
+		Accept(checked)
+	}
+	unpaired, err := returnSuccessWithoutPairedError(valid, fail)
+	if err == nil {
+		Accept(unpaired) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
 func FixedSlice[T any]() []T { return make([]T, 2) }
 
 func ForwardSlice[T any](size int) []T { return FreshSlice[T](size) }

@@ -30,6 +30,10 @@ type LinkedRecord struct { // want LinkedRecord:"requires constructors"
 	byName   map[string]*int
 	lists    [][]int
 	mappings []map[int]int
+	arrays   [1]*int
+	nested   struct{ values [1][]int }
+	counts   [1]int
+	empty    [0]*int
 }
 
 func NewLinkedRecord() LinkedRecord { return LinkedRecord{} }
@@ -90,6 +94,22 @@ func ReturnAssertedPointer(record LinkedRecord) *int {
 
 func ReturnIndependentAssertedPointer(value int) *int {
 	return any(&value).(*int)
+}
+
+func ReturnProtectedArray(record LinkedRecord) [1]*int {
+	return record.arrays // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
+func ReturnProtectedStruct(record LinkedRecord) struct{ values [1][]int } {
+	return record.nested // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
+func ReturnScalarArray(record LinkedRecord) [1]int {
+	return record.counts
+}
+
+func ReturnEmptyArray(record LinkedRecord) [0]*int {
+	return record.empty
 }
 
 func WriteAliasFromCheckedFieldAssertion(record boxedRecord) {

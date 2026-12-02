@@ -346,7 +346,7 @@ func CopyShiftedSource(valid ID, offset int) []ID {
 	source := make([]ID, 2)
 	source[0] = valid
 	copy(destination, source[offset:offset][:1])
-	return destination // want "return may contain an empty zeroflow.ID at path \\[index\\]"
+	return destination // want "(?s)return may contain an empty zeroflow.ID.*certainty: possible.*path: \"\\[0\\]\""
 }
 
 func CopyGuardedSourceOffset(valid ID, offset int) []ID {

@@ -221,12 +221,10 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 }
 
 func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
-	if base := c.mutableStorageBase(value); base != nil {
-		if p := c.unapprovedOwner(base, ancestors); p != nil {
-			c.reportProtected(value, p, "domainconstruct.mutable-exposure", "return", "mutable-contents",
-				"do not expose mutable contents of "+p.name)
-			return
-		}
+	if p := c.returnedStorageOwner(value, ancestors); p != nil {
+		c.reportProtected(value, p, "domainconstruct.mutable-exposure", "return", "mutable-contents",
+			"do not expose mutable contents of "+p.name)
+		return
 	}
 	switch value := ast.Unparen(value).(type) {
 	case *ast.CompositeLit:
@@ -250,6 +248,43 @@ func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
 			c.checkReturnedStorage(value.Args[0], ancestors)
 		}
 	}
+}
+
+func (c *checker) returnedStorageOwner(value ast.Expr, ancestors []ast.Node) *policy {
+	if base := c.mutableStorageBase(value); base != nil {
+		return c.unapprovedOwner(base, ancestors)
+	}
+	switch value := ast.Unparen(value).(type) {
+	case *ast.SelectorExpr, *ast.IndexExpr:
+		// Copying an aggregate can still return references to its contents.
+		if owner := c.unapprovedOwner(value, ancestors); owner != nil &&
+			containsMutableStorage(c.pass.TypesInfo.TypeOf(value), make(map[types.Type]bool)) {
+			return owner
+		}
+	}
+	return nil
+}
+
+func containsMutableStorage(t types.Type, cache map[types.Type]bool) bool {
+	if mutable, found := cache[t]; found {
+		return mutable
+	}
+	var mutable bool
+	switch shape := t.Underlying().(type) {
+	case *types.Pointer, *types.Slice, *types.Map:
+		return true
+	case *types.Array:
+		mutable = shape.Len() != 0 && containsMutableStorage(shape.Elem(), cache)
+	case *types.Struct:
+		for field := range shape.Fields() {
+			if containsMutableStorage(field.Type(), cache) {
+				mutable = true
+				break
+			}
+		}
+	}
+	cache[t] = mutable
+	return mutable
 }
 
 func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {

@@ -166,7 +166,7 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 				return c.memoryAtProblem(location, t, instructionPoint(value), point, context, seen, make(map[memoryVisit]bool))
 			}
 			if merge, ok := value.X.(*ssa.Phi); ok {
-				return c.mergedPointerRead(merge, path, t, instructionPoint(value), point, context, seen)
+				return c.mergedPointerRead(merge, nil, path, t, instructionPoint(value), point, context, seen)
 			}
 			if _, array := value.Type().Underlying().(*types.Array); array {
 				if view, ok := c.collectionOf(value); ok {
@@ -227,7 +227,14 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 }
 
 // Read each directly resolved pointee at the load, after possible later writes.
-func (c *zeroChecker) mergedPointerRead(merge *ssa.Phi, path []int, t types.Type, read, use flowPoint, context flowContext, seen map[valueVisit]bool) *zeroProblem {
+func (c *zeroChecker) mergedPointerRead(merge, downstream *ssa.Phi, path []int, t types.Type, read, use flowPoint, context flowContext, seen map[valueVisit]bool) *zeroProblem {
+	visit := valueVisit{merge, pathKey(path), t}
+	if seen[visit] {
+		return nil
+	}
+	seen[visit] = true
+	defer delete(seen, visit)
+
 	// Each pointee history accounts for direct calls through mutation
 	// reachability. A store through the merge would require tracking which
 	// target the store selected.
@@ -238,6 +245,11 @@ func (c *zeroChecker) mergedPointerRead(merge *ssa.Phi, path []int, t types.Type
 		switch reference := reference.(type) {
 		case *ssa.DebugRef, *ssa.Call:
 			continue
+		case *ssa.Phi:
+			// The downstream merge has already been checked for writes.
+			if reference == downstream || reference == merge {
+				continue
+			}
 		case *ssa.UnOp:
 			if reference.Op == token.MUL {
 				continue
@@ -250,6 +262,12 @@ func (c *zeroChecker) mergedPointerRead(merge *ssa.Phi, path []int, t types.Type
 		if !c.work.take() {
 			return alternatives.problem().uncertain()
 		}
+		if incoming == merge {
+			continue
+		}
+		if constant, ok := incoming.(*ssa.Const); ok && constant.IsNil() {
+			continue // A nil dereference cannot return a value.
+		}
 		edge := c.edgeContext(context, merge.Block(), index)
 		if !edge.possible {
 			continue
@@ -258,6 +276,8 @@ func (c *zeroChecker) mergedPointerRead(merge *ssa.Phi, path []int, t types.Type
 		if location, known := c.collectionAddress(incoming); known {
 			location.path = append(location.path, path...)
 			problem = c.memoryAtProblem(location, t, read, use, edge, seen, make(map[memoryVisit]bool))
+		} else if previous, ok := incoming.(*ssa.Phi); ok {
+			problem = c.mergedPointerRead(previous, merge, path, t, read, use, edge, seen)
 		}
 		if alternatives.add(problem) {
 			break
