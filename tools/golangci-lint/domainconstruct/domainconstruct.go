@@ -322,7 +322,8 @@ func (c *checker) approved(p *policy, ancestors []ast.Node) bool {
 	for _, ancestor := range slices.Backward(ancestors) {
 		switch function := ancestor.(type) {
 		case *ast.FuncLit:
-			// A returned closure must not inherit permission to manufacture values.
+			// Construction permission belongs to the declared function body.
+			// Closures can execute outside that body's validation path.
 			return false
 		case *ast.FuncDecl:
 			fn, _ := c.pass.TypesInfo.Defs[function.Name].(*types.Func)

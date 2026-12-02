@@ -249,11 +249,23 @@ func ReadThroughMergedPointer(valid ID, choose bool) ID {
 	return *target // want "return may produce an empty zeroflow.ID"
 }
 
+func ReadThroughMergedPointerAfterCall(valid ID, choose bool) ID {
+	target := new(ID)
+	if choose {
+		target = &valid
+	}
+	keepIDPointer(target) // want "argument may be an empty zeroflow.ID"
+	return *target       // want "return may produce an empty zeroflow.ID"
+}
+
+func keepIDPointer(*ID) {}
+
 func ReadThroughMergedValidPointers(first, second ID, choose bool) ID {
 	target := &first
 	if choose {
 		target = &second
 	}
+	keepIDPointer(target)
 	return *target
 }
 

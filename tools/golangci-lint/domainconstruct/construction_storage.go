@@ -28,11 +28,6 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 				}
 				continue
 			}
-		case *ast.RangeStmt:
-			// The incoming owner can still reach uses after a range that
-			// executes no iterations.
-			c.walk(statement, ancestors)
-			continue
 		case *ast.TypeSwitchStmt:
 			// The guard can use incoming bindings. Its clauses have
 			// separate scopes for any storage they bind.
@@ -41,7 +36,7 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 			continue
 		case *ast.AssignStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.EmptyStmt,
 			*ast.ReturnStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt,
-			*ast.BlockStmt, *ast.IfStmt:
+			*ast.BlockStmt, *ast.IfStmt, *ast.RangeStmt:
 		default:
 			// Loops, switches, and branches outside an if have no local join.
 			clear(c.storageAliases)
@@ -62,7 +57,7 @@ func (c *checker) checkCaseClause(clause *ast.CaseClause, ancestors []ast.Node, 
 }
 
 func (c *checker) checkStorageBody(body []ast.Stmt, ancestors []ast.Node, variable *types.Var, owner *policy) {
-	// Clauses and iterations track their local bindings independently.
+	// Clauses track their local bindings independently.
 	outer := c.storageAliases
 	c.storageAliases = nil
 	c.setStorageAlias(variable, owner)
@@ -114,7 +109,17 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 		}
 	}
 	c.walk(statement.X, ancestors)
-	c.checkStorageBody(statement.Body.List, append(ancestors, statement.Body), variable, owner)
+	incoming := c.storageAliases
+	c.storageAliases = maps.Clone(incoming)
+	c.setStorageAlias(variable, owner)
+	c.checkBlock(statement.Body, ancestors)
+	c.leaveStorageScope(statement)
+	bodyAliases := c.storageAliases
+	c.storageAliases = incoming
+	if !c.blockTerminates(statement.Body) {
+		// The incoming owners can still reach later uses if the range is empty.
+		c.mergeStorageAliases(bodyAliases, ancestors)
+	}
 }
 
 func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
@@ -145,16 +150,20 @@ func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
 	} else if c.storageAliases == nil {
 		c.storageAliases = thenAliases
 	} else {
-		// An owner from either reachable branch suffices for a diagnostic.
-		// Prefer one whose policy restricts the enclosing function.
-		for variable, owner := range thenAliases {
-			prior := c.storageAliases[variable]
-			if prior == nil || !c.approved(owner, ancestors) || c.approved(prior, ancestors) {
-				c.storageAliases[variable] = owner
-			}
-		}
+		c.mergeStorageAliases(thenAliases, ancestors)
 	}
 	c.leaveStorageScope(statement)
+}
+
+// Either reachable path can supply an owner. Prefer one whose policy
+// restricts the enclosing function.
+func (c *checker) mergeStorageAliases(aliases map[*types.Var]*policy, ancestors []ast.Node) {
+	for variable, owner := range aliases {
+		prior := c.storageAliases[variable]
+		if prior == nil || prior != owner && (!c.approved(owner, ancestors) || c.approved(prior, ancestors)) {
+			c.setStorageAlias(variable, owner)
+		}
+	}
 }
 
 // Check the body using bindings at the literal, including writes before a

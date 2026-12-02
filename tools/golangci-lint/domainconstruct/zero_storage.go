@@ -29,7 +29,7 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function, includeSliceParamet
 			for index, instruction := range block.Instrs {
 				// Once a local address is published, an ordinary call can reach it
 				// without receiving it as an argument. Index direct publications
-				// by root so private pointer slots need no additional path search.
+				// by root so unpublished slots need no additional path search.
 				for value := range c.publishedValues(instruction) {
 					location, known := addressOf(unboxSlotArgument(value))
 					if known && localStorageRoot(location.root) {

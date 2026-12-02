@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"iter"
 
 	"encodingvalues"
 )
@@ -484,7 +485,7 @@ func DecodeAfterPrivateSlotHandoff(data []byte) (encodingvalues.ID, error) {
 	return id, nil
 }
 
-//domain:constructors NewScalarDecodedRecord NewScalarDecodedRecordWithWitness NewRepairedScalarDecodedRecord
+//domain:constructors NewScalarDecodedRecord NewScalarDecodedRecordWithWitness NewRepairedScalarDecodedRecord NewScalarDecodedRecordAfterIterator
 type scalarDecodedRecord struct {
 	Name    string
 	Version int
@@ -519,6 +520,20 @@ func NewRepairedScalarDecodedRecord() (scalarDecodedRecord, error) {
 	return value, nil
 }
 
+func NewScalarDecodedRecordAfterIterator(records iter.Seq[scalarDecodedRecord]) (scalarDecodedRecord, error) {
+	var value scalarDecodedRecord
+	found := false
+	for record := range records {
+		value = record
+		found = true
+	}
+	if !found {
+		return scalarDecodedRecord{}, errors.New("missing record")
+	}
+	value.Name = ""
+	return value, nil // want "return may produce a zero decodeflow.scalarDecodedRecord"
+}
+
 func SuccessfulDecodeKeepsDisjointElement(valid encodingvalues.ID) []encodingvalues.ID {
 	values := []encodingvalues.ID{valid, valid}
 	if err := json.Unmarshal([]byte(`""`), (*string)(&values[0])); err != nil {
@@ -550,6 +565,21 @@ func DecodeThroughAliasedSliceHeader(valid encodingvalues.ID) (encodingvalues.ID
 		return "", err
 	}
 	return alias[0][0], nil // want "return may produce an empty encodingvalues.ID"
+}
+
+var publishedJSONSlice *[][1]encodingvalues.ID
+
+func replacePublishedJSONSlice(next [][1]encodingvalues.ID) { *publishedJSONSlice = next }
+
+func ReadAliasAfterPublishedSliceIsReplaced(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	original := [][1]encodingvalues.ID{{valid}}
+	destination := original
+	publishedJSONSlice = &destination
+	replacePublishedJSONSlice([][1]encodingvalues.ID{{valid}})
+	if err := json.Unmarshal([]byte(`[[]]`), &destination); err != nil {
+		return "", err
+	}
+	return original[0][0], nil
 }
 
 func ReturnAfterDecodeThroughAliasedSliceHeader(valid encodingvalues.ID) ([][1]encodingvalues.ID, error) {

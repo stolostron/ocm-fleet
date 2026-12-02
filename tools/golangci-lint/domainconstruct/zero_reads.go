@@ -249,7 +249,11 @@ func storageHandoff(instruction ssa.Instruction) bool {
 	case "RWMutex":
 		return name == "Lock" || name == "RLock" || name == "TryLock" || name == "TryRLock"
 	case "Map":
-		return name == "Load"
+		// These reads can observe a write covered by sync.Map's memory model.
+		switch name {
+		case "Load", "LoadAndDelete", "LoadOrStore", "Swap", "CompareAndSwap", "CompareAndDelete":
+			return true
+		}
 	}
 	return false
 }

@@ -115,6 +115,28 @@ func ReadSharedAfterMapLoad(raw string, valid ID) ID {
 	return valid
 }
 
+func ReadSharedAfterMapLoadOrStore(raw string, valid ID) ID {
+	var ready sync.Map
+	go func() {
+		for {
+			if _, started := ready.Load("start"); started {
+				break
+			}
+		}
+		raw = ""
+		ready.Store("done", true)
+	}()
+	if raw == "" {
+		ready.Store("start", true)
+		return valid
+	}
+	ready.Store("start", true)
+	if _, complete := ready.LoadOrStore("done", true); complete {
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
 func ReadPrivateAfterMapLoad(raw string, ready *sync.Map, valid ID) ID {
 	if raw == "" {
 		return valid

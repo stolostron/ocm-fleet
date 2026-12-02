@@ -167,9 +167,10 @@ bindings after the `if`.
 Switch and select clauses track bindings within each clause. A type switch can
 give a slice or map case variable the guard operand's owner. Ranging over a
 protected slice or map can bind its owner to a slice or map iteration value
-inside the loop body. An incoming owner remains possible after the range,
-including when the loop executes zero iterations. Each specification in a
-local `var` group is bound before the next initializer is checked. A closure
+inside the loop body. A range body can also bind an outer variable to
+protected storage for later uses. Incoming owners remain possible after
+the range because the loop can execute zero iterations. Each specification
+in a local `var` group is bound before the next initializer is checked. A closure
 body sees the aliases present at the literal. Creating the closure preserves
 those bindings in the surrounding code. A direct call to a literal or a single-use local
 closure can rebind a captured descriptor when the body proves a straight-line
@@ -338,14 +339,15 @@ considered together preserve it. A variadic slot can establish initialization
 when it lies within the guaranteed argument length. A possible
 slot in a known backing range can still invalidate an earlier value when
 the spread length varies. Later field writes can invalidate an earlier
-whole-value decode proof. Merged destinations can establish that proof when
-they agree on the storage and
-runtime pointer type. An overlapping write through a merged pointer or a
+whole-value decode or iterator initialization proof. Merged destinations
+can establish a decode proof when they agree on the storage and runtime
+pointer type. An overlapping write through a merged pointer or a
 helper can invalidate the supplying slot's earlier origin. This includes
 writes through pointer-slot addresses boxed in an
 interface, possible appends to the slot's backing array, and handoffs that can
 reassign a captured pointer slot. A call can reach a slot through a selected
-closure or through an address previously published to shared storage. For a
+closure or through an address previously published to shared storage,
+including the address of a slice header or interface slot. For a
 private slot, a helper that writes through
 a disjoint argument or only reads the supplying slot can leave its origin
 intact. The checker keeps tracking required fields in an ordinary envelope.
@@ -706,7 +708,7 @@ and complete sequential fills using `range` or an
 index from zero to the length. A fill must assign every element on every back
 edge; a `continue` that skips an assignment or a `break` does not establish that
 contract. A complete fill also requires stable backing storage. Channels and
-recognized synchronization operations, including `sync.Once.Do`, `sync.Map.Load`,
+recognized synchronization operations, including `sync.Once.Do`, `sync.Map` reads,
 successful mutex lock attempts, atomic loads, and atomic read-modify-write
 operations, can hand control to another owner after a view has been published.
 Publication includes a helper that stores the view in a global or an insertion

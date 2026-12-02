@@ -313,6 +313,20 @@ func IteratorFlagFromPreviousPass(first, second iter.Seq[ID], use func(ID)) {
 	}
 }
 
+func IteratorFlagWrittenThroughLocalSlice(values iter.Seq[ID]) (ID, error) {
+	var id ID
+	found := false
+	flags := []*bool{&found}
+	*flags[0] = true
+	for value := range values {
+		id, found = value, true
+	}
+	if !found {
+		return "", errors.New("no value")
+	}
+	return id, nil // want "return may produce an empty zeroflow.ID"
+}
+
 func IteratorFreshFlag(first, second iter.Seq[ID], use func(ID)) {
 	for _, values := range []iter.Seq[ID]{first, second} {
 		found := false

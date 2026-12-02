@@ -197,11 +197,10 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 			}
 			// An ordinary call can replace a published slot without receiving an
 			// argument. A selected closure can also reach it through a capture.
-			if pointerSlot && !possiblyChanged {
+			if !possiblyChanged {
 				before := flowPoint{point.block, index}
-				target := mutationTarget{address: location}
-				if common.StaticCallee() == nil {
-					possiblyChanged = c.mayReferenceStorage(common.Value, target, before, make(map[ssa.Value]bool))
+				if pointerSlot && common.StaticCallee() == nil {
+					possiblyChanged = c.mayReferenceStorage(common.Value, mutationTarget{address: location}, before, make(map[ssa.Value]bool))
 				}
 				if !possiblyChanged {
 					possiblyChanged = c.slotPublishedBefore(location, before)

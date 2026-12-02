@@ -174,6 +174,7 @@ func (c *zeroChecker) zeroBefore(storage *ssa.Alloc, point flowPoint, seen map[f
 	seen[point] = true
 	// A reaching reset or allocation must precede any possible write, even
 	// when the previous execution of the iterator came from a back edge.
+	location := address{root: storage}
 	checkedSharing := false
 	for index := point.index - 1; index >= 0; index-- {
 		if !c.work.take() {
@@ -184,19 +185,24 @@ func (c *zeroChecker) zeroBefore(storage *ssa.Alloc, point flowPoint, seen map[f
 			return true
 		}
 		if !checkedSharing && storageHandoff(instruction) {
-			if c.storageSharedBefore(mutationTarget{address: address{root: storage}}, flowPoint{point.block, index + 1}) {
+			if c.storageSharedBefore(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
 				return false
 			}
 			checkedSharing = true
 		}
 		if store, ok := instruction.(*ssa.Store); ok {
-			if target, known := addressOf(store.Addr); known && target.root == storage {
+			target, known := c.collectionAddress(store.Addr)
+			if known && sameStorage(target, location) {
 				value, constant := store.Val.(*ssa.Const)
 				return constant && zeroConstant(value)
 			}
+			if !known && storeTypeMayOverwrite(store.Val.Type(), storageType(location)) &&
+				c.storeMayOverlap(store.Addr, mutationTarget{address: location}, make(map[ssa.Value]bool)) {
+				return false
+			}
 		}
 		if call, ok := instruction.(ssa.CallInstruction); ok {
-			if _, scheduled := call.(*ssa.Defer); !scheduled && c.callMayMutate(call.Common(), address{root: storage}, flowPoint{point.block, index}) {
+			if _, scheduled := call.(*ssa.Defer); !scheduled && c.callMayMutate(call.Common(), location, flowPoint{point.block, index}) {
 				return false
 			}
 		}

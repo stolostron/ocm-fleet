@@ -155,6 +155,30 @@ func WriteAliasAfterRange(record Record, count int) {
 	items[0] = 7
 }
 
+func WriteAliasBoundDuringRange(records []Record) {
+	items := []int{1}
+	for _, record := range records {
+		items = record.items
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteIncomingAliasDuringRange(record Record, count int) {
+	items := record.items
+	for range count {
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+}
+
+func WriteAfterRangeRebindReturns(records []Record) {
+	items := []int{1}
+	for _, record := range records {
+		items = record.items
+		return
+	}
+	items[0] = 7
+}
+
 //domain:constructors newAddressedAliasRecord
 type addressedAliasRecord struct{ items []int } // want addressedAliasRecord:"requires constructors"
 

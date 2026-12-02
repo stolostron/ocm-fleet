@@ -228,14 +228,15 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 
 // Read each directly resolved pointee at the load, after possible later writes.
 func (c *zeroChecker) mergedPointerRead(merge *ssa.Phi, path []int, t types.Type, read, use flowPoint, context flowContext, seen map[valueVisit]bool) *zeroProblem {
-	// Each pointee history can resolve its own writes. A store through the
-	// merge would require tracking which target the store selected.
+	// Each pointee history accounts for direct calls through mutation
+	// reachability. A store through the merge would require tracking which
+	// target the store selected.
 	for _, reference := range *merge.Referrers() {
 		if !c.work.take() {
 			return nil
 		}
 		switch reference := reference.(type) {
-		case *ssa.DebugRef:
+		case *ssa.DebugRef, *ssa.Call:
 			continue
 		case *ssa.UnOp:
 			if reference.Op == token.MUL {
@@ -848,7 +849,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 				return nil
 			case mutationUnknown:
 				if _, synchronous := call.(*ssa.Call); synchronous && c.iteratorInitializes(call.Common(), location, t, before, context) {
-					return nil
+					return c.afterFieldWrites(nil, fields, t, context.use)
 				}
 				prior := c.memoryHistoryProblem(location, t, before, use, context, values, seen, fields)
 				if prior == nil && !storageHasDomainContract(location, t) {
