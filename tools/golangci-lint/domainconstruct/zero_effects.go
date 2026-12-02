@@ -149,6 +149,8 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 		return c.mayReferenceStorage(value.X, storage, point, seen)
 	case *ssa.MakeMap:
 		return c.mapEntriesMayReference(value, nil, storage, point, point, seen)
+	case *ssa.MakeChan:
+		return c.channelMaySupplyReference(value, storage, point, point, seen)
 	case *ssa.Lookup:
 		if referenceValueType(value.Type()) {
 			return c.mapMaySupplyReference(value.X, value.Index, storage, instructionPoint(value), point, seen)

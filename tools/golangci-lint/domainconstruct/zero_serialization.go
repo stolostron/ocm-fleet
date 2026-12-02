@@ -286,7 +286,7 @@ func (c *zeroChecker) jsonMayClearArray(t types.Type, path []int) bool {
 	case *types.Array:
 		return jsonCanZeroArray(types.NewPointer(t))
 	case *types.Struct:
-		if hasJSONDecoder(types.NewPointer(t)) {
+		if hasJSONDecoder(t) {
 			return false
 		}
 		for field := range c.jsonShape.fields(t, true) {

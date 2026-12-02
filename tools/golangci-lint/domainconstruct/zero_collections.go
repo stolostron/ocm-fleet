@@ -1059,11 +1059,18 @@ func (c *zeroChecker) zeroedMembers(execution executedCall, location address) (m
 	if _, asynchronous := execution.call.(*ssa.Go); !ok || execution.conditional || asynchronous {
 		return mutationTarget{}, false
 	}
+	var view, source collectionView
+	var known bool
 	name := builtin.Name()
-	if name != "clear" && name != "copy" {
+	switch name {
+	case "clear", "copy":
+		view, known = c.collectionOfIn(common.Args[0], execution.context)
+	case "append":
+		effect, resolved := c.appendEffect(common, execution.context)
+		view, source, known = effect.writes, effect.added, resolved && effect.backing == appendReuses
+	default:
 		return mutationTarget{}, false
 	}
-	view, known := c.collectionOfIn(common.Args[0], execution.context)
 	if !known || view.storage.root != location.root || !pathPrefix(view.storage.path, location.path) || slices.Contains(view.storage.path, -1) {
 		return mutationTarget{}, false
 	}
@@ -1079,18 +1086,20 @@ func (c *zeroChecker) zeroedMembers(execution executedCall, location address) (m
 	if view.dynamicStart || end <= view.start {
 		return mutationTarget{}, false
 	}
-	if name == "copy" {
+	if name != "clear" {
 		if _, scalar := view.element.Underlying().(*types.Basic); !scalar {
 			return mutationTarget{}, false
 		}
-		source, known := c.collectionOfIn(common.Args[1], execution.context)
-		source = boundedView(source, execution.context)
-		if !known || source.dynamicStart {
-			return mutationTarget{}, false
-		}
-		end = copyWriteView(view, source).guaranteedEnd()
-		if end <= view.start {
-			return mutationTarget{}, false
+		if name == "copy" {
+			source, known = c.collectionOfIn(common.Args[1], execution.context)
+			source = boundedView(source, execution.context)
+			if !known || source.dynamicStart {
+				return mutationTarget{}, false
+			}
+			end = copyWriteView(view, source).guaranteedEnd()
+			if end <= view.start {
+				return mutationTarget{}, false
+			}
 		}
 		copied := end - view.start
 		source.setLengthBounds(copied, copied)

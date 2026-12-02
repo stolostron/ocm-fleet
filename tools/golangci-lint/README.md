@@ -176,8 +176,8 @@ switch checks each clause with the owners available after its initializer.
 Each select clause starts with the incoming owners and applies its own receive
 assignment before checking the body. A type switch can give its case variable
 the guard operand's owner when a case type can carry a pointer, slice, map,
-or interface payload. A clause with several such alternatives can retain the
-owner through its interface binding.
+or interface payload. Multi-type and default clauses can retain the owner
+through their interface bindings.
 A classic `for` initializer sees the incoming owners and can bind an alias
 for use inside the loop. A binding used repeatedly in the loop must remain
 unchanged in the body and post statement. A classic `for`, `switch`, or
@@ -769,9 +769,10 @@ proves that a copy or clear writes nothing. Writes through `copy`, `clear`, or
 an in-place `append` check for invalid elements after the backing storage is
 shared. An allocating append places the added elements in new storage. A clear
 replaces the prior values in slots it definitely covers, including boxed
-payloads replaced with nil interfaces. A definite clear or copy of proven
-zero scalar elements into a fixed array range removes older writes in that
-range as evidence that a containing value is nonzero.
+payloads replaced with nil interfaces. A definite clear or a transfer of
+proven zero scalar elements into a fixed array range can invalidate evidence
+that the containing value is nonzero. Transfers include a `copy` or an append
+that reuses the backing array.
 A reslice with a variable low bound and a known high bound can expose
 unfilled slots past the original length, up to that high bound.
 A slice-to-array pointer exposes the converted prefix. An array value records
@@ -805,7 +806,8 @@ channel receives preserve that reachability. This includes lookups through named
 conversions and sends and receives in `select` cases and through directional
 channel aliases. Local lookups and receives also consider preceding calls
 that can write to the container and have the stored reference in an argument
-or closure capture.
+or closure capture. A helper that receives a local channel can reach the
+reference values sent on that channel before the call.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.

@@ -673,6 +673,39 @@ func DecodeThroughNestedArrayWithHook(valid encodingvalues.ID) ([]rowWithDecodeH
 	return rows, nil
 }
 
+type ArrayRowHook struct{}
+
+func (*ArrayRowHook) UnmarshalJSON([]byte) error { return nil }
+
+func DecodeUnnamedArrayRowWithPromotedHook(valid encodingvalues.ID) ([]struct {
+	ArrayRowHook
+	IDs [1]encodingvalues.ID
+}, error) {
+	rows := []struct {
+		ArrayRowHook
+		IDs [1]encodingvalues.ID
+	}{{IDs: [1]encodingvalues.ID{valid}}}
+	destination := rows
+	if err := json.Unmarshal([]byte(`[{"IDs":[]}]`), &destination); err != nil {
+		return nil, err
+	}
+	return rows, nil // want "return may contain an empty encodingvalues.ID at path \\[0\\].IDs\\[0\\]"
+}
+
+type rowWithPromotedHook struct {
+	ArrayRowHook
+	IDs [1]encodingvalues.ID
+}
+
+func DecodeNamedArrayRowWithPromotedHook(valid encodingvalues.ID) ([]rowWithPromotedHook, error) {
+	rows := []rowWithPromotedHook{{IDs: [1]encodingvalues.ID{valid}}}
+	destination := rows
+	if err := json.Unmarshal([]byte(`[{"IDs":[]}]`), &destination); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 func DecodeIntoDynamicSliceStart(index int, valid encodingvalues.ID) ([][1]encodingvalues.ID, error) {
 	rows := [][1]encodingvalues.ID{{valid}, {valid}}
 	destination := rows[index:index]

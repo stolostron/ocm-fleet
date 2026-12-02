@@ -119,6 +119,27 @@ func JoinedErrorAfterDisjointMapFieldMutation() (ID, error) {
 	return "", errors.Join(errs...)
 }
 
+func clearQueuedError(queue <-chan *error) { *<-queue = nil }
+
+func JoinedErrorAfterMutationThroughQueuedReference() (ID, error) {
+	errs := make([]error, 1)
+	queue := make(chan *error, 1)
+	queue <- &errs[0]
+	errs[0] = errors.New("failure")
+	clearQueuedError(queue)
+	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+}
+
+func JoinedErrorAfterDisjointQueuedReference() (ID, error) {
+	errs := make([]error, 1)
+	var other error
+	queue := make(chan *error, 1)
+	queue <- &other
+	errs[0] = errors.New("failure")
+	clearQueuedError(queue)
+	return "", errors.Join(errs...)
+}
+
 func clearReferencedError(refs []*error) { *refs[0] = nil }
 
 func JoinedErrorAfterMutationThroughAppendedPointer() (ID, error) {

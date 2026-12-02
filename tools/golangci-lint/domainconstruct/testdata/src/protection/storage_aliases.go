@@ -207,6 +207,23 @@ func WriteAliasFromMultiTypeSwitch(record Record, independent any) {
 	}
 }
 
+func WriteAliasFromDefaultTypeSwitch(record Record, independent any) {
+	switch values := any(record.items).(type) {
+	case nil, string:
+		_ = values
+	default:
+		items := values.([]int)
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+	switch values := independent.(type) {
+	case string:
+		_ = values
+	default:
+		items := values.([]int)
+		items[0] = 7
+	}
+}
+
 func WriteAliasFromRange(record LinkedRecord, independent [][]int) {
 	for _, list := range record.lists {
 		list[0] = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
