@@ -36,15 +36,17 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 			c.forgetStorageRebindings(statement)
 			continue
 		case *ast.ForStmt, *ast.SwitchStmt, *ast.SelectStmt:
+			// A loop can carry writes from an earlier iteration. Use only
+			// unchanged incoming bindings when the statement has no join.
+			c.forgetStorageRebindings(statement)
 			incoming := c.storageAliases
-			c.storageAliases = nil
+			c.storageAliases = maps.Clone(incoming)
 			c.walk(statement, ancestors)
 			c.storageAliases = incoming
-			c.forgetStorageRebindings(statement)
 			continue
 		case *ast.AssignStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.EmptyStmt,
 			*ast.ReturnStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt,
-			*ast.BlockStmt, *ast.IfStmt, *ast.RangeStmt:
+			*ast.BlockStmt, *ast.IfStmt, *ast.RangeStmt, *ast.CaseClause, *ast.CommClause:
 		default:
 			// Jumps and labels have no local join.
 			clear(c.storageAliases)
@@ -97,7 +99,7 @@ func (c *checker) checkCaseClause(clause *ast.CaseClause, ancestors []ast.Node, 
 func (c *checker) checkStorageBody(body []ast.Stmt, ancestors []ast.Node, variable *types.Var, owner *policy) {
 	// Clauses track their local bindings independently.
 	outer := c.storageAliases
-	c.storageAliases = nil
+	c.storageAliases = maps.Clone(outer)
 	c.setStorageAlias(variable, owner)
 	c.checkStorageStatements(body, ancestors)
 	c.storageAliases = outer

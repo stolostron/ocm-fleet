@@ -166,11 +166,11 @@ outer variable. An `if` branch sees bindings from its initializer and its own
 assignments. A reachable branch can preserve a binding's owner for a later
 write. A branch that returns or ends with the builtin `panic` contributes no
 bindings after the `if`.
-Switch and select clauses track bindings within each clause. A type switch can
-give a slice or map case variable the guard operand's owner. A classic `for`,
-`switch`, or `select` can retain an incoming binding afterwards if the
-statement contains no direct assignment to the binding. Ranging over a
-protected slice or map can bind its owner to a slice or map iteration value
+Switch and select clauses track local bindings independently. A type switch
+can give a slice or map case variable the guard operand's owner. A classic
+`for`, `switch`, or `select` can retain an incoming binding within and after
+the statement when it contains no direct assignment to the binding. Ranging
+over a protected slice or map can bind its owner to a slice or map iteration value
 inside the loop body. A range body can also bind an outer variable to
 protected storage for later uses. Incoming owners remain possible after
 the range because the loop can execute zero iterations. Each specification
@@ -720,8 +720,9 @@ recognized synchronization operations, including `sync.Once.Do`, `sync.Map` read
 successful mutex lock attempts, atomic loads, and atomic read-modify-write
 operations, can hand control to another owner after a view has been published.
 Publication includes a helper that stores the view in a global or an insertion
-as a key or value into a map that can be global or borrowed. The same sharing
-evidence can invalidate earlier writes to collection slots, a guarded read,
+as a key or value into a map that can be global or borrowed. Stores through
+global slice headers and borrowed pointers can also publish a view. The same
+sharing evidence can invalidate earlier writes to collection slots, a guarded read,
 pre-handoff `errors.Join` contents, and an iterator flag's earlier
 initialization. A previously stored invalid boxed value can still reach a use
 after synchronization, with possible certainty if the storage could change.

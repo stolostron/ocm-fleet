@@ -327,6 +327,32 @@ func FillAfterMapPublication(valid ID, writes chan<- int, ack <-chan struct{}) [
 	return values // want "return may contain an empty zeroflow.ID"
 }
 
+var publishedSlices = make([][]ID, 1)
+
+func FillAfterGlobalSliceStore(valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	values := []ID{valid}
+	publishedSlices[0] = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values // want "return may contain an empty zeroflow.ID"
+}
+
+type fillState struct{ values []ID }
+
+func FillAfterBorrowedPointerStore(slot **fillState, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	values := []ID{valid}
+	(*slot).values = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values // want "return may contain an empty zeroflow.ID"
+}
+
 func FillAfterBorrowedMapPublication(shared map[int][]ID, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
 	values := []ID{valid}
 	shared[0] = values

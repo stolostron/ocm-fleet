@@ -210,6 +210,38 @@ func WriteAfterSwitchRebindsOneAlias(record Record, mode int) {
 	keys[0] = 7 // want "modify protection.Record through NewRecord"
 }
 
+func WriteOuterAliasInsideControlFlow(record Record, mode int, ready <-chan struct{}) {
+	items := record.items
+	switch mode {
+	case 1:
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+	select {
+	case <-ready:
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	default:
+	}
+	for i := 0; i < mode; i++ {
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+	switch any(mode).(type) {
+	case int:
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+}
+
+func WriteFreshAliasInsideControlFlow(record Record, mode int) {
+	items := record.items
+	switch items = []int{1}; mode {
+	case 1:
+		items[0] = 7
+	}
+	items = record.items
+	for items = []int{1}; mode > 0; mode-- {
+		items[0] = 7
+	}
+}
+
 func WriteAliasBoundDuringRange(records []Record) {
 	items := []int{1}
 	for _, record := range records {

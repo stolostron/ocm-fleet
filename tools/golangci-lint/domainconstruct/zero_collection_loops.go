@@ -170,23 +170,24 @@ func (c *zeroChecker) publishedValues(instruction ssa.Instruction) iter.Seq[ssa.
 				}
 			}
 		case *ssa.Store:
-			if target, known := addressOf(i.Addr); known && borrowedRoot(target.root) {
+			target, known := addressOf(i.Addr)
+			if borrowedRoot(target.root) || !known && borrowedReference(i.Addr) {
 				yield(i.Val)
 			}
 		case *ssa.MapUpdate:
-			if borrowedMap(i.Map) && yield(i.Key) {
+			if borrowedReference(i.Map) && yield(i.Key) {
 				yield(i.Value)
 			}
 		}
 	}
 }
 
-func borrowedMap(value ssa.Value) bool {
+func borrowedReference(value ssa.Value) bool {
 	work := workBudget(maxInferenceWork)
-	return borrowedMapOrigin(value, make(map[*ssa.Phi]bool), &work)
+	return borrowedReferenceOrigin(value, make(map[*ssa.Phi]bool), &work)
 }
 
-func borrowedMapOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *workBudget) bool {
+func borrowedReferenceOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *workBudget) bool {
 	if !work.take() {
 		return true // An unexamined origin may publish the value.
 	}
@@ -197,16 +198,21 @@ func borrowedMapOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *workBudget
 		}
 		seen[value] = true
 		for _, incoming := range value.Edges {
-			if borrowedMapOrigin(incoming, seen, work) {
+			if borrowedReferenceOrigin(incoming, seen, work) {
 				return true
 			}
 		}
 	case *ssa.ChangeType:
-		return borrowedMapOrigin(value.X, seen, work)
+		return borrowedReferenceOrigin(value.X, seen, work)
+	case *ssa.FieldAddr:
+		return borrowedReferenceOrigin(value.X, seen, work)
+	case *ssa.IndexAddr:
+		return borrowedReferenceOrigin(value.X, seen, work)
+	case *ssa.Slice:
+		return borrowedReferenceOrigin(value.X, seen, work)
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
-			location, known := addressOf(value.X)
-			return known && borrowedRoot(location.root)
+			return borrowedReferenceOrigin(value.X, seen, work)
 		}
 	}
 	return borrowedRoot(value)
