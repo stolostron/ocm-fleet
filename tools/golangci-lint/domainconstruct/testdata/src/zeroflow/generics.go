@@ -303,6 +303,28 @@ func ReadFieldBeforeReset() ID {
 	return result
 }
 
+func emptyRecord[T ~struct{ key string }]() T { return T{} }
+
+func initializedRecord[T ~struct{ key string }]() T { return T{key: "ready"} }
+
+func UseConstructedGenericRecord() {
+	AcceptRef(emptyRecord[Ref]()) // want "argument is a zero zeroflow.Ref"
+	AcceptRef(initializedRecord[Ref]())
+}
+
+type encodedTextError string
+
+func (value encodedTextError) Error() string { return string(value) }
+
+func emptyEncodedTextError() encodedTextError { return encodedTextError([]byte("")) }
+
+func ReturnAfterEmptyEncodedTextError(valid ID) ID {
+	if emptyEncodedTextError() == "" {
+		return "" // want "return produces an empty zeroflow.ID"
+	}
+	return valid
+}
+
 func CheckGenericError[T any](valid T, found bool) T {
 	value, err := findGenericValue(valid, found)
 	if err != nil {

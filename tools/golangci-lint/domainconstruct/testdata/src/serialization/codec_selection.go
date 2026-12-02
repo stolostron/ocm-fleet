@@ -128,6 +128,17 @@ func EncodeAssertedMarshaler(bad encodingvalues.Unsupported, valid encodingvalue
 	json.Marshal(any(valid).(json.Marshaler))
 }
 
+func EncodeAssertedMarshalerAfterInterfaceConversion(bad encodingvalues.Unsupported, valid encodingvalues.ID) {
+	type box any
+	var payload any = bad
+	json.Marshal(box(payload).(json.Marshaler)) // want "encodingvalues.Unsupported does not declare json serialization"
+	if value, ok := box(payload).(json.Unmarshaler); ok {
+		json.Marshal(value)
+	}
+	payload = valid
+	json.Marshal(box(payload).(json.Marshaler))
+}
+
 func EncodeBoxedFieldOfArrayCopy(bad encodingvalues.Unsupported) {
 	type item struct{ Payload any }
 	type rows [2]item

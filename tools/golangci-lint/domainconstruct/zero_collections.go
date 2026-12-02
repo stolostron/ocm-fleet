@@ -321,7 +321,17 @@ func (c *zeroChecker) elementAtProblem(value, index ssa.Value, projection []int,
 				return c.memoryAtProblem(location, t, point, use, context, seen, make(map[memoryVisit]bool))
 			}
 		}
-		return relativeElementProblem(c.collectionAtProblem(view, point, use, context, seen, nil, make(map[collectionVisit]bool)))
+		_, scalar := t.Underlying().(*types.Basic)
+		converted := len(projection) == 0 && scalar && !types.Identical(t, view.element) &&
+			types.Identical(t.Underlying(), view.element.Underlying())
+		if converted {
+			view.element = t
+		}
+		problem := relativeElementProblem(c.collectionAtProblem(view, point, use, context, seen, nil, make(map[collectionVisit]bool)))
+		if converted {
+			return problem.uncertain()
+		}
+		return problem
 	}
 	if phi, ok := value.(*ssa.Phi); ok {
 		var alternatives zeroAlternatives

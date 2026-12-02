@@ -302,7 +302,8 @@ func (e *nilnessEvaluator) call(call *ast.CallExpr, result int, state nilnessEnv
 		if targetShape == nil {
 			return unknown
 		}
-		if _, slice := targetShape.(*types.Slice); slice {
+		switch shape := targetShape.(type) {
+		case *types.Slice:
 			operand := collectionOperandShape(info.TypeOf(call.Args[0]))
 			if operand == nil {
 				// A mixed string and slice constraint can change nilness.
@@ -311,6 +312,12 @@ func (e *nilnessEvaluator) call(call *ast.CallExpr, result int, state nilnessEnv
 			if basic, ok := operand.(*types.Basic); ok && basic.Info()&types.IsString != 0 {
 				// Converting even an empty string produces a non-nil byte or rune slice.
 				return notZero
+			}
+		case *types.Basic:
+			if shape.Kind() == types.String {
+				if _, slice := info.TypeOf(call.Args[0]).Underlying().(*types.Slice); slice {
+					return unknown // A non-nil slice may still have length zero.
+				}
 			}
 		}
 		return e.converted(call.Args[0], target, state)

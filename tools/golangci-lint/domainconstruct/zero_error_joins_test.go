@@ -51,7 +51,9 @@ func TestErrorJoinProofBounds(t *testing.T) {
 			}
 			c, guard, returned := errorJoinFlow(t, body.String())
 			context := c.contextAt(returned.Block()).clone()
-			c.assume(&context, returned.Results[1], isZero)
+			if !c.assume(&context, returned.Results[1], isZero) {
+				t.Fatal("the join's nil error path must be feasible")
+			}
 			allocations := testing.AllocsPerRun(3, func() {
 				c.resetWork()
 				checked := c.errorGuardChecked(guard, context)

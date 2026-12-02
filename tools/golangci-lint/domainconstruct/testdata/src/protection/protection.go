@@ -13,6 +13,12 @@ func NewRecord() Record { return Record{number: 1} }
 type Embedded struct{ Record }
 type Reference *Record
 
+func ConvertRecordPointers(pointer *Record, reference Reference) {
+	_ = Reference(pointer)
+	_ = (*Record)(reference)
+	(*Record)(reference).number = 7 // want "modify protection.Record through NewRecord"
+}
+
 func Writes(embedded Embedded, ref Reference, record Record) {
 	embedded.number = 0              // want "modify protection.Record through NewRecord"
 	ref.number = 0                   // want "modify protection.Record through NewRecord"

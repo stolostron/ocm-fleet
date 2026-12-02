@@ -190,7 +190,9 @@ Saving a pointer-receiver method value can implicitly take the address of a
 protected field and uses the same exposure check. Taking the address of a
 descriptor preserves its possible owner. Later assignments can establish new
 bindings. Pointer, slice, and map conversions preserve the owner when they
-share the original storage. Slice and map assertions also preserve ownership.
+share the original storage. Converting between pointer types with the same
+pointee preserves that pointee's construction contract. Slice and map
+assertions also preserve ownership.
 Pointer assertions preserve ownership when
 the boxed source identifies it. The owner check covers constrained slice
 views and exact generic pointers to protected arrays. A zero-capacity array
@@ -287,7 +289,8 @@ SQL query/exec parameters and `Named`, and correctly shaped codec hooks on
 protected receivers. An unrelated method called `Scan` is not a boundary.
 Local SSA retains concrete interface payloads and variadic destinations when
 their reaching definitions are known. An assertion to another interface can
-retain a directly boxed payload that satisfies the asserted interface.
+retain a directly boxed payload that satisfies the asserted interface, including
+after a conversion to a named interface.
 Recursive type inspection finds domain members of ordinary envelopes,
 including instantiated generic containers.
 
@@ -683,8 +686,9 @@ address-taking by pointer methods. Reassigning or exposing an imported sentinel'
 address is a diagnostic. The checker also infers small error wrappers from their
 bodies, including nil-preserving wrappers, and carries their
 contracts across packages. A simple generic error fallback can retain exact
-nilness at instantiation. Boxing the zero of a concrete pointer type produces a
-non-nil error, while the zero of an interface type stays nil. Names such as
+nilness at instantiation. Converting a slice to a string can produce an empty
+string even when the slice is nonnil. Boxing the zero of a concrete pointer
+type produces a non-nil error, while the zero of an interface type stays nil. Names such as
 `ErrMissing` or `TerminalError` grant no exemption. Observing a context's
 `Done` receive establishes the failure contract of its later `Err()` or
 `context.Cause`, including a statically bound `Done` method value. The
@@ -789,7 +793,9 @@ or closure capture.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.
-Collection reads also check the field written at a dynamic index. A read
+A scalar conversion at an unresolved index checks the possible elements
+against the result type when the representation matches. Collection reads
+also check the field written at a dynamic index. A read
 through a pointer copied from a local field checks the original pointee at
 the time of the dereference. Successive pointer merges can inspect the
 selected pointee at the load when the merges have supported uses. A store
@@ -817,9 +823,9 @@ updates preserve the existing length. Conditional allocation, header
 reassignment, address escapes, captured headers, and deferred recovery can
 defeat an exact length proof.
 
-Generic helper summaries retain zero factories, `*new(T)`, fresh `new(T)` and
-`make([]T, n)` results, simple struct construction, and forwarding until the call
-provides concrete types. A wrapper that discards an error can expose a known
+Generic helper summaries retain zero factories, empty generic struct literals,
+`*new(T)`, fresh `new(T)` and `make([]T, n)` results, simple struct construction,
+and forwarding until the call provides concrete types. A wrapper that discards an error can expose a known
 zero result from the failed call. Passing a returned tuple as separate call
 arguments retains the possible failure payload in each forwarded operand.
 For a directly assigned value and error pair, a path where the matching error is known non-nil uses

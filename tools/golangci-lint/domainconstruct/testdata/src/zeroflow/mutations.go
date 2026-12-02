@@ -554,6 +554,19 @@ func RangedMapKeyAndValueProvenNonzero(items map[string]string) {
 	}
 }
 
+func ConvertDynamicallyIndexedString(index int) ID {
+	values := []string{"", "ready"}
+	return ID(values[index]) // want "return may produce an empty zeroflow.ID"
+}
+
+func ConvertStringAtGuardedIndex(index int, valid ID) ID {
+	values := []string{"", "ready"}
+	if index == 1 {
+		return ID(values[index])
+	}
+	return valid
+}
+
 func TrustedNonzeroDomainConversion(id InspectionID) { Accept(ID(id)) }
 
 func ConditionalZero(valid ID, condition bool) {

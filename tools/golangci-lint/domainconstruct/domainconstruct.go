@@ -210,6 +210,9 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 	if types.Identical(target, source) {
 		return true
 	}
+	if _, pointer := source.Underlying().(*types.Pointer); pointer && types.Identical(source.Underlying(), target.Underlying()) {
+		return true // The pointer conversion keeps the pointee's domain type.
+	}
 	if _, pointer := types.Unalias(target).(*types.Pointer); pointer && c.pass.TypesInfo.Types[call.Args[0]].IsNil() {
 		return true
 	}

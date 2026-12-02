@@ -530,6 +530,10 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		info := e.builder.pass.TypesInfo
 		target := info.TypeOf(expression)
 		if structure, ok := operandUnderlying(target).(*types.Struct); ok {
+			parameter := declaredTypeParameter(target, e.signature)
+			if parameter != 0 && len(expression.Elts) == 0 {
+				return implicitZeroSource(target)
+			}
 			count := workBudget(structure.NumFields())
 			if count > e.work {
 				e.complete = false
@@ -557,8 +561,8 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 				}
 			}
 			source := valueSource{Kind: sourceFields, Values: fields}
-			if index := declaredTypeParameter(target, e.signature); index != 0 && !zeroCompositeContents(info, expression) {
-				source.ConstructionType = index
+			if parameter != 0 && !zeroCompositeContents(info, expression) {
+				source.ConstructionType = parameter
 			}
 			return source
 		}

@@ -285,6 +285,11 @@ func unboxSlotArgument(value ssa.Value) ssa.Value {
 			value = box.X
 		case *ssa.ChangeInterface:
 			value = box.X
+		case *ssa.ChangeType:
+			if !interfaceValueType(box.Type()) || !interfaceValueType(box.X.Type()) {
+				return value
+			}
+			value = box.X
 		default:
 			return value
 		}
