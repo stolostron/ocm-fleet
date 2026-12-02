@@ -140,6 +140,31 @@ func JoinedErrorAfterDisjointQueuedReference() (ID, error) {
 	return "", errors.Join(errs...)
 }
 
+type errorQueue struct{ pending <-chan *error }
+
+func clearQueuedErrorInField(queue *errorQueue) { *<-queue.pending = nil }
+
+func JoinedErrorAfterQueuedReferenceInField() (ID, error) {
+	errs := make([]error, 1)
+	queue := make(chan *error, 1)
+	queue <- &errs[0]
+	receiver := &errorQueue{pending: queue}
+	errs[0] = errors.New("failure")
+	clearQueuedErrorInField(receiver)
+	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+}
+
+func JoinedErrorAfterDisjointQueuedReferenceInField() (ID, error) {
+	errs := make([]error, 1)
+	var other error
+	queue := make(chan *error, 1)
+	queue <- &other
+	receiver := &errorQueue{pending: queue}
+	errs[0] = errors.New("failure")
+	clearQueuedErrorInField(receiver)
+	return "", errors.Join(errs...)
+}
+
 func clearReferencedError(refs []*error) { *refs[0] = nil }
 
 func JoinedErrorAfterMutationThroughAppendedPointer() (ID, error) {

@@ -426,8 +426,7 @@ func (c *zeroChecker) memoryMayReference(location address, t types.Type, storage
 		}
 		return false
 	}
-	switch t.Underlying().(type) {
-	case *types.Pointer, *types.Interface, *types.Signature, *types.Slice, *types.Map:
+	if referenceValueType(t) {
 		_, pointer := t.Underlying().(*types.Pointer)
 		_, allocated := location.root.(*ssa.Alloc)
 		// Direct local pointer slots can have several explicit origins.

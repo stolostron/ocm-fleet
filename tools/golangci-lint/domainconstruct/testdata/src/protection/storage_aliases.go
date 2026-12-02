@@ -384,6 +384,35 @@ func WriteFreshAliasInsideControlFlow(record Record, mode int) {
 	}
 }
 
+func WriteAfterSwitchInitializer(record Record, mode int) {
+	items := []int{1}
+	switch items = record.items; mode {
+	case 1:
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+	switch items = []int{1}; mode {
+	case 1:
+	}
+	items[0] = 8
+}
+
+func WriteAfterTypeSwitchInitializer(record Record, mode any) {
+	items := []int{1}
+	switch items = record.items; mode.(type) {
+	case int:
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterSwitchShadowsAlias(record Record, mode int) {
+	items := []int{1}
+	switch items := record.items; mode {
+	case 1:
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+	items[0] = 8
+}
+
 func WriteAliasBoundByForInitializer(record Record, items []int, count int) {
 	for items := record.items; count > 0; count-- {
 		items[0] = 7 // want "modify protection.Record through NewRecord"
@@ -404,6 +433,14 @@ func WriteFreshAliasInFor(record Record, ready bool) {
 	for items = []int{1}; ready; ready = false {
 		items[0] = 7
 	}
+}
+
+func WriteFreshAliasAfterUnenteredFor(record Record) {
+	items := []int{1}
+	for false {
+		items = record.items
+	}
+	items[0] = 7
 }
 
 func WriteAliasBoundDuringRange(records []Record) {

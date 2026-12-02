@@ -171,8 +171,10 @@ outer variable. An `if` branch sees bindings from its initializer and its own
 assignments. A reachable branch can preserve a binding's owner for a later
 write. A branch that returns or ends with the builtin `panic` contributes no
 bindings after the `if`.
-Switch and select clauses track local bindings independently. An expression
-switch checks each clause with the owners available after its initializer.
+Switch and select clauses track local bindings independently. A switch checks
+each clause with the owners available after its initializer. Assignments
+by the initializer to outer variables remain in scope after the switch
+when the clauses preserve those bindings.
 Each select clause starts with the incoming owners and applies its own receive
 assignment before checking the body. A type switch can give its case variable
 the guard operand's owner when a case type can carry a pointer, slice, map,
@@ -807,7 +809,8 @@ conversions and sends and receives in `select` cases and through directional
 channel aliases. Local lookups and receives also consider preceding calls
 that can write to the container and have the stored reference in an argument
 or closure capture. A helper that receives a local channel can reach the
-reference values sent on that channel before the call.
+reference values sent on that channel before the call, including when
+the helper receives the channel through a struct field.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.

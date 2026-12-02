@@ -75,10 +75,8 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		c.checkIf(node, ancestors)
 		return false
 	case *ast.ForStmt:
-		if node.Init != nil {
-			c.checkFor(node, ancestors)
-			return false
-		}
+		c.checkFor(node, ancestors)
+		return false
 	case *ast.TypeSwitchStmt:
 		c.checkTypeSwitch(node, ancestors)
 		return false
