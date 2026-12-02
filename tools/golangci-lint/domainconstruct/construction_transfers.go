@@ -249,9 +249,15 @@ func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
 			c.checkReturnedStorage(value.X, ancestors)
 		}
 	case *ast.CallExpr:
+		if len(value.Args) != 1 {
+			return
+		}
 		info := c.pass.TypesInfo
-		if len(value.Args) == 1 && info.Types[value.Fun].IsType() && interfaceValueType(info.TypeOf(value)) {
-			c.checkReturnedStorage(value.Args[0], ancestors)
+		argument := value.Args[0]
+		builtin, _ := expressionObject(info, value.Fun).(*types.Builtin)
+		if info.Types[value.Fun].IsType() && interfaceValueType(info.TypeOf(value)) ||
+			builtin != nil && builtin.Name() == "new" && info.Types[argument].IsValue() {
+			c.checkReturnedStorage(argument, ancestors)
 		}
 	}
 }
@@ -313,7 +319,9 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 	}
 	switch operandUnderlying(info.TypeOf(value)).(type) {
 	case *types.Pointer:
-		switch value.(type) {
+		switch value := c.withoutStorageWrappers(value).(type) {
+		case *ast.TypeAssertExpr:
+			return c.assertedStorageBase(value)
 		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr:
 			return value
 		}

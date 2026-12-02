@@ -252,29 +252,45 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 }
 
 func (c *zeroChecker) lookupMayReference(lookup *ssa.Lookup, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
-	if mapping, known := lookup.X.(*ssa.MakeMap); known {
-		return c.mapEntriesMayReference(mapping, lookup.Index, storage, instructionPoint(lookup), use, seen)
+	mapping := lookup.X
+	for {
+		switch value := mapping.(type) {
+		case *ssa.MakeMap:
+			return c.mapEntriesMayReference(value, lookup.Index, storage, instructionPoint(lookup), use, seen)
+		case *ssa.ChangeType:
+			if !c.work.take() {
+				return true
+			}
+			mapping = value.X
+		default:
+			return false
+		}
 	}
-	return false
 }
 
 // A lookup takes its value from a possible write or helper call before the
-// lookup. A map passed directly can expose the keys as well as the values.
-func (c *zeroChecker) mapEntriesMayReference(mapping *ssa.MakeMap, key ssa.Value, storage mutationTarget, before, use flowPoint, seen map[ssa.Value]bool) bool {
+// lookup, including writes through a converted map. A map passed directly can
+// expose the keys as well as the values.
+func (c *zeroChecker) mapEntriesMayReference(mapping ssa.Value, key ssa.Value, storage mutationTarget, before, use flowPoint, seen map[ssa.Value]bool) bool {
 	for _, reference := range *mapping.Referrers() {
 		if !c.work.take() {
 			return true
 		}
-		if call, ok := reference.(*ssa.Call); ok && c.callMaySupplyReference(call, mapping, storage, before, use, seen) {
-			return true
-		}
-		update, ok := reference.(*ssa.MapUpdate)
-		if !ok || update.Map != mapping || differentMapKeys(key, update.Key) {
-			continue
-		}
-		if c.instructionMayPrecede(update, before) {
-			if c.mayReferenceStorage(update.Value, storage, use, seen) ||
-				key == nil && c.mayReferenceStorage(update.Key, storage, use, seen) {
+		switch reference := reference.(type) {
+		case *ssa.ChangeType:
+			if reference.X == mapping && c.mapEntriesMayReference(reference, key, storage, before, use, seen) {
+				return true
+			}
+		case *ssa.Call:
+			if c.callMaySupplyReference(reference, mapping, storage, before, use, seen) {
+				return true
+			}
+		case *ssa.MapUpdate:
+			if reference.Map != mapping || differentMapKeys(key, reference.Key) || !c.instructionMayPrecede(reference, before) {
+				continue
+			}
+			if c.mayReferenceStorage(reference.Value, storage, use, seen) ||
+				key == nil && c.mayReferenceStorage(reference.Key, storage, use, seen) {
 				return true
 			}
 		}

@@ -347,6 +347,18 @@ func IndirectZero[T any]() T { return *new(T) }
 
 func FreshPointer[T any]() *T { return new(T) }
 
+func cloneDomainValue[T any](value T) *T { return new(value) }
+
+func ClearClonedField(valid Ref) *Ref {
+	pointer := cloneDomainValue(valid)
+	pointer.key = ""
+	return pointer // want "return may produce a zero zeroflow.Ref"
+}
+
+func KeepClonedField(valid Ref) *Ref {
+	return cloneDomainValue(valid)
+}
+
 func allocateOrBorrowPointer[T any](allocate bool, fallback *T) (*T, error) {
 	if allocate {
 		return new(T), nil

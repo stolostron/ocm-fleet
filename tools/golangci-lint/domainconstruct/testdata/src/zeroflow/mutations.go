@@ -50,6 +50,36 @@ func MutationThroughMapLookup(raw string, valid ID) ID {
 	return valid
 }
 
+type pointerMap map[int]*string
+
+func MutationThroughConvertedMapLookup(raw string, valid ID) ID {
+	targets := map[int]*string{0: &raw}
+	if raw != "" {
+		flowhelpers.AssignEmpty(pointerMap(targets)[0])
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughConvertedMapWrite(raw string, valid ID) ID {
+	targets := make(map[int]*string)
+	pointerMap(targets)[0] = &raw
+	if raw != "" {
+		flowhelpers.AssignEmpty(targets[0])
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func ConvertedMapLookupOfDisjointKey(raw, other string, valid ID) ID {
+	targets := map[int]*string{0: &other, 1: &raw}
+	if raw != "" {
+		flowhelpers.AssignEmpty(pointerMap(targets)[0])
+		return ID(raw)
+	}
+	return valid
+}
+
 func MutationThroughCheckedMapLookup(raw, other string, choose bool, valid ID) ID {
 	targets := make(map[int]*string)
 	if choose {

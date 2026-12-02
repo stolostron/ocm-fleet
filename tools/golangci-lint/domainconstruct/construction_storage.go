@@ -477,7 +477,7 @@ func (c *checker) withoutStorageWrappers(value ast.Expr) ast.Expr {
 	}
 }
 
-// A conversion between slice types or map types preserves the storage.
+// Conversions between matching pointer, slice, or map shapes keep the storage.
 func (c *checker) storageConversionSource(call *ast.CallExpr) ast.Expr {
 	info := c.pass.TypesInfo
 	if len(call.Args) != 1 || !info.Types[call.Fun].IsType() {
@@ -485,7 +485,7 @@ func (c *checker) storageConversionSource(call *ast.CallExpr) ast.Expr {
 	}
 	source := operandUnderlying(info.TypeOf(call.Args[0]))
 	switch source.(type) {
-	case *types.Slice, *types.Map:
+	case *types.Pointer, *types.Slice, *types.Map:
 		if types.IdenticalIgnoreTags(source, operandUnderlying(info.TypeOf(call))) {
 			return call.Args[0]
 		}

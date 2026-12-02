@@ -734,7 +734,8 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 		instruction := point.block.Instrs[index]
 		if allocation, ok := instruction.(ssa.Value); ok && allocation == location.root {
 			if source, call, result, known := c.rootSource(allocation); known {
-				return c.pointeeSourceProblem(source, call, result, location.path, t, use, context, values)
+				problem := c.pointeeSourceProblem(source, call, result, location.path, t, use, context, values)
+				return c.afterFieldWrites(problem, fields, t, context.use)
 			}
 			switch allocation.(type) {
 			case *ssa.Call, *ssa.Extract:

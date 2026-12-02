@@ -171,7 +171,11 @@ func (c *zeroChecker) publishedValues(instruction ssa.Instruction) iter.Seq[ssa.
 			}
 		case *ssa.Store:
 			target, known := addressOf(i.Addr)
-			if borrowedRoot(target.root) || !known && borrowedReference(i.Addr) {
+			borrowed := borrowedRoot(target.root)
+			if !known || pointerAssertion(target.root) != nil {
+				borrowed = borrowedReference(i.Addr)
+			}
+			if borrowed {
 				yield(i.Val)
 			}
 		case *ssa.MapUpdate:
@@ -191,6 +195,9 @@ func borrowedReferenceOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *work
 	if !work.take() {
 		return true // An unexamined origin may publish the value.
 	}
+	if assertion := pointerAssertion(value); assertion != nil {
+		return borrowedReferenceOrigin(assertion.X, seen, work)
+	}
 	switch value := value.(type) {
 	case *ssa.Phi:
 		if seen[value] {
@@ -203,6 +210,10 @@ func borrowedReferenceOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *work
 			}
 		}
 	case *ssa.ChangeType:
+		return borrowedReferenceOrigin(value.X, seen, work)
+	case *ssa.ChangeInterface:
+		return borrowedReferenceOrigin(value.X, seen, work)
+	case *ssa.MakeInterface:
 		return borrowedReferenceOrigin(value.X, seen, work)
 	case *ssa.FieldAddr:
 		return borrowedReferenceOrigin(value.X, seen, work)

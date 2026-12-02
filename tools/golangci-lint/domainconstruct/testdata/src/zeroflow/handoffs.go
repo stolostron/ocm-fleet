@@ -353,6 +353,45 @@ func FillAfterBorrowedPointerStore(slot **fillState, valid ID, writes chan<- int
 	return values // want "return may contain an empty zeroflow.ID"
 }
 
+func FillAfterAssertedBorrowedStore(slot any, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	values := []ID{valid}
+	*slot.(*[]ID) = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values // want "return may contain an empty zeroflow.ID"
+}
+
+func FillAfterCheckedAssertedBorrowedStore(slot any, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	destination, ok := slot.(*[]ID)
+	if !ok {
+		return nil
+	}
+	values := []ID{valid}
+	*destination = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values // want "return may contain an empty zeroflow.ID"
+}
+
+func FillAfterAssertedPrivateStore(valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	values := []ID{valid}
+	var destination []ID
+	slot := any(&destination)
+	*slot.(*[]ID) = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values
+}
+
 func FillAfterBorrowedMapPublication(shared map[int][]ID, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
 	values := []ID{valid}
 	shared[0] = values

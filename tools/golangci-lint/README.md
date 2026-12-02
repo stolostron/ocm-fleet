@@ -155,7 +155,8 @@ field, a pointer read from a protected collection, a map field, or a slice
 with accessible backing storage also exposes the representation.
 A copied array or struct field can expose the protected contents when its
 elements or fields include mutable references. The return check follows
-explicit interface conversions and members of returned aggregate literals.
+explicit interface conversions, `new(value)` initializers, and members of
+returned aggregate literals.
 Straight-line local bindings retain the owner of a pointer, slice, or map
 through boxing, comma-ok map lookups, and comma-ok
 assertions of local interfaces or protected interface fields. A binding retains
@@ -182,8 +183,9 @@ replacement with fresh or protected storage.
 Saving a pointer-receiver method value can implicitly take the address of a
 protected field and uses the same exposure check. Taking the address of a
 descriptor preserves its possible owner. Later assignments can establish new
-bindings. Slice and map conversions and assertions preserve the owner when
-they share the original storage. Pointer assertions preserve ownership when
+bindings. Pointer, slice, and map conversions preserve the owner when they
+share the original storage. Slice and map assertions also preserve ownership.
+Pointer assertions preserve ownership when
 the boxed source identifies it. The owner check covers constrained slice
 views and exact generic pointers to protected arrays. A zero-capacity array
 view, a direct length or capacity observation, and copying scalar elements
@@ -722,7 +724,8 @@ successful mutex lock attempts, atomic loads, and atomic read-modify-write
 operations, can hand control to another owner after a view has been published.
 Publication includes a helper that stores the view in a global or an insertion
 as a key or value into a map that can be global or borrowed. Stores through
-global slice headers and borrowed pointers can also publish a view. The same
+global slice headers and borrowed pointers can also publish a view, including
+when an interface assertion supplies the borrowed pointer. The same
 sharing evidence can invalidate earlier writes to collection slots, a guarded read,
 pre-handoff `errors.Join` contents, and an iterator flag's earlier
 initialization. A previously stored invalid boxed value can still reach a use
@@ -759,9 +762,10 @@ lengths are unknown. When an append allocates, the checker observes the copied
 references at the append and follows them at their later use.
 Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
-assertions, indexed slice loads, local map lookups, and local channel receives preserve that
-reachability, including sends and receives in `select` cases and through
-directional channel aliases. Local lookups and receives also consider earlier
+assertions, indexed slice loads, local map lookups, and local channel receives
+preserve that reachability. This includes lookups through named map
+conversions and sends and receives in `select` cases and through directional
+channel aliases. Local lookups and receives also consider earlier
 direct calls that took the container and the reference.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
@@ -842,7 +846,8 @@ the state. A zero written through another direct scalar pointer parameter can
 invalidate the earlier value when the two parameters may alias.
 A protected struct's nonzero proof accounts for intervening field writes.
 An overwrite can invalidate an earlier field or whole-value proof,
-including one established by a collection write. Successful
+including one established by a collection write or a generic pointer
+initializer. Successful
 default JSON decoding into raw scalar field storage can invalidate an earlier
 write to that field. When default JSON reuses slice backing storage, the
 array-clearing check follows the field being read.

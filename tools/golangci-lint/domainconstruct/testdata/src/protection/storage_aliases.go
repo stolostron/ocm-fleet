@@ -540,6 +540,23 @@ func ReturnLocalPointerAlias(record LinkedRecord) *int {
 	return pointer // want "do not expose mutable contents of protection.LinkedRecord"
 }
 
+type intPointer *int
+
+func WriteConvertedPointerAlias(record LinkedRecord, independent *int) {
+	pointer := intPointer(record.value)
+	*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	pointer = intPointer(independent)
+	*pointer = 8
+}
+
+func ReturnNewSliceAlias(record Record) *[]int {
+	return new(record.items) // want "do not expose mutable contents of protection.Record"
+}
+
+func ReturnNewIndependentSlices() (*[]int, *[]int) {
+	return new([]int), new([]int{1})
+}
+
 func AppendProtectedPointer(record LinkedRecord, independent *int) []*int {
 	return append([]*int{independent}, record.value) // want "do not expose mutable contents of protection.LinkedRecord"
 }
