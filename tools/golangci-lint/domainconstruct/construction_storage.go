@@ -148,14 +148,15 @@ func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast
 		clause := member.(*ast.CaseClause)
 		var variable *types.Var
 		var clauseOwner *policy
-		if owner != nil && len(clause.List) == 1 {
-			variable, _ = c.pass.TypesInfo.Implicits[clause].(*types.Var)
-			if variable != nil {
-				switch operandUnderlying(variable.Type()).(type) {
-				case *types.Pointer, *types.Slice, *types.Map:
-					clauseOwner = owner
-				}
+		if owner != nil && slices.ContainsFunc(clause.List, func(member ast.Expr) bool {
+			switch operandUnderlying(c.pass.TypesInfo.TypeOf(member)).(type) {
+			case *types.Pointer, *types.Slice, *types.Map, *types.Interface:
+				return true
 			}
+			return false
+		}) {
+			variable, _ = c.pass.TypesInfo.Implicits[clause].(*types.Var)
+			clauseOwner = owner
 		}
 		c.checkCaseClause(clause, ancestors, variable, clauseOwner)
 	}

@@ -19,7 +19,7 @@ func NewID(value string) (ID, error) {
 
 func (id ID) MarshalJSON() ([]byte, error) { return json.Marshal(string(id)) }
 
-func (id *ID) UnmarshalJSON(data []byte) error {
+func (id IDPointerAlias) UnmarshalJSON(data []byte) error {
 	var raw string
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -45,7 +45,7 @@ func (id *ID) UnmarshalText(data []byte) error {
 
 func (id ID) Value() (driver.Value, error) { return string(id), nil }
 
-func (id *ID) Scan(raw any) error {
+func (id IDPointerAlias) Scan(raw any) error {
 	value, ok := raw.(string)
 	if !ok {
 		return errors.New("expected a string")

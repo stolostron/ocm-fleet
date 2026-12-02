@@ -249,6 +249,31 @@ func ScanNativeThroughKnownSlice(rows *sql.Rows) (encodingvalues.ID, error) {
 	return id, nil
 }
 
+func ScanThroughSelectedRawSlot(rows *sql.Rows, selected bool, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	id := valid
+	var other string
+	destinations := []any{&other}
+	if selected {
+		destinations[0] = (*string)(&id)
+	}
+	if err := rows.Scan(destinations...); err != nil {
+		return "", err
+	}
+	return id, nil // want "return may produce an empty encodingvalues.ID"
+}
+
+func ScanThroughDisjointSelectedSlot(rows *sql.Rows, selected bool, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	var first, second string
+	destinations := []any{&first}
+	if selected {
+		destinations[0] = &second
+	}
+	if err := rows.Scan(destinations...); err != nil {
+		return "", err
+	}
+	return valid, nil
+}
+
 func RawDecodeCanInvalidateBorrowedAlias(first, second *encodingvalues.ID, valid encodingvalues.ID) encodingvalues.ID {
 	if err := json.Unmarshal([]byte(`""`), (*string)(second)); err != nil {
 		return valid

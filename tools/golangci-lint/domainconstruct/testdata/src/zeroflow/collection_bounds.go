@@ -79,6 +79,23 @@ func ReadAtDynamicOffset(index int, valid ID) []ID {
 	return values[index:index][:1]
 }
 
+func ResliceThroughUnfilledCapacity(index int, valid ID) []ID {
+	values := make([]ID, 1, 2)
+	values[0] = valid
+	return values[index:2] // want "return may contain an empty zeroflow.ID"
+}
+
+func ResliceThroughFilledPrefix(index int, valid ID) []ID {
+	values := make([]ID, 1, 2)
+	values[0] = valid
+	return values[index:1]
+}
+
+func ResliceThroughEmptyPrefix(index int) []ID {
+	values := make([]ID, 1, 2)
+	return values[index:0]
+}
+
 func CopyAtGuardedOffset(index int, valid ID) []ID {
 	values := []ID{valid, valid}
 	if index != 1 {

@@ -96,6 +96,16 @@ func CopyTuple() int { return copy(copyOperands()) }
 
 func copyOperands() ([]int, []int) { return make([]int, 1), []int{7} }
 
+func deleteOperands(values map[ID]int, raw [2]byte) (map[ID]int, [2]byte) {
+	return values, raw
+}
+
+func DeleteRawKey(values map[ID]int, raw [2]byte, valid ID) {
+	delete(values, raw)                         // want "construct protection.ID through NewID"
+	delete(deleteOperands(values, raw))         // want "construct protection.ID through NewID"
+	delete(values, valid)
+}
+
 func CopyIntoOwnedSlice(record Record, index int) {
 	copy(record.items, []int{})
 	copy(record.items[:0], []int{7})

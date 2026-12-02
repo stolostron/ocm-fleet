@@ -280,6 +280,18 @@ func (c *zeroChecker) collectionProblem(value ssa.Value, point flowPoint, contex
 		}
 	}
 	if slice, ok := value.(*ssa.Slice); ok {
+		if high, known := integerValue(slice.High); known {
+			if view, ok := c.collectionOfIn(slice.X, context); ok && !view.dynamicStart {
+				if view.capacity.max >= 0 && high > view.capacity.max-view.start {
+					return nil // The slice expression cannot complete with this capacity.
+				}
+				// A dynamic low bound can expose any slot before the explicit
+				// high bound, including capacity beyond the original length.
+				view.setLengthBounds(0, high)
+				view.length = nil
+				return c.collectionStorageProblem(view, point, context, seen, nil, make(map[collectionVisit]bool)).uncertain()
+			}
+		}
 		// A dynamic offset cannot hide a known invalid backing allocation.
 		return c.problem(slice.X, nil, slice.X.Type(), point, context, seen)
 	}

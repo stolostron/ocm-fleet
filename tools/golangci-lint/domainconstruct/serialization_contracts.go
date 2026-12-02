@@ -232,7 +232,7 @@ func validDecoder(signature *types.Signature, codec string) bool {
 	if signature.Recv() == nil {
 		return false
 	}
-	_, pointer := signature.Recv().Type().(*types.Pointer)
+	_, pointer := types.Unalias(signature.Recv().Type()).(*types.Pointer)
 	return pointer && validDecoderSignature(signature, codec)
 }
 
@@ -274,7 +274,7 @@ func nativeDecoder(t types.Type, codec string) *types.Func {
 		return nil
 	}
 	signature := method.Type().(*types.Signature)
-	if validDecoder(signature, codec) && types.Identical(signature.Recv().Type().(*types.Pointer).Elem(), t) {
+	if validDecoder(signature, codec) && types.Identical(types.Unalias(signature.Recv().Type()).(*types.Pointer).Elem(), t) {
 		return method
 	}
 	return nil

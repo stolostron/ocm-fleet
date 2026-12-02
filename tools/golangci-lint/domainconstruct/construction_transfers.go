@@ -20,7 +20,6 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 			return
 		case "delete":
 			c.checkWrite(call.Args[0], ancestors)
-			return
 		case "copy":
 			if c.copyMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors)
@@ -41,10 +40,7 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 				return // A spread already has the destination element type, or appends string bytes.
 			}
 			for _, element := range call.Args[1:] {
-				if owner := c.exposedStorageOwner(element, ancestors); owner != nil {
-					c.reportProtected(element, owner, "domainconstruct.mutable-exposure", "append", "mutable-contents",
-						"do not expose mutable contents of "+owner.name)
-				}
+				c.checkEscapingStorage(element, ancestors, "append")
 			}
 		default:
 			return
@@ -219,16 +215,16 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 		return
 	}
 	for _, result := range statement.Results {
-		c.checkReturnedStorage(result, ancestors)
+		c.checkEscapingStorage(result, ancestors, "return")
 	}
 	c.checkTransfers(statement.Results, results.Len(), func(index int) types.Type {
 		return results.At(index).Type()
 	}, ancestors)
 }
 
-func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
+func (c *checker) checkEscapingStorage(value ast.Expr, ancestors []ast.Node, operation string) {
 	if p := c.exposedStorageOwner(value, ancestors); p != nil {
-		c.reportProtected(value, p, "domainconstruct.mutable-exposure", "return", "mutable-contents",
+		c.reportProtected(value, p, "domainconstruct.mutable-exposure", operation, "mutable-contents",
 			"do not expose mutable contents of "+p.name)
 		return
 	}
@@ -238,15 +234,15 @@ func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
 		for _, element := range value.Elts {
 			if pair, keyed := element.(*ast.KeyValueExpr); keyed {
 				if mapping {
-					c.checkReturnedStorage(pair.Key, ancestors)
+					c.checkEscapingStorage(pair.Key, ancestors, operation)
 				}
 				element = pair.Value
 			}
-			c.checkReturnedStorage(element, ancestors)
+			c.checkEscapingStorage(element, ancestors, operation)
 		}
 	case *ast.UnaryExpr:
 		if _, literal := ast.Unparen(value.X).(*ast.CompositeLit); value.Op == token.AND && literal {
-			c.checkReturnedStorage(value.X, ancestors)
+			c.checkEscapingStorage(value.X, ancestors, operation)
 		}
 	case *ast.CallExpr:
 		if len(value.Args) != 1 {
@@ -257,7 +253,7 @@ func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
 		builtin, _ := expressionObject(info, value.Fun).(*types.Builtin)
 		if info.Types[value.Fun].IsType() && interfaceValueType(info.TypeOf(value)) ||
 			builtin != nil && builtin.Name() == "new" && info.Types[argument].IsValue() {
-			c.checkReturnedStorage(argument, ancestors)
+			c.checkEscapingStorage(argument, ancestors, operation)
 		}
 	}
 }
@@ -322,7 +318,7 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 		switch value := c.withoutStorageWrappers(value).(type) {
 		case *ast.TypeAssertExpr:
 			return c.assertedStorageBase(value)
-		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr:
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr:
 			return value
 		}
 		return nil

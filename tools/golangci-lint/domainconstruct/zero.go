@@ -354,9 +354,17 @@ func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint
 // Later operands share a small reserve for checks that finish quickly.
 func (c *zeroChecker) operandProblemWithReserve(value ssa.Value, point flowPoint, context flowContext, reserve *workBudget) *zeroProblem {
 	original := c.work
-	if original.exhausted() {
-		c.work = reserve
+	if !original.exhausted() {
+		if problem := c.operandProblem(value, point, context); problem != nil || !original.exhausted() {
+			return problem
+		}
+		// Retry a boxed literal without spending the later operands' reserve
+		// on another traversal of a large aggregate.
+		if box, ok := value.(*ssa.MakeInterface); !ok || !scalarZero(box.X) {
+			return nil
+		}
 	}
+	c.work = reserve
 	problem := c.operandProblem(value, point, context)
 	c.work = original
 	return problem

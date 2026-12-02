@@ -26,6 +26,7 @@ func WriteLocalMapAlias(record Record) {
 type LinkedRecord struct { // want LinkedRecord:"requires constructors"
 	groups   map[string][]int
 	value    *int
+	indirect **int
 	pointers []*int
 	byName   map[string]*int
 	keys    map[*int]bool
@@ -187,6 +188,22 @@ func WriteAliasFromTypeSwitchInitializer(record Record) {
 	switch box := any(record.items); items := box.(type) {
 	case []int:
 		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+}
+
+func WriteAliasFromMultiTypeSwitch(record Record, independent any) {
+	box := any(record.items)
+	switch values := box.(type) {
+	case []int, string:
+		if items, ok := values.([]int); ok {
+			items[0] = 7 // want "modify protection.Record through NewRecord"
+		}
+	}
+	switch values := independent.(type) {
+	case []int, string:
+		if items, ok := values.([]int); ok {
+			items[0] = 7
+		}
 	}
 }
 
@@ -665,6 +682,13 @@ func WriteCopiedPointer(record LinkedRecord) {
 	*copyOfPointer = 8
 }
 
+func WriteDereferencedPointer(record LinkedRecord, independent **int) {
+	pointer := *record.indirect
+	*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	pointer = *independent
+	*pointer = 8
+}
+
 func ReturnLocalPointerAlias(record LinkedRecord) *int {
 	pointer := record.value
 	return pointer // want "do not expose mutable contents of protection.LinkedRecord"
@@ -689,6 +713,11 @@ func ReturnNewIndependentSlices() (*[]int, *[]int) {
 
 func AppendProtectedPointer(record LinkedRecord, independent *int) []*int {
 	return append([]*int{independent}, record.value) // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
+func AppendProtectedLiteralMember(record Record, independent []int) []itemViewResult {
+	items := append([]itemViewResult(nil), itemViewResult{Items: record.items}) // want "do not expose mutable contents of protection.Record"
+	return append(items, itemViewResult{Items: independent})
 }
 
 func ReturnOwnedIndexedPointer(record LinkedRecord) *int {

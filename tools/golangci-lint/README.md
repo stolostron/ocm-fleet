@@ -143,7 +143,8 @@ generic code when the constraint fixes those types. Integer ranges that can
 iterate synthesize new values and require construction permission when the
 iteration variable has a protected type. A contextual constant bound is checked
 through the iteration binding. An explicit conversion in the bound is checked
-at the conversion. Map writes check implicit construction of the key.
+at the conversion. Map assignments and `delete` check implicit construction
+of the key.
 Channel sends and appended values follow ordinary transfer checks, including
 multiple results passed to `append`. Constrained callbacks and composite
 literals use their common signature or element types. Exact constraints
@@ -155,11 +156,13 @@ field, a pointer read from a protected collection, a map field, or a slice
 with accessible backing storage also exposes the representation.
 A copied array or struct can expose protected contents when it retains
 mutable references, including when the copy dereferences a protected pointer.
-The return check follows explicit interface conversions, `new(value)`
-initializers, and members of returned aggregate literals.
+Returns and explicit `append` elements are checked for exposed storage
+through interface conversions, `new(value)` initializers, and members of
+aggregate literals.
 Straight-line local bindings retain the owner of a pointer, slice, or map
-through boxing, copies of protected interface fields or elements, comma-ok map
-lookups, and comma-ok assertions of local interfaces or protected interface fields.
+through boxing, copies of protected interface fields or elements, and pointer
+dereferences that copy another pointer. Comma-ok map lookups and assertions
+of local interfaces or protected interface fields can also retain the owner.
 A successful assertion to another interface preserves the boxed owner.
 A binding retains its owner even inside an approved constructor. Writes
 and exposures check permission at their use site.
@@ -171,8 +174,10 @@ bindings after the `if`.
 Switch and select clauses track local bindings independently. An expression
 switch checks each clause with the owners available after its initializer.
 Each select clause starts with the incoming owners and applies its own receive
-assignment before checking the body. A type switch can give a pointer, slice,
-or map case variable the guard operand's owner.
+assignment before checking the body. A type switch can give its case variable
+the guard operand's owner when a case type can carry a pointer, slice, map,
+or interface payload. A clause with several such alternatives can retain the
+owner through its interface binding.
 A classic `for` initializer sees the incoming owners and can bind an alias
 for use inside the loop. A binding used repeatedly in the loop must remain
 unchanged in the body and post statement. A classic `for`, `switch`, or
@@ -276,6 +281,7 @@ construction or restoration paths.
 JSON requires pointer `UnmarshalJSON`. Composites also need a value encoding
 hook (`MarshalJSON` or `MarshalText`). Text requires value `MarshalText` and
 pointer `UnmarshalText`. SQL requires value `Value` and pointer `Scan`.
+A decoder receiver can use an alias for a pointer to the enrolled type.
 JSON map keys use the text contract by default. During default decoding, an
 `UnmarshalText` hook enables decoder dispatch on the key, and
 `UnmarshalJSON` takes precedence if both hooks are present.
@@ -363,9 +369,10 @@ current payload with the column value. After the error is checked, the analyzer
 trusts a successfully decoded native root and its required members when the
 runtime destination establishes the tracked type's policy and the outputs
 considered together preserve it. A variadic slot can establish initialization
-when it lies within the guaranteed argument length. A possible
-slot in a known backing range can still invalidate an earlier value when
-the spread length varies. Later field writes can invalidate an earlier
+when it lies within the guaranteed argument length and its destination is
+established. A possible write from a variadic slot can still invalidate an
+earlier value when the spread length or the pointer in the slot varies.
+Later field writes can invalidate an earlier
 whole-value decode or iterator initialization proof. Merged destinations
 can establish a decode proof when they agree on the storage and runtime
 pointer type. An overlapping write through a merged pointer or a
@@ -765,6 +772,8 @@ replaces the prior values in slots it definitely covers, including boxed
 payloads replaced with nil interfaces. A definite clear or copy of proven
 zero scalar elements into a fixed array range removes older writes in that
 range as evidence that a containing value is nonzero.
+A reslice with a variable low bound and a known high bound can expose
+unfilled slots past the original length, up to that high bound.
 A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
@@ -929,7 +938,9 @@ A boxed serialization walk stops visiting fields at its limit.
 Sparse `errors.Join` writes also charge for
 the ranges that must be merged. A return gets a fresh proof budget for its
 payload after checking status. Later call arguments and return results share
-a small additional allowance after the applicable budget is exhausted.
+a small additional allowance after the applicable budget is exhausted. A
+boxed scalar zero can use that allowance if its check runs out of work while
+unpacking the interface.
 Each operand retains the certainty established with its own allowance. Direct
 scalar zeros can still be checked in call arguments, map values, or return
 results after those limits.

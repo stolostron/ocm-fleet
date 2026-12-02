@@ -98,6 +98,24 @@ func TestLaterReturnOperandUsesReserve(t *testing.T) {
 	}
 }
 
+func TestReturnOperandExhaustingMainBudgetUsesReserve(t *testing.T) {
+	c, returned := returnWorkFixture(t)
+	point := instructionPoint(returned)
+	context := c.contextAt(point.block)
+	work := workBudget(1)
+	c.work = &work
+	const limit workBudget = 8
+	reserve := limit
+
+	problem := c.operandProblemWithReserve(returned.Results[0], point, context, &reserve)
+	if problem == nil || problem.possible || problem.name != "flow.ID" {
+		t.Errorf("boxed operand problem = %+v, want a known zero after retry", problem)
+	}
+	if reserve >= limit || c.work != &work || !work.exhausted() {
+		t.Errorf("reserve = %d, original budget = %d, want reserve charged and original exhausted", reserve, work)
+	}
+}
+
 func returnWorkFixture(t *testing.T) (*zeroChecker, *ssa.Return) {
 	t.Helper()
 	function := buildFlowFunction(t, `package flow

@@ -425,9 +425,16 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		}
 		visited[index] = true
 		location := address{root: view.storage.root, path: slices.Clone(store.target.path)}
-		for _, destination := range c.decodeDestinations(c.exactStoredReference(location, point), point, defaultJSON, seen) {
-			destination.exact = destination.exact && index < view.guaranteedEnd()
-			destinations = append(destinations, destination)
+		references := c.storedReferences(location, point, true)
+		if !references.complete {
+			destinations = append(destinations, decodeDestination{})
+		}
+		exact := references.exact() != nil && index < view.guaranteedEnd()
+		for origin := range references.origins {
+			for _, destination := range c.decodeDestinations(origin, point, defaultJSON, seen) {
+				destination.exact = destination.exact && exact
+				destinations = append(destinations, destination)
+			}
 		}
 	}
 	if int64(len(visited)) != view.size() {
