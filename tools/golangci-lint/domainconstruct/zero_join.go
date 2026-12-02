@@ -115,8 +115,11 @@ func (c *zeroChecker) collectionElementsTruth(view collectionView, point flowPoi
 					if target.dynamicStart {
 						return unknown
 					}
-					if target.start <= view.start && (view.end >= 0 && target.guaranteedEnd() >= view.end ||
-						target.value == view.value || target.lengthBase == view.lengthBase && sameLength(target.length, view.length)) {
+					coversKnownRange := view.end >= 0 && target.start <= view.start && target.guaranteedEnd() >= view.end
+					sameUnboundedRange := view.end < 0 && target.start == view.start &&
+						(target.value != nil && target.value == view.value ||
+							target.lengthBase == view.lengthBase && sameLength(target.length, view.length))
+					if coversKnownRange || sameUnboundedRange {
 						return state
 					}
 					if end := target.guaranteedEnd(); end >= 0 {

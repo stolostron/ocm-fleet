@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -71,10 +72,11 @@ type zeroStep struct {
 // Alternatives share one certainty rule across SSA values, storage, collections,
 // and generic summaries: zero on only some feasible paths is a possible zero.
 type zeroAlternatives struct {
-	first    *zeroProblem
-	paths    int
-	zeros    int
-	possible bool
+	first        *zeroProblem
+	paths        int
+	zeros        int
+	possible     bool
+	mixedReasons bool
 }
 
 // add reports whether further paths cannot change the selected problem or its
@@ -88,6 +90,8 @@ func (alternatives *zeroAlternatives) add(problem *zeroProblem) bool {
 	alternatives.zeros++
 	if alternatives.first == nil {
 		alternatives.first = problem
+	} else if alternatives.first.reason != problem.reason {
+		alternatives.mixedReasons = true
 	}
 	alternatives.possible = alternatives.possible || problem.possible ||
 		problem.name != alternatives.first.name || problem.path != alternatives.first.path
@@ -97,6 +101,18 @@ func (alternatives *zeroAlternatives) add(problem *zeroProblem) bool {
 func (alternatives zeroAlternatives) problem() *zeroProblem {
 	if alternatives.possible || alternatives.zeros != alternatives.paths {
 		return alternatives.first.uncertain()
+	}
+	if alternatives.mixedReasons && alternatives.first.reason != reasonMergedZero {
+		merged := *alternatives.first
+		merged.reason = reasonMergedZero
+		for index, step := range merged.provenance {
+			if step.kind == "source" {
+				merged.provenance = slices.Clone(merged.provenance)
+				merged.provenance[index].detail = "on one incoming path, " + step.detail
+				break
+			}
+		}
+		return &merged
 	}
 	return alternatives.first
 }

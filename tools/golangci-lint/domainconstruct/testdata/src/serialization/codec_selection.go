@@ -3,6 +3,7 @@ package serialization
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strconv"
 
 	"encodingvalues"
@@ -82,6 +83,25 @@ func scanCustomPointer(destination encodingvalues.IDPointer) error {
 	return (*encodingvalues.ID)(destination).Scan("valid")
 }
 
+func ScanReplacesInterface(row *sql.Row, rows *sql.Rows, bad encodingvalues.Unsupported) {
+	destination := any(bad)
+	row.Scan(&destination)
+	destination = bad
+	rows.Scan(&destination)
+	row.Scan(&bad) // want "encodingvalues.Unsupported does not declare sql serialization"
+	destination = bad
+	scanCustomInterface(&destination) // want "encodingvalues.Unsupported does not declare sql serialization"
+}
+
+//domain:boundary sql decode=destination
+func scanCustomInterface(destination *any) error {
+	if scanner, ok := (*destination).(sql.Scanner); ok {
+		return scanner.Scan("valid")
+	}
+	*destination = "valid"
+	return nil
+}
+
 func EncodeBoxedArrayElement(bad encodingvalues.Unsupported) {
 	json.Marshal(([1]any{bad})[0]) // want "does not declare json serialization"
 	json.Marshal(([2]any{bad, "plain"})[1])
@@ -136,9 +156,10 @@ func (values *checkedIDs) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	if len(decoded) != 0 {
-		values[0] = decoded[0]
+	if len(decoded) != len(values) {
+		return errors.New("expected one ID")
 	}
+	values[0] = decoded[0]
 	return nil
 }
 

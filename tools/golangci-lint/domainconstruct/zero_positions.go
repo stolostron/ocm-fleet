@@ -78,7 +78,11 @@ func (c *zeroChecker) useSite(use zeroUse, operation, path string) zeroUseSite {
 	if index == len(use.call.Args)-1 && use.call.Signature().Variadic() && !call.Ellipsis.IsValid() {
 		if element, remainder, ok := splitElementPath(path); ok {
 			sourceIndex += element
-			site.path = remainder
+			if sourceIndex < len(call.Args) {
+				if _, tuple := c.pass.TypesInfo.TypeOf(call.Args[sourceIndex]).(*types.Tuple); !tuple {
+					site.path = remainder
+				}
+			}
 			if site.operation == "argument" {
 				site.operation = "variadic-argument"
 			}

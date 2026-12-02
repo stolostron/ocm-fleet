@@ -40,6 +40,12 @@ func checkUseLabels(t *testing.T, result *analysistest.Result) {
 		"PositionBoundMethodArgument":      argument,
 		"PositionBoundMethodReceiver":      receiver,
 		"PositionVariadicArgument":         variadic,
+		"PositionTupleVariadicArgument": {
+			"variadic-argument", "[1]", "variadic argument contains an empty zeroflow.ID at path [1]; empty values are invalid",
+		},
+		"PositionVariadicOnlyTuple": {
+			"variadic-argument", "[0]", "variadic argument contains an empty zeroflow.ID at path [0]; empty values are invalid",
+		},
 		"PositionEllipsisArgument": {
 			"argument", "[1]", "argument contains an empty zeroflow.ID at path [1]; empty values are invalid",
 		},

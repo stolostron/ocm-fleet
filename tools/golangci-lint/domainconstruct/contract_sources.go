@@ -246,16 +246,7 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}, state)
 		values := make([]valueSource, len(statement.Lhs))
 		for index := range values {
-			switch {
-			case len(statement.Rhs) == len(values):
-				values[index] = e.expression(statement.Rhs[index], state)
-			case bound != nil:
-				values[index] = e.boundCallSource(bound, index, state, failure.status == nil)
-			case len(statement.Rhs) == 1:
-				if call, ok := ast.Unparen(statement.Rhs[0]).(*ast.CallExpr); ok {
-					values[index] = e.call(call, index, state)
-				}
-			}
+			values[index], _ = e.assignedSource(statement.Rhs, len(values), index, bound, failure, state)
 		}
 		for index, target := range statement.Lhs {
 			identifier, ok := ast.Unparen(target).(*ast.Ident)
@@ -290,13 +281,10 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 			for index, name := range spec.Names {
 				variable := e.builder.pass.TypesInfo.Defs[name].(*types.Var)
 				value := implicitZeroSource(variable.Type())
-				switch {
-				case len(spec.Values) == len(spec.Names):
-					value = e.expression(spec.Values[index], state)
-				case bound != nil:
-					value = e.boundCallSource(bound, index, state, failure.status == nil)
-				case len(spec.Values) != 0:
-					e.complete = false
+				if len(spec.Values) != 0 {
+					var supported bool
+					value, supported = e.assignedSource(spec.Values, len(spec.Names), index, bound, failure, state)
+					e.complete = e.complete && supported
 				}
 				state.values[variable] = value
 			}
@@ -315,6 +303,20 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		e.complete = false
 	}
 	return []sourceState{state}
+}
+
+func (e *sourceEvaluator) assignedSource(expressions []ast.Expr, count, index int, bound *ast.CallExpr, failure failedBinding, state sourceState) (valueSource, bool) {
+	switch {
+	case len(expressions) == count:
+		return e.expression(expressions[index], state), true
+	case bound != nil:
+		return e.boundCallSource(bound, index, state, failure.status == nil), true
+	case len(expressions) == 1:
+		if call, ok := ast.Unparen(expressions[0]).(*ast.CallExpr); ok {
+			return e.call(call, index, state), true
+		}
+	}
+	return valueSource{}, false
 }
 
 // Bind the error of a tuple call when it is discarded or stored alongside a

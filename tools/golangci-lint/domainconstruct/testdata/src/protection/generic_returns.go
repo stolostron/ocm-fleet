@@ -28,6 +28,28 @@ func ForwardedConstruction(raw int) {
 	_, _ = forwardPresence[Count](raw) // want "construct protection.Count through NewCount"
 }
 
+func declarePresent[T ~int](raw int) T {
+	var value, _ = castPresent[T](raw)
+	return value
+}
+
+func assignPresent[T ~int](raw int) T {
+	value, _ := castPresent[T](raw)
+	return value
+}
+
+func TupleVariableConstruction(raw int) {
+	_ = declarePresent[Count](raw) // want "construct protection.Count through NewCount"
+	_ = assignPresent[Count](raw) // want "construct protection.Count through NewCount"
+	_ = declarePresent[int](raw)
+}
+
+func castCount[T ~int](_ bool, raw int) T { return T(raw) }
+
+func ConstructionInGenericArgument(raw int, text string, known exactText) {
+	_ = castCount[Count](exactText(text) == known, raw) // want "construct protection.Count through NewCount" "construct protection.exactText through newExactText"
+}
+
 func convertThroughArray[T ~int](raw int) T { return [1]T{T(raw)}[0] }
 
 func convertThroughKeyedArray[T ~int](raw int) T { return [2]T{1: T(raw)}[1] }

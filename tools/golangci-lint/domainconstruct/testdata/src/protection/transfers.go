@@ -150,6 +150,12 @@ func AppendSpreadIntoOwnedSlice(record Record, rest []int, length int) {
 	_ = append(record.items[:0:1], make([]int, length)...) // want "modify protection.Record through NewRecord"
 }
 
+func AppendSpreadFromOwnedSlice(record Record, linked LinkedRecord) []*int {
+	_ = append([]int(nil), record.items...)
+	_ = append([]*int(nil), linked.pointers[:0]...)
+	return append([]*int(nil), linked.pointers...) // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
 //domain:constructors newByteRecord
 type byteRecord struct{ contents []byte } // want byteRecord:"requires constructors"
 
@@ -194,6 +200,11 @@ func ClearOwnedView(record Record) {
 func ClearNestedOwnedView(record Record) {
 	clear(record.items[:0:0][:])
 	clear(record.items[:0][:1]) // want "modify protection.Record through NewRecord"
+}
+
+func ClearOwnedArrayView(record *Record) {
+	clear(record.array[:0])
+	clear(record.array[:1]) // want "modify protection.Record through NewRecord" "do not expose mutable contents of protection.Record"
 }
 
 func ReturnViewWithSideEffectingBound(record Record) []int {

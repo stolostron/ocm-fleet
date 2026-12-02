@@ -219,6 +219,12 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 			}
 		}
 	case *ssa.Call:
+		if builtin, ok := value.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "append" {
+			if view, known := c.collectionOf(value); known && view.storage.root == value {
+				view.end = view.capacity.max
+				return c.collectionMayReference(view, storage, point, seen)
+			}
+		}
 		// An opaque factory may retain references supplied to it.
 		for _, argument := range value.Call.Args {
 			if c.mayReferenceStorage(argument, storage, point, seen) {
@@ -452,6 +458,11 @@ func (c *zeroChecker) collectionMayReferenceAt(view collectionView, storage muta
 				if !c.work.take() {
 					return true
 				}
+				if call == view.storage.root && builtin.Name() == "append" {
+					if effect, known := c.appendEffect(common, flowContext{}); known && effect.backing == appendAllocates {
+						return c.allocatedAppendMayReference(effect, view, storage, flowPoint{point.block, index}, use, values, seen)
+					}
+				}
 				if source, known := c.writtenReferenceSource(common, view); known &&
 					c.collectionMayReferenceAt(source, storage, flowPoint{point.block, index}, use, values, seen) {
 					return true
@@ -487,6 +498,25 @@ func (c *zeroChecker) collectionMayReferenceAt(view collectionView, storage muta
 		if c.collectionMayReferenceAt(view, storage, flowPoint{predecessor, len(predecessor.Instrs)}, use, values, seen) {
 			return true
 		}
+	}
+	return false
+}
+
+// The append captures both operands before any later writes to their backing
+// arrays. Follow the copied references through the original use point.
+func (c *zeroChecker) allocatedAppendMayReference(effect appendEffect, observed collectionView, storage mutationTarget,
+	before, use flowPoint, values map[ssa.Value]bool, seen map[collectionVisit]bool) bool {
+	offset := int64(0)
+	for _, operand := range []collectionView{effect.before, effect.added} {
+		part := intersectView(observed, offset, endFromCount(offset, operand.size()))
+		if part.size() != 0 {
+			operand.start += part.start - offset
+			operand.end = endFromCount(operand.start, part.size())
+			if c.collectionMayReferenceAt(operand, storage, before, use, values, seen) {
+				return true
+			}
+		}
+		offset = effect.before.size()
 	}
 	return false
 }

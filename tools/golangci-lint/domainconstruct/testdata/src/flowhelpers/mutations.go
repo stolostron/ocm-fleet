@@ -12,4 +12,10 @@ func AssignBeforeHandoff(raw *string, start chan<- struct{}, done <-chan struct{
 	<-done
 }
 
+func AssignBeforeChannelRange(raw *string, events <-chan struct{}) {
+	*raw = "nonempty"
+	for range events {
+	}
+}
+
 func Convert[T ~string](raw string) T { return T(raw) }

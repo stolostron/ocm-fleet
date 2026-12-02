@@ -91,6 +91,50 @@ func TestErrorJoinChargesSparseCoverage(t *testing.T) {
 	}
 }
 
+func TestErrorJoinClearUsesObservedRange(t *testing.T) {
+	function := buildFlowFunction(t, `package flow
+type failure struct{}
+func (*failure) Error() string { return "failed" }
+func run() []error {
+	statuses := [3]error{2: &failure{}}
+	first := statuses[:2]
+	clear(first)
+	return statuses[1:]
+}`)
+	checker := newFlowChecker(function)
+	block := function.Blocks[0]
+	var earlier ssa.Value
+	for _, instruction := range block.Instrs {
+		if call, ok := instruction.(*ssa.Call); ok {
+			if builtin, ok := call.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "clear" {
+				earlier = call.Call.Args[0]
+			}
+		}
+	}
+	returned := block.Instrs[len(block.Instrs)-1].(*ssa.Return)
+	observed, known := checker.collectionOf(returned.Results[0])
+	if !known || earlier == nil {
+		t.Fatal("missing the clear destination or observed range")
+	}
+	cleared, known := checker.collectionOf(earlier)
+	if !known {
+		t.Fatal("missing the cleared range")
+	}
+	// Two executions of one SSA slice can carry different bounds.
+	observed.value = earlier
+	point, context := instructionPoint(returned), checker.contextAt(block)
+	for _, test := range []struct {
+		view collectionView
+		zero bool
+	}{{cleared, true}, {observed, false}} {
+		checker.resetWork()
+		got := checker.collectionElementsTruth(test.view, point, context, make(map[ssa.Value]bool), nil, make(map[collectionVisit]bool))
+		if (got == isZero) != test.zero {
+			t.Errorf("range [%d,%d) proved zero = %v, want %v", test.view.start, test.view.end, got == isZero, test.zero)
+		}
+	}
+}
+
 func TestErrorJoinIgnoresEarlierIterationLength(t *testing.T) {
 	function := buildFlowFunction(t, `package flow
 func run(next func() int, err error) []error {

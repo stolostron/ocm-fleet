@@ -232,7 +232,7 @@ func CopyPartiallyWrittenChoice(valid ID, short bool) []ID {
 func AppendOptionalAllocationIntoSpareCapacity(valid ID, absent bool) []ID {
 	values := []ID{valid, valid}
 	_ = append(values[:0], allocatedOrNil[ID](absent)...)
-	return values // want "return may contain an empty zeroflow.ID"
+	return values // want "return may contain an empty zeroflow.ID at path \\[0\\]"
 }
 
 func AppendInitializedOptionalAllocation(valid ID, absent bool) []ID {

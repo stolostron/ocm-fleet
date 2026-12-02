@@ -97,10 +97,20 @@ func (c *serializationChecker) checkBoxedCalls() {
 }
 
 func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encodingOperand, point flowPoint, walk *boxedWalk) {
+	if value == nil {
+		return
+	}
+	t := value.Type()
+	if operand.defaultSQLScan {
+		// Native Scan replaces the payload at a pointer to an empty interface.
+		if pointer, ok := t.Underlying().(*types.Pointer); ok && types.Identical(pointer.Elem(), types.Universe.Lookup("any").Type()) {
+			return
+		}
+	}
 	observation := boxedObservation{value, point}
 	visit := boxedVisit{observation, operand.path, operand.use}
 	storage := walk.storage
-	if value == nil || walk.seen[visit] || walk.active[observation] || !storage.work.take() {
+	if walk.seen[visit] || walk.active[observation] || !storage.work.take() {
 		return
 	}
 	// Reuse work on the same path. While visiting a value, stop cycles even
@@ -108,9 +118,9 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 	walk.seen[visit] = true
 	walk.active[observation] = true
 	defer delete(walk.active, observation)
-	operand = operand.forType(value.Type())
-	c.checkType(operand, value.Type())
-	if c.policies.lookup(value.Type()) != nil {
+	operand = operand.forType(t)
+	c.checkType(operand, t)
+	if c.policies.lookup(t) != nil {
 		return // The declared root owns its entire encoded representation.
 	}
 	switch value := value.(type) {
@@ -159,7 +169,7 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 		}
 		return
 	}
-	if pointer, ok := value.Type().Underlying().(*types.Pointer); ok {
+	if pointer, ok := t.Underlying().(*types.Pointer); ok {
 		if location, known := storage.collectionAddress(value); known {
 			c.checkBoxedStorage(location, pointer.Elem(), operand, point, point, walk)
 		}

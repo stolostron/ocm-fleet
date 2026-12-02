@@ -164,10 +164,13 @@ outer variable. An `if` branch sees bindings from its initializer and its own
 assignments. A reachable branch can preserve a binding's owner for a later
 write. A branch that returns or ends with the builtin `panic` contributes no
 bindings after the `if`.
-Switch and select clauses track bindings within each clause. Each
-specification in a local `var` group is bound before the next initializer is
-checked. A closure body sees the aliases present at the literal. Creating the
-closure preserves those bindings in the surrounding code. A direct call to a
+Switch and select clauses track bindings within each clause. A type switch can
+give a slice or map case variable the guard operand's owner. Ranging over a
+protected slice or map can bind its owner to a slice or map iteration value
+inside the loop body. Each specification in a local `var` group is bound before
+the next initializer is checked. A closure body sees the aliases present at
+the literal. Creating the closure preserves those bindings in the surrounding
+code. A direct call to a
 literal or a single-use local closure can rebind a captured descriptor when
 the body proves a straight-line replacement with fresh or protected storage.
 Saving a pointer-receiver method value can implicitly take the address of a
@@ -184,19 +187,20 @@ Appending into reusable capacity can modify protected storage. A full slice
 expression forces allocation when it leaves less spare capacity than the
 append needs, including after a slice conversion or with a spread of known
 length. An empty spread to `append` preserves the destination's owner.
-A copy writes zero elements when either
-operand is provably empty, and `clear` of an empty view writes nothing.
+A copy writes zero elements when either operand is provably empty. An empty
+`clear` is a read-only use even when the array view has backing capacity.
 A further slice of a zero-capacity view is still empty.
-Ownership checks on a copy use the individually supplied destination and
-source expressions. A copy of pointer, slice, or map elements from protected
-storage can expose their mutable contents. Read-only slice views are allowed
-as inputs to `len` and as sources of scalar copies.
+Ownership checks use the supplied destination and source expressions. Copies
+and spread appends of pointer, slice, or map elements from protected storage
+can expose their mutable contents. Read-only slice views are allowed as inputs
+to `len` and as sources of scalar copies.
 Simple generic helpers that convert a raw argument into a protected
 type are checked at their instantiated calls, including imported helpers.
 Retained conversions use their instantiated targets even when the final result
 has another type or is boxed into an interface. Field reads through conversions
 between structs with the same layout and fixed reads from array literals retain
-their sources.
+their sources. Tuple call results keep their sources through assignments and
+`var` declarations. The call's argument expressions are checked independently.
 The checks include conversions returned on a known failure or absence path.
 Calls to approved constructors remain ordinary Go calls; the checker does not
 prove their validation logic correct.
@@ -317,8 +321,9 @@ This includes values assigned to slots in a recognized fresh slice result.
 Conversion between interface types also preserves a known concrete payload.
 
 Decoder destinations accept zero output storage. A parameter selected for both
-encoding and decoding must already be valid. After the error is checked,
-the analyzer trusts a successfully decoded native root and its required
+encoding and decoding must already be valid. Native SQL `Scan` into `*any`
+replaces the current interface payload with the column value. After the error
+is checked, the analyzer trusts a successfully decoded native root and its required
 members when the runtime destination establishes the tracked type's policy and
 the outputs considered together preserve it. A variadic slot can establish
 initialization when it lies within the guaranteed argument length. A possible
@@ -414,7 +419,9 @@ permits zero.
 giving it a domain type through conversion does not establish otherwise. Other
 reasons distinguish `zero-value`, `source-permits-zero`,
 `conversion-may-produce-zero`, `unchecked-error`, unchecked map/receive/assertion
-results, `zero-initialized-storage`, and `cleared-element`.
+results, `zero-initialized-storage`, `cleared-element`, and `merged-zero`.
+A known zero has a merged reason when incoming paths establish zero for
+different reasons. The retained source identifies evidence from one path.
 The source expression and path within the consumed value are separate.
 `s.Name` and `ids[i]` can produce scalar IDs with empty paths.
 
@@ -477,8 +484,10 @@ as the diagnostic.
 
 Source positions and labels are resolved together, only after deduplication.
 At calls, the primary position identifies the source argument or receiver,
-including individual arguments packed into a variadic slice. Calls without
-matching source syntax retain their instruction position. The editor adapter
+including individual arguments packed into a variadic slice. When a tuple
+call supplies the variadic arguments, the position identifies the tuple call
+and the path retains the packed slot. Calls without matching source syntax
+retain their instruction position. The editor adapter
 sends file, line, and column; the Go extension chooses the underline's length
 because that protocol has no end position.
 
@@ -696,7 +705,8 @@ slots, a guarded read, pre-handoff `errors.Join` contents, and an iterator flag'
 earlier initialization. Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
 by a copy or clear. A guard that establishes a nil or zero-length destination
-proves that a copy or clear writes nothing. A definite clear or copy of proven
+proves that a copy or clear writes nothing. A clear contributes a zero proof
+for the slots it definitely covers. A definite clear or copy of proven
 zero scalar elements into a fixed array range removes older writes in that
 range as evidence that a containing value is nonzero.
 A slice-to-array pointer exposes the converted prefix. An array value records
@@ -717,7 +727,9 @@ A subsequent append into a shortened view can therefore prove an overwrite,
 even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. The destination bounds which source slots can transfer
-a reference in a copy, including when the source length varies.
+a reference in a copy, including when the source length varies. When an append
+allocates, the checker observes the copied references at the append and follows
+them at their later use.
 Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
 assertions, local map lookups, and local channel receives preserve that
@@ -786,8 +798,9 @@ provenance. This is general mutation tracking, including unrecognized output
 APIs; it does not prove a callback ran or initialized the value. Recognized
 decoding boundaries add the checked native-root initialization contract
 described above. Small body summaries establish read-only use or a definite
-scalar write and are shared across packages. A subsequent channel send or
-receive or a range over a function can invalidate a definite write summary.
+scalar write and are shared across packages. A subsequent channel send,
+receive, or range can invalidate a definite write summary. A range over a
+function invokes the iterator and can also invalidate that summary.
 Unsupported bodies remain
 possible mutations; the checker does not recursively analyze a whole call graph.
 When two summarized writes reach the same scalar slot, the last write supplies

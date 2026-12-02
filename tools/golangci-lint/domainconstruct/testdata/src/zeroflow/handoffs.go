@@ -21,6 +21,18 @@ func WriteSummaryAfterChannelHandoff() ID {
 	return ID(raw) // want "return may produce an empty zeroflow.ID"
 }
 
+func WriteSummaryAfterChannelRange() ID {
+	var raw string
+	events := make(chan struct{})
+	go func() {
+		events <- struct{}{}
+		raw = ""
+		close(events)
+	}()
+	flowhelpers.AssignBeforeChannelRange(&raw, events)
+	return ID(raw) // want "return may produce an empty zeroflow.ID"
+}
+
 func WriteSummaryWithoutHandoff() ID {
 	var raw string
 	flowhelpers.AssignNonempty(&raw)

@@ -74,19 +74,18 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 	case *ast.IfStmt:
 		c.checkIf(node, ancestors)
 		return false
+	case *ast.TypeSwitchStmt:
+		c.checkTypeSwitch(node, ancestors)
+		return false
 	case *ast.CaseClause:
-		ancestors = append(ancestors, node)
-		for _, expression := range node.List {
-			c.walk(expression, ancestors)
-		}
-		c.checkStorageClause(node.Body, ancestors)
+		c.checkCaseClause(node, ancestors, nil, nil)
 		return false
 	case *ast.CommClause:
 		ancestors = append(ancestors, node)
 		if node.Comm != nil {
 			c.walk(node.Comm, ancestors)
 		}
-		c.checkStorageClause(node.Body, ancestors)
+		c.checkStorageBody(node.Body, ancestors, nil, nil)
 		return false
 	case *ast.FuncLit:
 		if len(c.storageAliases) != 0 {
@@ -101,9 +100,7 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		} else {
 			c.checkCallTransfers(node, ancestors)
 		}
-		if !c.checkGenericConstruction(node, ancestors) {
-			return false
-		}
+		c.checkGenericConstruction(node, ancestors)
 	case *ast.CompositeLit:
 		if p := c.policy(c.pass.TypesInfo.TypeOf(node)); p != nil &&
 			!c.approved(p, ancestors) && !c.zeroCompositeContents(node) {
@@ -142,6 +139,8 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		}
 	case *ast.RangeStmt:
 		c.checkRangeTransfers(node, ancestors)
+		c.checkRange(node, ancestors)
+		return false
 	case *ast.SendStmt:
 		c.checkSend(node, ancestors)
 	case *ast.SelectorExpr:

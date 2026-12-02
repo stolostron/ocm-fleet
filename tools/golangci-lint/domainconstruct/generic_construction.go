@@ -6,14 +6,14 @@ import (
 	"go/types"
 )
 
-func (c *checker) checkGenericConstruction(call *ast.CallExpr, ancestors []ast.Node) bool {
+func (c *checker) checkGenericConstruction(call *ast.CallExpr, ancestors []ast.Node) {
 	function, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Func)
 	if !ok {
-		return true
+		return
 	}
 	fact := c.contracts.functions[function.Origin()]
 	if fact == nil {
-		return true
+		return
 	}
 	for _, sources := range [][]resultSource{fact.Sources, fact.FailedSources} {
 		for _, result := range sources {
@@ -22,11 +22,10 @@ func (c *checker) checkGenericConstruction(call *ast.CallExpr, ancestors []ast.N
 				target = tuple.At(result.Result).Type()
 			}
 			if !c.checkGenericSource(result.Value, target, call, function, ancestors) {
-				return false
+				return
 			}
 		}
 	}
-	return true
 }
 
 func (c *checker) checkGenericSource(source valueSource, target types.Type, call *ast.CallExpr, function *types.Func, ancestors []ast.Node) bool {

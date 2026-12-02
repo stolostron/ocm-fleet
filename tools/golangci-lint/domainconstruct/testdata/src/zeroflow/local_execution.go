@@ -331,3 +331,22 @@ func IteratorResetFlag(first, second iter.Seq[ID], use func(ID)) {
 		}
 	}
 }
+
+func IteratorResetFlagOnlyOnFirstPass(valid ID, use func(ID)) {
+	first := iter.Seq[ID](func(yield func(ID) bool) { yield(valid) })
+	second := iter.Seq[ID](func(func(ID) bool) {})
+	found := false
+	for index, values := range []iter.Seq[ID]{first, second} {
+		if index == 0 {
+			found = false
+		}
+		var id ID
+		for value := range values {
+			id = value
+			found = true
+		}
+		if found {
+			use(id) // want "argument may be an empty zeroflow.ID"
+		}
+	}
+}

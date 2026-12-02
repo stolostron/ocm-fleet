@@ -179,8 +179,11 @@ func (b *contractBuilder) mayChangeAfterWrite(node ast.Node) bool {
 	case *ast.SendStmt:
 		return true
 	case *ast.RangeStmt:
-		_, iterator := operandUnderlying(b.pass.TypesInfo.TypeOf(node.X)).(*types.Signature)
-		return iterator // Ranging over a function invokes the iterator.
+		// A function range calls its iterator and a channel range receives.
+		switch operandUnderlying(b.pass.TypesInfo.TypeOf(node.X)).(type) {
+		case *types.Signature, *types.Chan:
+			return true
+		}
 	case *ast.UnaryExpr:
 		return node.Op == token.ARROW
 	}

@@ -24,6 +24,7 @@ const (
 	reasonUncheckedAssert   zeroReason = "unchecked-assertion"
 	reasonZeroStorage       zeroReason = "zero-initialized-storage"
 	reasonCleared           zeroReason = "cleared-element"
+	reasonMergedZero        zeroReason = "merged-zero"
 )
 
 func (reason zeroReason) description() string {
@@ -50,6 +51,8 @@ func (reason zeroReason) description() string {
 		return "storage starts at zero; nonzero initialization has not been established"
 	case reasonCleared:
 		return "clear sets collection elements to zero"
+	case reasonMergedZero:
+		return "incoming paths establish zero for different reasons"
 	}
 	return ""
 }

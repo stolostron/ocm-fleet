@@ -343,6 +343,49 @@ func CopyEmptyBranchSource(valid ID, skip bool) []ID {
 
 func eraseFirstString(values []*string) { *values[0] = "" }
 
+func ReturnAfterAppendCopiesReference(raw, other string) (ID, error) {
+	source := []*string{&raw}
+	values := append(source[:1:1], &other)
+	source[0] = &other
+	if raw == "" {
+		return "", errors.New("empty identifier")
+	}
+	eraseFirstString(values[:1:1])
+	return ID(raw), nil // want "return may produce an empty zeroflow.ID"
+}
+
+func ReturnAfterSpreadCopiesReference(raw, other string) (ID, error) {
+	source := []*string{&raw}
+	values := append([]*string(nil), source...)
+	source[0] = &other
+	if raw == "" {
+		return "", errors.New("empty identifier")
+	}
+	eraseFirstString(values)
+	return ID(raw), nil // want "return may produce an empty zeroflow.ID"
+}
+
+func ReturnAfterAppendCopiesReplacement(raw, other string) (ID, error) {
+	source := []*string{&raw}
+	source[0] = &other
+	values := append(source[:1:1], &other)
+	if raw == "" {
+		return "", errors.New("empty identifier")
+	}
+	eraseFirstString(values[:1:1])
+	return ID(raw), nil
+}
+
+func ReturnAfterChangingDisjointAppendTail(raw, other string) (ID, error) {
+	source := []*string{&raw}
+	values := append(source[:1:1], &other)
+	if raw == "" {
+		return "", errors.New("empty identifier")
+	}
+	eraseFirstString(values[1:2:2])
+	return ID(raw), nil
+}
+
 func CallAfterCopyingPointer(raw *string, use func(ID)) {
 	source := []*string{raw}
 	values := make([]*string, 1)
@@ -482,4 +525,12 @@ func ConditionalCleanupDisjoint(erase bool, valid ID) []ID {
 		defer clear(other)
 	}
 	return destination
+}
+
+func ZeroOnBothPaths(erase bool) []ID {
+	values := make([]ID, 1)
+	if erase {
+		clear(values)
+	}
+	return values // want "(?s)return contains an empty zeroflow.ID at path \\[0\\].*certainty: known; reason: merged-zero"
 }

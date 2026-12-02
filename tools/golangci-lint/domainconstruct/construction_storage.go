@@ -27,6 +27,12 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 				}
 				continue
 			}
+		case *ast.TypeSwitchStmt, *ast.RangeStmt:
+			// These guards can use incoming bindings. Their bodies have
+			// separate scopes for any storage they bind.
+			c.walk(statement, ancestors)
+			clear(c.storageAliases)
+			continue
 		case *ast.AssignStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.EmptyStmt,
 			*ast.ReturnStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt,
 			*ast.BlockStmt, *ast.IfStmt:
@@ -41,13 +47,68 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 	}
 }
 
-func (c *checker) checkStorageClause(body []ast.Stmt, ancestors []ast.Node) {
-	// Clauses track their local bindings independently. Switch and select
-	// statements do not join bindings on exit.
+func (c *checker) checkCaseClause(clause *ast.CaseClause, ancestors []ast.Node, variable *types.Var, owner *policy) {
+	ancestors = append(ancestors, clause)
+	for _, expression := range clause.List {
+		c.walk(expression, ancestors)
+	}
+	c.checkStorageBody(clause.Body, ancestors, variable, owner)
+}
+
+func (c *checker) checkStorageBody(body []ast.Stmt, ancestors []ast.Node, variable *types.Var, owner *policy) {
+	// Clauses and iterations track their local bindings independently.
 	outer := c.storageAliases
 	c.storageAliases = nil
+	c.setStorageAlias(variable, owner)
 	c.checkStorageStatements(body, ancestors)
 	c.storageAliases = outer
+}
+
+func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast.Node) {
+	ancestors = append(ancestors, statement)
+	if statement.Init != nil {
+		c.walkStorageStatement(statement.Init, ancestors)
+	}
+	c.walk(statement.Assign, ancestors)
+	var owner *policy
+	if assignment, ok := statement.Assign.(*ast.AssignStmt); ok {
+		if assertion, ok := ast.Unparen(assignment.Rhs[0]).(*ast.TypeAssertExpr); ok {
+			owner = c.storageOwner(c.boxedStorageBase(assertion.X), ancestors)
+		}
+	}
+	ancestors = append(ancestors, statement.Body)
+	for _, member := range statement.Body.List {
+		clause := member.(*ast.CaseClause)
+		var variable *types.Var
+		var clauseOwner *policy
+		if owner != nil && len(clause.List) == 1 {
+			variable, _ = c.pass.TypesInfo.Implicits[clause].(*types.Var)
+			if variable != nil && isSliceOrMap(variable.Type()) {
+				clauseOwner = owner
+			}
+		}
+		c.checkCaseClause(clause, ancestors, variable, clauseOwner)
+	}
+}
+
+func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
+	ancestors = append(ancestors, statement)
+	if statement.Key != nil {
+		c.walk(statement.Key, ancestors)
+	}
+	var variable *types.Var
+	var owner *policy
+	if statement.Value != nil {
+		c.walk(statement.Value, ancestors)
+		if identifier, ok := ast.Unparen(statement.Value).(*ast.Ident); ok {
+			variable = c.localStorageVariable(identifier)
+			if variable != nil && isSliceOrMap(variable.Type()) && isSliceOrMap(c.pass.TypesInfo.TypeOf(statement.X)) {
+				owner = c.storageBindingOwner(statement.X, ancestors)
+			}
+		}
+	}
+	c.walk(statement.X, ancestors)
+	c.checkStorageBody(statement.Body.List, append(ancestors, statement.Body), variable, owner)
 }
 
 func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
@@ -290,7 +351,10 @@ func (c *checker) storageBindingOwner(source ast.Expr, ancestors []ast.Node) *po
 	if source == nil {
 		return nil
 	}
-	base := c.mutableStorageBase(source)
+	return c.storageOwner(c.mutableStorageBase(source), ancestors)
+}
+
+func (c *checker) storageOwner(base ast.Expr, ancestors []ast.Node) *policy {
 	if base == nil {
 		return nil
 	}

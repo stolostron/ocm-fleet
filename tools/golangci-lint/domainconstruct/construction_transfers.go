@@ -24,14 +24,18 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 		case "copy":
 			if c.copyMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors)
-				c.checkCopiedReferences(call.Args[1], ancestors)
+				c.checkTransferredReferences(call.Args[1], ancestors, "copy")
 			}
 			return
 		case "append":
+			if call.Ellipsis.IsValid() && len(call.Args) == 2 && c.emptyTransferOperand(call.Args[1]) {
+				return
+			}
 			if c.appendMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors)
 			}
 			if call.Ellipsis.IsValid() {
+				c.checkTransferredReferences(call.Args[1], ancestors, "append")
 				return // A spread already has the destination element type, or appends string bytes.
 			}
 		default:
@@ -60,7 +64,7 @@ func (c *checker) copyMayWrite(call *ast.CallExpr) bool {
 	return len(call.Args) == 2 && !c.emptyTransferOperand(call.Args[0]) && !c.emptyTransferOperand(call.Args[1])
 }
 
-func (c *checker) checkCopiedReferences(source ast.Expr, ancestors []ast.Node) {
+func (c *checker) checkTransferredReferences(source ast.Expr, ancestors []ast.Node, operation string) {
 	slice, ok := operandUnderlying(c.pass.TypesInfo.TypeOf(source)).(*types.Slice)
 	if !ok {
 		return
@@ -69,7 +73,7 @@ func (c *checker) checkCopiedReferences(source ast.Expr, ancestors []ast.Node) {
 	case *types.Pointer, *types.Slice, *types.Map:
 		if base := c.mutableStorageBase(source); base != nil {
 			if owner := c.unapprovedOwner(base, ancestors); owner != nil {
-				c.reportProtected(source, owner, "domainconstruct.mutable-exposure", "copy", "mutable-contents",
+				c.reportProtected(source, owner, "domainconstruct.mutable-exposure", operation, "mutable-contents",
 					"do not expose mutable contents of "+owner.name)
 			}
 		}
@@ -79,9 +83,6 @@ func (c *checker) checkCopiedReferences(source ast.Expr, ancestors []ast.Node) {
 func (c *checker) appendMayWrite(call *ast.CallExpr) bool {
 	if len(call.Args) < 2 {
 		return false // A tuple has no directly selected destination.
-	}
-	if c.emptySpreadAppendSource(call) != nil {
-		return false
 	}
 	destination := c.withoutStorageWrappers(call.Args[0])
 	info := c.pass.TypesInfo
@@ -296,17 +297,17 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 
 // The syntax names the asserted type in both single-result and comma-ok forms.
 func (c *checker) assertedStorageBase(assertion *ast.TypeAssertExpr) ast.Expr {
-	if assertion.Type == nil {
-		return nil
-	}
-	switch operandUnderlying(c.pass.TypesInfo.TypeOf(assertion.Type)).(type) {
-	case *types.Slice, *types.Map:
-		if base := c.mutableStorageBase(assertion.X); base != nil {
-			return base
-		}
-		return assertion.X
+	if assertion.Type != nil && isSliceOrMap(c.pass.TypesInfo.TypeOf(assertion.Type)) {
+		return c.boxedStorageBase(assertion.X)
 	}
 	return nil
+}
+
+func (c *checker) boxedStorageBase(source ast.Expr) ast.Expr {
+	if base := c.mutableStorageBase(source); base != nil {
+		return base
+	}
+	return source
 }
 
 // A full slice with equal low and maximum bounds exposes no backing storage.
@@ -363,6 +364,8 @@ func (c *checker) observedSlice(view *ast.SliceExpr, element types.Type, ancesto
 		switch builtin.Name() {
 		case "len", "cap":
 			return true
+		case "clear":
+			return c.emptyTransferOperand(call.Args[0])
 		case "copy":
 			if !c.copyMayWrite(call) {
 				return true
@@ -505,6 +508,14 @@ func rangeTypes(t types.Type) (key, value types.Type) {
 		}
 	}
 	return nil, nil
+}
+
+func isSliceOrMap(t types.Type) bool {
+	switch operandUnderlying(t).(type) {
+	case *types.Slice, *types.Map:
+		return true
+	}
+	return false
 }
 
 func operandUnderlying(t types.Type) types.Type {

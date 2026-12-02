@@ -52,3 +52,23 @@ func TestZeroAlternativesStableResult(t *testing.T) {
 		})
 	}
 }
+
+func TestZeroAlternativesQualifyMixedReasons(t *testing.T) {
+	initial := &zeroProblem{name: "ID", reason: reasonZeroStorage,
+		provenance: []zeroStep{{kind: "source", pos: token.Pos(1), detail: "storage starts at zero"}}}
+	cleared := &zeroProblem{name: "ID", reason: reasonCleared}
+	var alternatives zeroAlternatives
+	if alternatives.add(initial) || alternatives.add(cleared) {
+		t.Fatal("another path can still change certainty")
+	}
+	merged := alternatives.problem()
+	if merged.possible || merged.reason != "merged-zero" {
+		t.Errorf("merged problem = %+v, want a known zero with a merged reason", merged)
+	}
+	if got := merged.provenance[0].detail; got != "on one incoming path, storage starts at zero" {
+		t.Errorf("merged source = %q, want qualified evidence", got)
+	}
+	if initial.provenance[0].detail != "storage starts at zero" {
+		t.Error("merging modified the original source")
+	}
+}

@@ -90,6 +90,26 @@ func PositionVariadicArgument(valid ID) {
 	acceptPositionVariadic("ok", valid /* position */, bad) // want "rule: domainzero[.]invalid-zero"
 }
 
+func positionTupleWithFixed[T any](valid T) (string, T, T) {
+	var bad T
+	return "ok", valid, bad
+}
+
+func positionTupleOnly[T any](valid T) (T, T) {
+	var bad T
+	return bad, valid
+}
+
+func acceptPositionVariadicOnly(...ID) {}
+
+func PositionTupleVariadicArgument(valid ID) {
+	acceptPositionVariadic( /* position */ positionTupleWithFixed(valid)) // want "variadic argument contains an empty zeroflow.ID at path \\[1\\]"
+}
+
+func PositionVariadicOnlyTuple(valid ID) {
+	acceptPositionVariadicOnly( /* position */ positionTupleOnly(valid)) // want "variadic argument contains an empty zeroflow.ID at path \\[0\\]"
+}
+
 func PositionEllipsisArgument(valid ID) {
 	bad := []ID{valid, ""}
 	acceptPositionVariadic("ok" /* position */, bad...) // want "rule: domainzero[.]invalid-zero"

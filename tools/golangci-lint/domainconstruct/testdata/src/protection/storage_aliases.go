@@ -88,6 +88,46 @@ func WriteAliasFromBoxedSlice(record Record) {
 	any(record.items).([]int)[0] = 7 // want "modify protection.Record through NewRecord"
 }
 
+func WriteAliasFromTypeSwitch(record boxedRecord, independent any) {
+	switch contents := record.value.(type) {
+	case []int:
+		contents[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
+	case map[int]int:
+		contents[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
+	}
+	switch contents := independent.(type) {
+	case []int:
+		contents[0] = 7
+	}
+}
+
+func WriteAliasFromTypeSwitchInitializer(record Record) {
+	switch box := any(record.items); items := box.(type) {
+	case []int:
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+}
+
+func WriteAliasFromRange(record LinkedRecord, independent [][]int) {
+	for _, list := range record.lists {
+		list[0] = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+	for _, list := range record.groups {
+		list[0] = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+	mappings := record.mappings
+	for _, mapping := range mappings {
+		mapping[0] = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+	for _, list := range independent {
+		list[0] = 7
+	}
+	for _, list := range record.lists {
+		list = []int{1}
+		list[0] = 7
+	}
+}
+
 func WriteAliasInsideSwitch(record Record, ready bool) {
 	switch {
 	case ready:
