@@ -121,6 +121,13 @@ func WriteAliasFromCheckedFieldAssertion(record boxedRecord) {
 	}
 }
 
+func WriteAliasFromCopiedInterface(record boxedRecord, independent any) {
+	box := record.value
+	box.([]int)[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
+	box = independent
+	box.([]int)[0] = 7
+}
+
 func WriteAliasFromBoxedSlice(record Record) {
 	any(record.items).([]int)[0] = 7 // want "modify protection.Record through NewRecord"
 }
@@ -162,6 +169,18 @@ func WriteAliasFromRange(record LinkedRecord, independent [][]int) {
 	for _, list := range record.lists {
 		list = []int{1}
 		list[0] = 7
+	}
+}
+
+func WritePointerFromRange(record LinkedRecord, independent []*int) {
+	for _, pointer := range record.pointers {
+		*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+	for _, pointer := range record.byName {
+		*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+	for _, pointer := range independent {
+		*pointer = 7
 	}
 }
 

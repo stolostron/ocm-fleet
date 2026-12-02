@@ -88,7 +88,8 @@ func (c *zeroChecker) findMutation(call *ssa.CallCommon, storage mutationTarget,
 			if effect == mutationReadOnly {
 				continue
 			}
-			if target, exact := c.collectionAddress(argument); !exact || storage.elements != nil || !sameStorage(target, storage.address) {
+			target, exact := c.collectionAddress(argument)
+			if !exact || storage.elements != nil || !sameStorage(target, storage.address) || slices.Contains(target.path, -1) {
 				effect = mutationUnknown
 			}
 			if effect != mutationUnknown && index-offset == -1 && !exactMethodReceiver(call, argument) {
@@ -228,7 +229,13 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 				return c.collectionMayReference(view, storage, point, seen)
 			}
 		}
-		// An opaque factory may retain references supplied to it.
+		// A reference result can retain arguments or captures of its factory.
+		if _, closure := value.Call.Value.(*ssa.MakeClosure); closure {
+			_, tuple := value.Type().(*types.Tuple)
+			if (tuple || referenceValueType(value.Type())) && c.mayReferenceStorage(value.Call.Value, storage, point, seen) {
+				return true
+			}
+		}
 		for _, argument := range value.Call.Args {
 			if c.mayReferenceStorage(argument, storage, point, seen) {
 				return true
@@ -574,15 +581,23 @@ func (c *zeroChecker) writtenReferenceSource(call *ssa.CallCommon, observed coll
 		}
 		destination, source, known = effect.writes, effect.added, ok
 	} else if destination, known = c.builtinWriteView(call); known {
-		source, known = c.collectionOf(call.Args[1])
+		value := call.Args[1]
+		source, known = c.collectionOf(value)
+		if slice, sliced := value.(*ssa.Slice); !known && sliced {
+			// An unknown slice start can select any element in the backing range.
+			source, known = c.collectionOf(slice.X)
+			source.end, source.dynamicStart = source.capacity.max, true
+		}
 	}
-	if !known || destination.dynamicStart || source.dynamicStart ||
-		!sameStorage(destination.storage, observed.storage) {
+	if !known || !sameStorage(destination.storage, observed.storage) {
 		return collectionView{}, false
 	}
-	overlap := intersectView(observed, destination.start, destination.end)
+	overlap := intersectView(observed, destination.start, destination.possibleEnd())
 	if overlap.size() == 0 {
 		return collectionView{}, false
+	}
+	if destination.dynamicStart || source.dynamicStart {
+		return source, true
 	}
 	source.start += overlap.start - destination.start
 	source.end = endFromCount(source.start, overlap.size())

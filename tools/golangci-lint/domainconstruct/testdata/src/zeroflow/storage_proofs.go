@@ -340,6 +340,18 @@ func PrivateInitialization() ID {
 	return ID(target)
 }
 
+func InitializeOneDynamicElement(write, read int) ID {
+	rows := make([]struct{ raw string }, 2)
+	writeValidRaw(&rows[write].raw)
+	return ID(rows[read].raw) // want "return may produce an empty zeroflow.ID"
+}
+
+func InitializeFixedElement() ID {
+	rows := make([]struct{ raw string }, 2)
+	writeValidRaw(&rows[0].raw)
+	return ID(rows[0].raw)
+}
+
 func clearMapValue(values map[int]*string) { *values[0] = "" }
 
 func MapMayReachGuardedValue(raw string, use func(ID)) {
@@ -359,6 +371,44 @@ func MapWithDisjointValue(raw, other string, use func(ID)) {
 func putReference(values map[int]*string, value *string) { values[0] = value }
 
 func clearReference(value *string) { *value = "" }
+
+func ClosureResultMayReachGuardedValue(raw string, use func(ID)) {
+	pointer := func() *string { return &raw }()
+	if raw != "" {
+		clearReference(pointer)
+		use(ID(raw)) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
+func ClosureResultWithDisjointValue(raw, other string, use func(ID)) {
+	pointer := func() *string { return &other }()
+	if raw != "" {
+		clearReference(pointer)
+		use(ID(raw))
+	}
+}
+
+func clearFirstReference(values []*string) { *values[0] = "" }
+
+func DynamicCopyMayReachGuardedValue(raw, other string, start int, use func(ID)) {
+	source := []*string{&other, &raw}
+	target := make([]*string, 1)
+	copy(target, source[start:])
+	if raw != "" {
+		clearFirstReference(target)
+		use(ID(raw)) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
+func DynamicCopyHasNoWriteToGuardedValue(raw, other string, start int, use func(ID)) {
+	source := []*string{&raw, &other}
+	target := []*string{&other, &other}
+	copy(target[1:], source[start:])
+	if raw != "" {
+		clearFirstReference(target[:1:1])
+		use(ID(raw))
+	}
+}
 
 func MapLookupAfterHelperWrite(raw string, use func(ID)) {
 	values := make(map[int]*string)

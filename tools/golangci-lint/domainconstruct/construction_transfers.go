@@ -77,14 +77,14 @@ func (c *checker) checkTransferredReferences(source ast.Expr, ancestors []ast.No
 	if !ok {
 		return
 	}
-	switch operandUnderlying(slice.Elem()).(type) {
-	case *types.Pointer, *types.Slice, *types.Map:
-		if base := c.mutableStorageBase(source); base != nil {
-			if owner := c.unapprovedOwner(base, ancestors); owner != nil {
-				c.reportProtected(source, owner, "domainconstruct.mutable-exposure", operation, "mutable-contents",
-					"do not expose mutable contents of "+owner.name)
-			}
-		}
+	element := operandUnderlying(slice.Elem())
+	if _, scalar := element.(*types.Basic); scalar || element == nil {
+		return
+	}
+	if owner := c.unapprovedOwner(c.mutableStorageBase(source), ancestors); owner != nil &&
+		containsMutableStorage(element, make(map[types.Type]bool)) {
+		c.reportProtected(source, owner, "domainconstruct.mutable-exposure", operation, "mutable-contents",
+			"do not expose mutable contents of "+owner.name)
 	}
 }
 
@@ -305,11 +305,11 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 	if assertion, ok := value.(*ast.TypeAssertExpr); ok {
 		return c.assertedStorageBase(assertion)
 	}
-	// Explicit boxing keeps the backing storage. A local interface can also
-	// carry a previously tracked owner.
+	// Boxing and copying an interface preserve any backing storage it holds.
 	for interfaceValueType(info.TypeOf(value)) {
-		if local, ok := value.(*ast.Ident); ok {
-			return local
+		switch value.(type) {
+		case *ast.Ident, *ast.SelectorExpr:
+			return value
 		}
 		call, ok := value.(*ast.CallExpr)
 		if !ok || len(call.Args) != 1 || !info.Types[call.Fun].IsType() {

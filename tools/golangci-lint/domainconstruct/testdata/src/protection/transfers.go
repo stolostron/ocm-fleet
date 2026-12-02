@@ -123,6 +123,21 @@ func CopyFromOwnedSlice(record Record, linked LinkedRecord, scalars []int, point
 	copy(pointers, linked.pointers[:0])
 }
 
+//domain:constructors newAggregateRecord
+type aggregateRecord struct { // want aggregateRecord:"requires constructors"
+	refs   [][1]*int
+	counts []struct{ Value int }
+}
+
+func newAggregateRecord() aggregateRecord { return aggregateRecord{} }
+
+func CopyAggregateElements(record aggregateRecord, refs [][1]*int, counts []struct{ Value int }) {
+	copy(refs, record.refs) // want "do not expose mutable contents of protection.aggregateRecord"
+	_ = append(refs, record.refs...) // want "do not expose mutable contents of protection.aggregateRecord"
+	copy(counts, record.counts)
+	_ = append(counts, record.counts...)
+}
+
 func AppendIntoConvertedOwnedSlice(record Record) {
 	type view []int
 	_ = append(view(record.items[:0:0]), 7)

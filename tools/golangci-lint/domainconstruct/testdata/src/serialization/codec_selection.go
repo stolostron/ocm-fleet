@@ -116,6 +116,26 @@ func EncodeBoxedArrayElement(bad encodingvalues.Unsupported) {
 	json.Marshal(([2]any{bad, "plain"})[1])
 }
 
+func EncodeAssertedMarshaler(bad encodingvalues.Unsupported, valid encodingvalues.ID) {
+	box := any(bad)
+	json.Marshal(box.(json.Marshaler)) // want "encodingvalues.Unsupported does not declare json serialization"
+	if payload, ok := box.(json.Marshaler); ok {
+		json.Marshal(payload) // want "encodingvalues.Unsupported does not declare json serialization"
+	}
+	if payload, ok := box.(json.Unmarshaler); ok {
+		json.Marshal(payload)
+	}
+	json.Marshal(any(valid).(json.Marshaler))
+}
+
+func EncodeBoxedFieldOfArrayCopy(bad encodingvalues.Unsupported) {
+	type item struct{ Payload any }
+	type rows [2]item
+	items := [2]item{{Payload: bad}, {Payload: "plain"}}
+	json.Marshal(rows(items)[0].Payload) // want "encodingvalues.Unsupported does not declare json serialization"
+	json.Marshal(rows(items)[1].Payload)
+}
+
 func EncodeBorrowedSlice(values []any, bad encodingvalues.Unsupported) {
 	values[0] = bad
 	json.Marshal(values) // want "encodingvalues.Unsupported does not declare json serialization"

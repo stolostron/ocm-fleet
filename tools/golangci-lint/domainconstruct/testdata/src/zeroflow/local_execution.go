@@ -3,6 +3,7 @@ package zeroflow
 import (
 	"errors"
 	"iter"
+	"testing"
 )
 
 func CopyInspectsOnlyReadSlots(valid ID, use func(ID)) {
@@ -81,6 +82,27 @@ func DeferredPointerReadsAtExit(valid ID, use func(*ID)) {
 func DeferredPointerStillZero(use func(*ID)) {
 	var value ID
 	defer use(&value) // want "argument is an empty zeroflow.ID"
+}
+
+func DeferredPointerAtTestExit(t *testing.T, use func(*ID)) {
+	var value ID
+	defer use(&value) // want "argument is an empty zeroflow.ID"
+	testing.TB(t).FailNow()
+	use(&value)
+}
+
+func InitializedDeferredPointerAtTestExit(t *testing.T, valid ID, use func(*ID)) {
+	var value ID
+	defer use(&value)
+	value = valid
+	testing.TB(t).FailNow()
+}
+
+func RepairedDeferredPointerAtTestExit(t *testing.T, use func(*ID)) {
+	var raw string
+	defer use((*ID)(&raw))
+	defer writeValidRaw(&raw)
+	testing.TB(t).FailNow()
 }
 
 func DeferredSliceReadsAtEarlyExit(early bool, valid ID, use func([]ID)) {

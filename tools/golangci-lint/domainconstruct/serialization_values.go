@@ -148,6 +148,12 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 	case *ssa.ChangeInterface:
 		c.checkBoxedValue(value.X, operand, point, walk)
 		return
+	case *ssa.TypeAssert:
+		c.checkBoxedAssertion(value, operand, point, walk)
+	case *ssa.Extract:
+		if assertion, ok := value.Tuple.(*ssa.TypeAssert); ok && value.Index == 0 {
+			c.checkBoxedAssertion(assertion, operand, point, walk)
+		}
 	case *ssa.Phi:
 		for _, edge := range value.Edges {
 			c.checkBoxedValue(edge, operand, point, walk)
@@ -179,6 +185,16 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 	}
 	if view, known := storage.collectionOf(value); known {
 		c.checkBoxedCollection(view, operand, point, point, walk)
+	}
+}
+
+func (c *serializationChecker) checkBoxedAssertion(assertion *ssa.TypeAssert, operand encodingOperand, point flowPoint, walk *boxedWalk) {
+	if !interfaceValueType(assertion.AssertedType) {
+		return
+	}
+	asserted := assertion.AssertedType.Underlying().(*types.Interface)
+	if origin := unboxSlotArgument(assertion.X); types.Implements(origin.Type(), asserted) {
+		c.checkBoxedValue(assertion.X, operand, point, walk)
 	}
 }
 

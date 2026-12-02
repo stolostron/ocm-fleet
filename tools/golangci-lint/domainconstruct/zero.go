@@ -192,8 +192,11 @@ func runZero(pass *analysis.Pass) (any, error) {
 				continue
 			}
 			for index, instruction := range block.Instrs {
-				c.checkInstruction(instruction, flowPoint{block, index}, context)
+				point := flowPoint{block, index}
+				c.checkInstruction(instruction, point, context)
 				if call, ok := instruction.(*ssa.Call); ok && testingExit(&call.Call) {
+					c.resetWork()
+					c.checkCleanup(point, context)
 					break
 				}
 			}

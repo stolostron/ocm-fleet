@@ -158,10 +158,10 @@ elements or fields include mutable references. The return check follows
 explicit interface conversions, `new(value)` initializers, and members of
 returned aggregate literals.
 Straight-line local bindings retain the owner of a pointer, slice, or map
-through boxing, comma-ok map lookups, and comma-ok
-assertions of local interfaces or protected interface fields. A binding retains
-its owner even inside an approved constructor. Writes and exposures check
-permission at their use site.
+through boxing, copies of protected interface fields, comma-ok map lookups,
+and comma-ok assertions of local interfaces or protected interface fields.
+A binding retains its owner even inside an approved constructor. Writes
+and exposures check permission at their use site.
 A named result retains its owner at a bare return. A bare block can rebind an
 outer variable. An `if` branch sees bindings from its initializer and its own
 assignments. A reachable branch can preserve a binding's owner for a later
@@ -171,9 +171,9 @@ Switch and select clauses track local bindings independently. A type switch
 can give a slice or map case variable the guard operand's owner. A classic
 `for`, `switch`, or `select` can retain an incoming binding within and after
 the statement when it contains no direct assignment to the binding. Ranging
-over a protected slice or map can bind its owner to a slice or map iteration value
-inside the loop body. A range body can also bind an outer variable to
-protected storage for later uses. Incoming owners remain possible after
+over a protected slice or map can bind its owner to a pointer, slice, or map
+iteration value inside the loop body. A range body can also bind an outer
+variable to protected storage for later uses. Incoming owners remain possible after
 the range because the loop can execute zero iterations. Each specification
 in a local `var` group is bound before the next initializer is checked. A closure
 body sees the aliases present at the literal. Creating the closure preserves
@@ -203,9 +203,9 @@ A copy writes zero elements when either operand is provably empty. An empty
 `clear` is a read-only use even when the array view has backing capacity.
 A further slice of a zero-capacity view is still empty.
 Ownership checks use the supplied destination and source expressions. Copies
-and spread appends of pointer, slice, or map elements from protected storage
-can expose their mutable contents. An explicitly appended reference can
-expose protected contents too. An append that forces allocation can also
+and spread appends from protected storage can expose pointers, slices, and maps,
+including those inside array or struct elements. An explicitly appended
+reference can expose protected contents too. An append that forces allocation can also
 expose references copied from its nonempty destination prefix. Read-only slice
 views are allowed as inputs to `len` and as sources of scalar copies.
 Simple generic helpers that convert a raw argument into a protected
@@ -277,8 +277,10 @@ The analyzer recognizes the Go objects for JSON `Marshal`, `MarshalIndent`,
 SQL query/exec parameters and `Named`, and correctly shaped codec hooks on
 protected receivers. An unrelated method called `Scan` is not a boundary.
 Local SSA retains concrete interface payloads and variadic destinations when
-their reaching definitions are known. Recursive type inspection finds domain
-members of ordinary envelopes, including instantiated generic containers.
+their reaching definitions are known. An assertion to another interface can
+retain a directly boxed payload that satisfies the asserted interface.
+Recursive type inspection finds domain members of ordinary envelopes,
+including instantiated generic containers.
 
 Declare other serialization APIs at their definitions:
 
@@ -333,7 +335,8 @@ An explicit promoted method call checks the selected receiver. Default field
 selection follows the encoder's breadth-first embedding and tag rules when the
 traversal completes within its budget. Boxed payloads in package initializers
 and their closures are checked alongside function bodies. Field selectors and
-constant array indexes can retain boxed payloads when the stored value is known.
+constant array indexes can retain boxed payloads when the stored value is known,
+including when selecting a field of an element from an array copy.
 This includes values assigned to slots in a recognized fresh slice result or
 written through a slice or pointer-to-array parameter.
 Conversion between interface types also preserves a known concrete payload.
@@ -681,9 +684,10 @@ registration order. Across blocks it can follow a single nonrepeating
 registration or a definite registration followed by one provably later
 registration. Each supported conditional defer is checked on paths where its
 registration executes. Values, including keys passed to deferred `delete`, are
-captured at registration. Cleanup checks run on normal returns and explicit
-panics. A panic payload consumes its value. Deferred reference operands are
-observed after evaluation of the payload and any earlier cleanup effects.
+captured at registration. Cleanup checks run on normal returns, explicit
+panics, and recognized `testing.TB` exits. A panic payload consumes its value.
+Deferred reference operands are observed after evaluation of the payload and
+any earlier cleanup effects.
 A reachable conditional write of a known zero can
 make a value possibly zero. Map lookups, channel receives, and comma-ok type
 assertions need their successful `ok` check when they can otherwise introduce
@@ -758,10 +762,11 @@ even when the exact capacity is unknown.
 Storage reached through references in copied, appended, or loop-filled elements
 is observed at the use. Known source and destination bounds limit which slots
 can transfer a reference. A copy can still transfer references when both
-lengths are unknown. When an append allocates, the checker observes the copied
-references at the append and follows them at their later use.
-Reference-typed results of a call, including individual
-results of a tuple, can share storage with the arguments. Reference-valued
+lengths are unknown or its source starts at a dynamic offset. When an append
+allocates, the checker observes the copied references at the append and follows
+them at their later use.
+Reference-typed results of a call, including individual results of a tuple,
+can share storage with arguments and closure captures. Reference-valued
 assertions, indexed slice loads, local map lookups, and local channel receives
 preserve that reachability. This includes lookups through named map
 conversions and sends and receives in `select` cases and through directional
@@ -841,8 +846,9 @@ Writes to package-level fields and pointer targets can restrict a summary to
 private storage when a borrowed argument could alias the package storage.
 Unsupported bodies remain
 possible mutations; the checker does not recursively analyze a whole call graph.
-When two summarized writes reach the same scalar slot, the last write supplies
-the state. A zero written through another direct scalar pointer parameter can
+When summarized writes reach the same known scalar slot, the last write supplies
+the state. Writes through an unresolved index can affect multiple slots.
+A zero written through another direct scalar pointer parameter can
 invalidate the earlier value when the two parameters may alias.
 A protected struct's nonzero proof accounts for intervening field writes.
 An overwrite can invalidate an earlier field or whole-value proof,

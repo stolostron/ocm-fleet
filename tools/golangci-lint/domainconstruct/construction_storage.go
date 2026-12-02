@@ -143,8 +143,11 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 		c.walk(statement.Value, ancestors)
 		if identifier, ok := ast.Unparen(statement.Value).(*ast.Ident); ok {
 			variable = c.localStorageVariable(identifier)
-			if variable != nil && isSliceOrMap(variable.Type()) && isSliceOrMap(c.pass.TypesInfo.TypeOf(statement.X)) {
-				owner = c.storageBindingOwner(statement.X, ancestors)
+			if variable != nil && isSliceOrMap(c.pass.TypesInfo.TypeOf(statement.X)) {
+				switch operandUnderlying(variable.Type()).(type) {
+				case *types.Pointer, *types.Slice, *types.Map:
+					owner = c.storageBindingOwner(statement.X, ancestors)
+				}
 			}
 		}
 	}

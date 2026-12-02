@@ -69,6 +69,10 @@ func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[v
 		}
 	case *ssa.Field:
 		return c.projectedReference(value.X, append([]int{value.Field}, path...), seen, search)
+	case *ssa.Index:
+		if index, known := integerValue(value.Index); known {
+			return c.projectedReference(value.X, append([]int{int(index)}, path...), seen, search)
+		}
 	case *ssa.ChangeType:
 		return c.projectedReference(value.X, path, seen, search)
 	case *ssa.UnOp:

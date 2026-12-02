@@ -69,27 +69,33 @@ func (c *zeroChecker) executedCallsAt(instruction ssa.Instruction, point flowPoi
 		switch instruction := instruction.(type) {
 		case *ssa.Defer:
 			return
-		case *ssa.RunDefers, *ssa.Panic:
-			calls, ordered := c.defersAt(point)
-			first := 0
-			if context.cleanup.point == point {
-				first = context.cleanup.first
-			}
-			for index, call := range calls[first:] {
-				if !c.work.take() {
-					return
-				}
-				execution := executedCall{call: call, before: point, context: context, conditional: !ordered || !deferPrecedesPoint(call, point)}
-				if ordered {
-					execution.before.index++
-					execution.context.cleanup = cleanupPosition{point, first + index + 1}
-				}
-				if !yield(execution) {
-					return
-				}
-			}
 		case ssa.CallInstruction:
-			yield(executedCall{call: instruction, before: point, context: context})
+			// A recognized test exit can also start a deferred read.
+			if context.cleanup.point != point {
+				yield(executedCall{call: instruction, before: point, context: context})
+				return
+			}
+		case *ssa.RunDefers, *ssa.Panic:
+		default:
+			return
+		}
+		calls, ordered := c.defersAt(point)
+		first := 0
+		if context.cleanup.point == point {
+			first = context.cleanup.first
+		}
+		for index, call := range calls[first:] {
+			if !c.work.take() {
+				return
+			}
+			execution := executedCall{call: call, before: point, context: context, conditional: !ordered || !deferPrecedesPoint(call, point)}
+			if ordered {
+				execution.before.index++
+				execution.context.cleanup = cleanupPosition{point, first + index + 1}
+			}
+			if !yield(execution) {
+				return
+			}
 		}
 	}
 }
