@@ -32,6 +32,7 @@ type LinkedRecord struct { // want LinkedRecord:"requires constructors"
 	lists    [][]int
 	mappings []map[int]int
 	arrays   [1]*int
+	arrayRef *[1]*int
 	nested   struct{ values [1][]int }
 	counts   [1]int
 	empty    [0]*int
@@ -221,6 +222,18 @@ func WritePointerFromRange(record LinkedRecord, independent []*int) {
 	}
 }
 
+func WritePointerFromArrayRange(record LinkedRecord, independent [1]*int) {
+	for _, pointer := range record.arrays {
+		*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+	for _, pointer := range record.arrayRef {
+		*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+	for _, pointer := range independent {
+		*pointer = 7
+	}
+}
+
 func WritePointerKeyFromRange(record LinkedRecord, independent map[*int]bool) {
 	for pointer := range record.keys {
 		*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
@@ -291,6 +304,16 @@ func WriteOuterAliasInsideControlFlow(record Record, mode int, ready <-chan stru
 	}
 	switch any(mode).(type) {
 	case int:
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+}
+
+func WriteAliasOnSelectDefault(record Record, replacements <-chan []int) {
+	items := record.items
+	select {
+	case items = <-replacements:
+		items[0] = 7
+	default:
 		items[0] = 7 // want "modify protection.Record through NewRecord"
 	}
 }

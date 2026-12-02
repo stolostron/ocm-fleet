@@ -38,6 +38,16 @@ func (c *zeroChecker) sourceProblem(source valueSource, call *ssa.Call, result i
 		if argument := contractArgument(&call.Call, source.Parameter); argument != nil {
 			projection := append(append([]int(nil), source.Path...), path...)
 			if original := projectedType(argument.Type(), projection); original != nil && !types.Identical(original, t) {
+				_, scalar := original.Underlying().(*types.Basic)
+				_, pointer := argument.Type().Underlying().(*types.Pointer)
+				if scalar && pointer && len(projection) != 0 && types.Identical(original.Underlying(), t.Underlying()) {
+					if location, known := c.collectionAddress(argument); known {
+						location.path = append(location.path, projection...)
+						if types.Identical(storageType(location), original) {
+							return c.memoryAtProblem(location, t, instructionPoint(call), point, context, seen, make(map[memoryVisit]bool))
+						}
+					}
+				}
 				return c.problem(argument, projection, t, point, context, seen)
 			}
 		}

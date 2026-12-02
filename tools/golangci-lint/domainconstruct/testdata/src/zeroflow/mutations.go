@@ -538,6 +538,22 @@ func GuardedRangedRune(raw string, use func(RuneID)) {
 	}
 }
 
+func RangedMapKeyAndValueMayBeZero(items map[string]string) {
+	for key, value := range items {
+		Accept(ID(key)) // want "argument may be an empty zeroflow.ID"
+		Accept(ID(value)) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
+func RangedMapKeyAndValueProvenNonzero(items map[string]string) {
+	for key, value := range items {
+		if key != "" && value != "" {
+			Accept(ID(key))
+			Accept(ID(value))
+		}
+	}
+}
+
 func TrustedNonzeroDomainConversion(id InspectionID) { Accept(ID(id)) }
 
 func ConditionalZero(valid ID, condition bool) {

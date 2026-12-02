@@ -86,11 +86,7 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		c.checkCaseClause(node, ancestors, nil, nil)
 		return false
 	case *ast.CommClause:
-		ancestors = append(ancestors, node)
-		if node.Comm != nil {
-			c.walk(node.Comm, ancestors)
-		}
-		c.checkStorageBody(node.Body, ancestors, nil, nil)
+		c.checkCommunicationClause(node, ancestors)
 		return false
 	case *ast.FuncLit:
 		if len(c.storageAliases) != 0 {

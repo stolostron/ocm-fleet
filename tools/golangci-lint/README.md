@@ -168,15 +168,18 @@ outer variable. An `if` branch sees bindings from its initializer and its own
 assignments. A reachable branch can preserve a binding's owner for a later
 write. A branch that returns or ends with the builtin `panic` contributes no
 bindings after the `if`.
-Switch and select clauses track local bindings independently. A type switch
-can give a pointer, slice, or map case variable the guard operand's owner.
+Switch and select clauses track local bindings independently. Each select
+clause starts with the incoming owners and applies its own receive assignment
+before checking the body. A type switch can give a pointer, slice, or map
+case variable the guard operand's owner.
 A classic `for` initializer can bind an owner for use inside the loop. A
 classic `for`, `switch`, or `select` can retain an incoming binding within and
 after the statement when it contains no direct assignment to the binding.
-Ranging over a protected slice or map can bind its owner to a pointer, slice,
-map, or interface iteration value inside the loop body. Pointer and interface
-keys from a protected map can also carry its owner. A range body can bind an
-outer variable to protected storage for later uses. Incoming owners remain possible after
+Ranging over a protected slice, map, array, or array pointer can bind its owner
+to a pointer, slice, map, or interface iteration value inside the loop body.
+Pointer and interface keys from a protected map can also carry its owner. A
+range body can bind an outer variable to protected storage for later uses.
+Incoming owners remain possible after
 the range because the loop can execute zero iterations. Each specification
 in a local `var` group is bound before the next initializer is checked. A closure
 body sees the aliases present at the literal. Creating the closure preserves
@@ -816,22 +819,25 @@ defeat an exact length proof.
 
 Generic helper summaries retain zero factories, `*new(T)`, fresh `new(T)` and
 `make([]T, n)` results, simple struct construction, and forwarding until the call
-provides concrete types. A wrapper that explicitly discards an error can
-expose a known zero result from the failed call. For a directly assigned
-value and error pair, a path where the matching error is known non-nil uses
+provides concrete types. A wrapper that discards an error can expose a known
+zero result from the failed call. Passing a returned tuple as separate call
+arguments retains the possible failure payload in each forwarded operand.
+For a directly assigned value and error pair, a path where the matching error is known non-nil uses
 the known failure source. Reassigning either binding ends that relationship.
 The instantiated type determines whether a zero result is usable. Required
 domain values must be initialized before use.
 A known fractional argument can truncate to zero at a generic integer
 conversion. An empty byte or rune slice produces an empty string through a generic
-conversion. Local and imported helpers receive the same checks. A constructor
+conversion. A generic helper reading a scalar field through a pointer
+argument observes the field at the call site when the result has the same
+representation. Local and imported helpers receive the same checks. A constructor
 may inspect its own representation while building a value. Successful returns
 still require valid results.
 
 The analysis is local, not a proof for every Go program. Domain-typed parameters
 and successful opaque domain results are trusted according to their types;
 raw parameters and results may still be zero when converted to a domain type.
-Runes read from a string range also follow the rules for raw values.
+Map entries and runes read from ranges also follow the rules for raw values.
 A source domain type that permits zero does not establish a nonzero contract
 when converted to a different type.
 Checking a primitive for nonzero can remove that particular zero uncertainty,

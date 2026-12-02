@@ -104,6 +104,12 @@ func (c *zeroChecker) executedCallsAt(instruction ssa.Instruction, point flowPoi
 // A single dominating registration outside a cycle also executes exactly once.
 func (c *zeroChecker) defersAt(point flowPoint) ([]*ssa.Defer, bool) {
 	calls := c.functionDefers(point.block.Parent())
+	afterCleanup := func(call *ssa.Defer) bool {
+		return call.Block() == point.block && instructionPoint(call).index >= point.index
+	}
+	if slices.ContainsFunc(calls, afterCleanup) {
+		calls = slices.DeleteFunc(slices.Clone(calls), afterCleanup)
+	}
 	if len(calls) == 1 && calls[0].Block() != point.block {
 		registration := calls[0].Block()
 		if registration.Dominates(point.block) {
@@ -118,7 +124,7 @@ func (c *zeroChecker) defersAt(point flowPoint) ([]*ssa.Defer, bool) {
 		return calls, false
 	}
 	for _, call := range calls {
-		if call.Block() != point.block || instructionPoint(call).index >= point.index {
+		if call.Block() != point.block {
 			if len(calls) == 2 {
 				return c.orderedDeferPair(calls, point)
 			}

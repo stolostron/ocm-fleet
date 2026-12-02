@@ -35,7 +35,13 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 			c.leaveStorageScope(statement)
 			c.forgetStorageRebindings(statement)
 			continue
-		case *ast.ForStmt, *ast.SwitchStmt, *ast.SelectStmt:
+		case *ast.SelectStmt:
+			incoming := c.storageAliases
+			c.walk(statement, ancestors)
+			c.storageAliases = incoming
+			c.forgetStorageRebindings(statement)
+			continue
+		case *ast.ForStmt, *ast.SwitchStmt:
 			// A loop can carry writes from an earlier iteration. Use only
 			// unchanged incoming bindings when the statement has no join.
 			c.forgetStorageRebindings(statement)
@@ -105,6 +111,17 @@ func (c *checker) checkStorageBody(body []ast.Stmt, ancestors []ast.Node, variab
 	c.storageAliases = outer
 }
 
+func (c *checker) checkCommunicationClause(clause *ast.CommClause, ancestors []ast.Node) {
+	ancestors = append(ancestors, clause)
+	outer := c.storageAliases
+	c.storageAliases = maps.Clone(outer)
+	if clause.Comm != nil {
+		c.walkStorageStatement(clause.Comm, ancestors)
+	}
+	c.checkStorageStatements(clause.Body, ancestors)
+	c.storageAliases = outer
+}
+
 func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast.Node) {
 	ancestors = append(ancestors, statement)
 	if statement.Init != nil {
@@ -165,17 +182,23 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 	if bindings[0] != nil || bindings[1] != nil {
 		shape := operandUnderlying(c.pass.TypesInfo.TypeOf(statement.X))
 		_, mapping := shape.(*types.Map)
-		_, slice := shape.(*types.Slice)
 		var sourceOwner *policy
-		if mapping || slice && bindings[1] != nil {
+		switch shape := shape.(type) {
+		case *types.Map, *types.Slice:
 			sourceOwner = c.storageBindingOwner(statement.X, ancestors)
+		case *types.Array:
+			sourceOwner = c.storageOwner(statement.X, ancestors)
+		case *types.Pointer:
+			if _, array := shape.Elem().Underlying().(*types.Array); array {
+				sourceOwner = c.storageBindingOwner(statement.X, ancestors)
+			}
 		}
 		for index, variable := range bindings {
 			if variable == nil {
 				continue
 			}
 			var owner *policy
-			if mapping || slice && index == 1 {
+			if mapping || index == 1 {
 				owner = sourceOwner
 			}
 			c.setStorageAlias(variable, owner)

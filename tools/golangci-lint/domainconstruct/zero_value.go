@@ -215,7 +215,7 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 				return c.rawValueProblem(value, path, t, point, context.use)
 			}
 		case *ssa.Next:
-			if tuple.IsString && value.Index == 2 {
+			if value.Index != 0 {
 				return c.rawValueProblem(value, path, t, point, context.use)
 			}
 		case *ssa.Call:

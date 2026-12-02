@@ -270,6 +270,39 @@ func DiscardGenericErrorInDeclaration[T any](valid T, found bool) T {
 	return value
 }
 
+func forwardTuplePayload[T any](value T, _ error) T { return value }
+
+func discardErrorThroughTuple[T any](valid T, found bool) T {
+	return forwardTuplePayload(findGenericValue(valid, found))
+}
+
+func provenTupleSuccess[T any](value T) (T, error) { return value, nil }
+
+func forwardSuccessfulTuple[T any](valid T) T {
+	return forwardTuplePayload(provenTupleSuccess(valid))
+}
+
+func WrapTupleArgument(valid ID, found bool) {
+	Accept(discardErrorThroughTuple(valid, found)) // want "argument may be an empty zeroflow.ID"
+	Accept(forwardSuccessfulTuple(valid))
+}
+
+func fromRawField[T ~string](input *struct{ Raw string }) T { return T(input.Raw) }
+
+func ReadFieldBeforeRepair() ID {
+	input := new(struct{ Raw string })
+	result := fromRawField[ID](input)
+	input.Raw = "populated"
+	return result // want "return produces an empty zeroflow.ID"
+}
+
+func ReadFieldBeforeReset() ID {
+	input := &struct{ Raw string }{Raw: "populated"}
+	result := fromRawField[ID](input)
+	input.Raw = ""
+	return result
+}
+
 func CheckGenericError[T any](valid T, found bool) T {
 	value, err := findGenericValue(valid, found)
 	if err != nil {

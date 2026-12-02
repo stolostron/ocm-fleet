@@ -675,7 +675,8 @@ func (e *sourceEvaluator) inferredSource(call *ast.CallExpr, result int, state s
 							if argument.result < 0 {
 								value = e.expression(argument.expression, state)
 							} else if spread, ok := ast.Unparen(argument.expression).(*ast.CallExpr); ok {
-								value = e.call(spread, argument.result, state)
+								// Substitution sees each forwarded operand independently of its status.
+								value = e.boundCallSource(spread, argument.result, state, true)
 							}
 							value = projectSource(value, argument.projection)
 						}

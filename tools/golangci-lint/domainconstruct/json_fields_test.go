@@ -26,8 +26,9 @@ func TestJSONFieldSelectionUsesItsFullBudget(t *testing.T) {
 
 func TestBoxedStorageStopsAtExhaustedBudget(t *testing.T) {
 	fields := make([]*types.Var, 128)
+	fieldType := types.NewStruct(nil, nil)
 	for index := range fields {
-		fields[index] = types.NewField(token.NoPos, nil, fmt.Sprintf("Field%d", index), types.Typ[types.String], false)
+		fields[index] = types.NewField(token.NoPos, nil, fmt.Sprintf("Field%d", index), fieldType, false)
 	}
 	shape := types.NewStruct(fields, nil)
 	c := &serializationChecker{}
@@ -36,11 +37,13 @@ func TestBoxedStorageStopsAtExhaustedBudget(t *testing.T) {
 	}
 	var work workBudget
 	walk := boxedWalk{storage: &zeroChecker{work: &work}}
-	allocations := testing.AllocsPerRun(3, func() {
-		work = 1 // Enter the struct with no work left for any field.
-		c.checkBoxedStorage(address{}, shape, encodingOperand{use: jsonFields}, flowPoint{}, flowPoint{}, &walk)
-	})
-	if allocations > 8 {
-		t.Errorf("exhausted boxed storage walk allocated %.0f times", allocations)
+	for _, allowance := range []workBudget{1, 3} {
+		allocations := testing.AllocsPerRun(3, func() {
+			work = allowance
+			c.checkBoxedStorage(address{}, shape, encodingOperand{use: jsonFields}, flowPoint{}, flowPoint{}, &walk)
+		})
+		if allocations > 8 || !work.exhausted() {
+			t.Errorf("boxed storage walk with budget %d allocated %.0f times and retained %d units", allowance, allocations, work)
+		}
 	}
 }

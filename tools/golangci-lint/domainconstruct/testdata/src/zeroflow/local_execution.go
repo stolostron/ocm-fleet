@@ -130,6 +130,12 @@ func InitializedDeferredPointerAtTestExit(t *testing.T, valid ID, use func(*ID))
 	testing.TB(t).FailNow()
 }
 
+func DeferAfterTestExitIsNeverRegistered(t *testing.T, use func(*ID)) {
+	var id ID
+	testing.TB(t).FailNow()
+	defer use(&id)
+}
+
 func RepairedDeferredPointerAtTestExit(t *testing.T, use func(*ID)) {
 	var raw string
 	defer use((*ID)(&raw))
