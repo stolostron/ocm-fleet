@@ -503,6 +503,17 @@ func GuardedValidZeroDomainConversion(total Total) NarrowID {
 	return NarrowID(total)
 }
 
+func NegatedRawInput(raw int) NarrowID {
+	return NarrowID(-raw) // want "return may produce a zero zeroflow.NarrowID"
+}
+
+func NegatedGuardedRawInput(raw int, fallback NarrowID) NarrowID {
+	if raw == 0 {
+		return fallback
+	}
+	return NarrowID(-raw)
+}
+
 func TrustedNonzeroDomainConversion(id InspectionID) { Accept(ID(id)) }
 
 func ConditionalZero(valid ID, condition bool) {

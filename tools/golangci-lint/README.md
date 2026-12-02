@@ -158,8 +158,8 @@ mutable references, including when the copy dereferences a protected pointer.
 The return check follows explicit interface conversions, `new(value)`
 initializers, and members of returned aggregate literals.
 Straight-line local bindings retain the owner of a pointer, slice, or map
-through boxing, copies of protected interface fields, comma-ok map lookups,
-and comma-ok assertions of local interfaces or protected interface fields.
+through boxing, copies of protected interface fields or elements, comma-ok map
+lookups, and comma-ok assertions of local interfaces or protected interface fields.
 A binding retains its owner even inside an approved constructor. Writes
 and exposures check permission at their use site.
 A named result retains its owner at a bare return. A bare block can rebind an
@@ -173,8 +173,9 @@ A classic `for` initializer can bind an owner for use inside the loop. A
 classic `for`, `switch`, or `select` can retain an incoming binding within and
 after the statement when it contains no direct assignment to the binding.
 Ranging over a protected slice or map can bind its owner to a pointer, slice, or map
-iteration value inside the loop body. A range body can also bind an outer
-variable to protected storage for later uses. Incoming owners remain possible after
+iteration value inside the loop body. Pointer keys from a protected map also
+carry its owner. A range body can bind an outer variable to protected storage
+for later uses. Incoming owners remain possible after
 the range because the loop can execute zero iterations. Each specification
 in a local `var` group is bound before the next initializer is checked. A closure
 body sees the aliases present at the literal. Creating the closure preserves
@@ -192,8 +193,9 @@ views and exact generic pointers to protected arrays. A zero-capacity array
 view, a direct length or capacity observation, and copying scalar elements
 into another slice keep the array private. Converting a protected slice to a
 nonempty array pointer exposes the same storage, including when a type
-parameter can select that pointer type. Converting a pointer to a protected
-value to a type parameter that selects a raw pointer can expose its
+parameter can select that pointer type. Converting to an array value copies
+the elements, including any references to protected contents. Converting a
+pointer to a protected value to a type parameter that selects a raw pointer can expose its
 representation. Rebinding a local to fresh storage
 clears its prior owner.
 Appending into reusable capacity can modify protected storage. A full slice
@@ -689,6 +691,7 @@ registration. Each supported conditional defer is checked on paths where its
 registration executes. Values, including keys passed to deferred `delete`, are
 captured at registration. Cleanup checks run on normal returns, explicit
 panics, and recognized `testing.TB` exits. A panic payload consumes its value.
+`os.Exit` terminates the process before deferred calls run.
 Deferred reference operands are observed after evaluation of the payload and
 any earlier cleanup effects.
 A reachable conditional write of a known zero can
@@ -727,9 +730,9 @@ index from zero to the length. A fill must assign every element on every back
 edge; a `continue` that skips an assignment or a `break` does not establish that
 contract. A complete fill also requires stable backing storage. Channels and
 recognized synchronization operations, including `sync.Once.Do`, `sync.Map`
-reads, `sync.Locker.Lock`, successful mutex lock attempts, atomic loads, and
-atomic read-modify-write operations, can hand control to another owner after
-a view has been published.
+reads, `sync.Locker.Lock`, `sync.Pool.Get`, successful mutex lock attempts,
+atomic loads, and atomic read-modify-write operations, can hand control to
+another owner after a view has been published.
 Publication includes a helper that stores the view in a global or an insertion
 as a key or value into a map that can be global or borrowed. Stores through
 global slice headers and borrowed pointers can also publish a view, including
@@ -772,8 +775,8 @@ allocates, the checker observes the copied references at the append and follows
 them at their later use.
 Reference-typed results of a call, including individual results of a tuple,
 can share storage with arguments and closure captures. Reference-valued
-assertions, indexed slice loads, local map lookups, and local channel receives
-preserve that reachability. This includes lookups through named map
+assertions, indexed slice loads, local map lookups and ranges, and local
+channel receives preserve that reachability. This includes lookups through named map
 conversions and sends and receives in `select` cases and through directional
 channel aliases. Local lookups and receives also consider preceding calls
 that can write to the container and have the stored reference in an argument
@@ -789,7 +792,8 @@ through a branch-selected pointer checks the assigned value when an incoming
 address can refer to caller-owned storage. Collection history accounts for
 possible invalid stores through resolved alternatives of an element address.
 Stores through a pointer loaded from a parameter or global slot check the
-assigned value, as do indexed stores through a global slice header. A pointer
+assigned value, as do indexed stores through a global slice header. Stores to
+a local slot also check the value after its address has been published. A pointer
 asserted from an interface retains its directly known storage. Stores through
 assertions with an unknown origin check the assigned value.
 Stores treat a pointer or slice result as fresh once its allocation and
@@ -829,6 +833,7 @@ A source domain type that permits zero does not establish a nonzero contract
 when converted to a different type.
 Checking a primitive for nonzero can remove that particular zero uncertainty,
 but the construction rule still requires its other invariants to be established.
+Numeric negation preserves a nonzero proof for its operand.
 A substring can be empty even when its input is nonempty. The checker uses
 fixed bounds and comparisons on the current path to check the result length.
 Supported helper summaries retain the known origins described above. Taking a

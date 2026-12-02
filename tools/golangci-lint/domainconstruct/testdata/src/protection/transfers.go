@@ -148,6 +148,16 @@ func ReturnDereferencedScalarFields(record aggregateRecord) struct{ Count int } 
 	return *record.scalar
 }
 
+func ConvertProtectedSliceToArray(record LinkedRecord, independent []*int) {
+	_ = [1]*int(record.pointers) // want "do not expose mutable representation of protection.LinkedRecord"
+	_ = [0]*int(record.pointers)
+	_ = [1]*int(independent)
+}
+
+func ConvertProtectedScalarSliceToArray(record Record) [1]int {
+	return [1]int(record.items)
+}
+
 func AppendIntoConvertedOwnedSlice(record Record) {
 	type view []int
 	_ = append(view(record.items[:0:0]), 7)

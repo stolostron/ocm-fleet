@@ -83,8 +83,9 @@ be encoded. Check for missing required data on decode. JSON `null` can bypass
 a text decoder, and a SQL scanner can succeed without assigning a value.
 Translate Go optional values, including `Optional[T]`, into boundary DTO
 fields. A raw nullable field or optional pointer can represent absence when
-every present payload is nonnil. When `Optional[*T]` can be present with a nil
-payload, encode presence explicitly so restoration preserves both states.
+present payloads have a distinct encoding. Use an explicit presence field
+when the payload can encode the same way as absence. For example, JSON encodes
+both a nil `*json.RawMessage` and a pointer to `json.RawMessage("null")` as `null`.
 Use plain string keys in JSON maps. JSON writes a defined string key's
 underlying text and can invoke its text decoder when reading it back.
 

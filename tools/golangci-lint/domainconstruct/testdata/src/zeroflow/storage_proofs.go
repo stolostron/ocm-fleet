@@ -455,6 +455,27 @@ func MapLookupAfterClosureWrite(raw string, use func(ID)) {
 	}
 }
 
+func RangePointerMayReachGuardedValue(raw string, use func(ID)) {
+	for _, pointer := range map[int]*string{0: &raw} {
+		if raw != "" {
+			clearReference(pointer)
+			use(ID(raw)) // want "argument may be an empty zeroflow.ID"
+		}
+	}
+}
+
+func RangePointerWithDisjointValue(raw, other string, use func(ID)) {
+	keepStringPointer(&raw)
+	for _, pointer := range map[int]*string{0: &other} {
+		if raw != "" {
+			clearReference(pointer)
+			use(ID(raw))
+		}
+	}
+}
+
+func keepStringPointer(*string) {}
+
 func MapLookupAfterDisjointHelperWrite(raw, other string, use func(ID)) {
 	values := make(map[int]*string)
 	putReference(values, &other)

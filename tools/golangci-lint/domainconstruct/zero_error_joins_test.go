@@ -53,6 +53,7 @@ func TestErrorJoinProofBounds(t *testing.T) {
 			context := c.contextAt(returned.Block()).clone()
 			c.assume(&context, returned.Results[1], isZero)
 			allocations := testing.AllocsPerRun(3, func() {
+				c.resetWork()
 				checked := c.errorGuardChecked(guard, context)
 				if joins == 8 && !checked {
 					t.Fatal("ordinary sequential error replacements lost the nil guard")

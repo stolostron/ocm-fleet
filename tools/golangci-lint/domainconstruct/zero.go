@@ -227,7 +227,7 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 	case *ssa.RunDefers:
 		c.checkCleanup(point, context)
 	case *ssa.Panic:
-		if instruction.Pos().IsValid() {
+		if instruction.Pos().IsValid() && !processExitBefore(instruction, point) {
 			check(instruction.X, "panic", wholeValue, 0)
 			c.resetWork()
 			c.checkCleanup(point, context)
@@ -279,7 +279,7 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 			return
 		}
 		if address, ok := c.collectionAddress(instruction.Addr); ok {
-			if !c.freshStorageAt(address.root, context) {
+			if !c.freshStorageAt(address.root, context) || c.slotPublishedBefore(address, point) {
 				check(instruction.Val, "assignment", wholeValue, 0)
 			}
 		} else if c.interestingType(instruction.Val.Type()) {
@@ -288,7 +288,7 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 				check(instruction.Val, "assignment", wholeValue, 0)
 			} else if phi, ok := instruction.Addr.(*ssa.Phi); ok {
 				for _, incoming := range phi.Edges {
-					if address, known := c.collectionAddress(incoming); !known || !c.freshStorageAt(address.root, context) {
+					if address, known := c.collectionAddress(incoming); !known || !c.freshStorageAt(address.root, context) || c.slotPublishedBefore(address, point) {
 						check(instruction.Val, "assignment", wholeValue, 0)
 						break
 					}
@@ -296,6 +296,23 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 			}
 		}
 	}
+}
+
+// SSA inserts a synthetic panic after a call known never to return.
+func processExitBefore(panicValue *ssa.Panic, point flowPoint) bool {
+	previous := point.index - 1
+	if payload, ok := panicValue.X.(*ssa.MakeInterface); ok && previous >= 0 && point.block.Instrs[previous] == payload {
+		previous--
+	}
+	if previous < 0 {
+		return false
+	}
+	call, ok := point.block.Instrs[previous].(*ssa.Call)
+	if !ok || call.Pos() != panicValue.Pos() {
+		return false
+	}
+	function := callObject(call.Common())
+	return function != nil && function.Pkg() != nil && function.Pkg().Path() == "os" && function.Name() == "Exit"
 }
 
 func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint, context flowContext, executingDefer bool) {

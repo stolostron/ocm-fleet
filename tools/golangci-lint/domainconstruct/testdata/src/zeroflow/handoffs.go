@@ -251,6 +251,25 @@ func GuardedReadAfterLockerHandoff(raw string, valid ID, locker sync.Locker, sha
 	return ID(raw) // want "return may produce an empty zeroflow.ID"
 }
 
+func GuardedReadAfterPoolHandoff(raw string, valid ID, pool *sync.Pool, shared chan<- *string) ID {
+	shared <- &raw
+	if raw == "" {
+		return valid
+	}
+	if pool.Get() != nil {
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+var publishedAssignedID *ID
+
+func ResetAfterPublishingAddress(valid ID) {
+	id := valid
+	publishedAssignedID = &id
+	id = "" // want "assignment stores an empty zeroflow.ID"
+}
+
 func GuardedReadAfterAtomicFunction(raw string, valid ID) ID {
 	var start, done uint32
 	go func() {

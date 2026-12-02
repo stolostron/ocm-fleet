@@ -150,27 +150,40 @@ func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
 
 func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 	ancestors = append(ancestors, statement)
-	if statement.Key != nil {
-		c.walk(statement.Key, ancestors)
-	}
-	var variable *types.Var
-	var owner *policy
-	if statement.Value != nil {
-		c.walk(statement.Value, ancestors)
-		if identifier, ok := ast.Unparen(statement.Value).(*ast.Ident); ok {
-			variable = c.localStorageVariable(identifier)
-			if variable != nil && isSliceOrMap(c.pass.TypesInfo.TypeOf(statement.X)) {
-				switch operandUnderlying(variable.Type()).(type) {
-				case *types.Pointer, *types.Slice, *types.Map:
-					owner = c.storageBindingOwner(statement.X, ancestors)
-				}
+	var bindings [2]*types.Var
+	for index, target := range [...]ast.Expr{statement.Key, statement.Value} {
+		if target != nil {
+			c.walk(target, ancestors)
+			if identifier, ok := ast.Unparen(target).(*ast.Ident); ok {
+				bindings[index] = c.localStorageVariable(identifier)
 			}
 		}
 	}
 	c.walk(statement.X, ancestors)
 	incoming := c.storageAliases
 	c.storageAliases = maps.Clone(incoming)
-	c.setStorageAlias(variable, owner)
+	if bindings[0] != nil || bindings[1] != nil {
+		shape := operandUnderlying(c.pass.TypesInfo.TypeOf(statement.X))
+		_, mapping := shape.(*types.Map)
+		_, slice := shape.(*types.Slice)
+		var sourceOwner *policy
+		if mapping || slice && bindings[1] != nil {
+			sourceOwner = c.storageBindingOwner(statement.X, ancestors)
+		}
+		for index, variable := range bindings {
+			if variable == nil {
+				continue
+			}
+			var owner *policy
+			if mapping || slice && index == 1 {
+				switch operandUnderlying(variable.Type()).(type) {
+				case *types.Pointer, *types.Slice, *types.Map:
+					owner = sourceOwner
+				}
+			}
+			c.setStorageAlias(variable, owner)
+		}
+	}
 	c.checkBlock(statement.Body, ancestors)
 	c.leaveStorageScope(statement)
 	bodyAliases := c.storageAliases

@@ -22,8 +22,8 @@ values and child entities and enforces the rules that span them. Change
 aggregate state through the root's methods. For example,
 `PlatformResource` owns its `ResourceRepresentation` entities and checks that
 a representation's collection matches its own. Load and save the whole
-aggregate as a unit. Discard the aggregate outside of its transaction, 
-whether commit or rolled back.
+aggregate as a unit. Reload it in any later transaction that will modify or
+persist it. Queries may return aggregates for read-only use.
 
 For rules that span aggregates or require external coordination, see
 [Internal architecture](./internal-architecture.md#when-to-introduce-a-service).

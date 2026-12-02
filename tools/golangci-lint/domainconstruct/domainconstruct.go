@@ -228,9 +228,13 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 			owner = p
 		}
 	}
-	if nonemptyArrayPointer(target) {
+	array, copiesElements := target.Underlying().(*types.Array)
+	if nonemptyArrayPointer(target) || copiesElements && array.Len() != 0 {
 		if _, slice := operandUnderlying(source).(*types.Slice); slice {
-			owner = c.unapprovedOwner(call.Args[0], ancestors)
+			if candidate := c.unapprovedOwner(call.Args[0], ancestors); candidate != nil &&
+				(!copiesElements || containsMutableStorage(array.Elem(), make(map[types.Type]bool))) {
+				owner = candidate
+			}
 		}
 	}
 	if owner != nil {

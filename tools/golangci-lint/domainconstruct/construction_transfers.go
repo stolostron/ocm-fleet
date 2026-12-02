@@ -308,7 +308,7 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 	// Boxing and copying an interface preserve any backing storage it holds.
 	for interfaceValueType(info.TypeOf(value)) {
 		switch value.(type) {
-		case *ast.Ident, *ast.SelectorExpr:
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr:
 			return value
 		}
 		call, ok := value.(*ast.CallExpr)
@@ -562,14 +562,6 @@ func rangeTypes(t types.Type) (key, value types.Type) {
 		}
 	}
 	return nil, nil
-}
-
-func isSliceOrMap(t types.Type) bool {
-	switch operandUnderlying(t).(type) {
-	case *types.Slice, *types.Map:
-		return true
-	}
-	return false
 }
 
 func operandUnderlying(t types.Type) types.Type {

@@ -464,7 +464,7 @@ func DecodeAfterGlobalSlotChanges(data []byte, valid encodingvalues.ID) (encodin
 	id := valid
 	globalDecoderSlot = &id
 	replaceGlobalDecoderSlot(&globalDecoderSlot, &valid)
-	id = ""
+	id = "" // want "assignment stores an empty encodingvalues.ID"
 	if err := json.Unmarshal(data, globalDecoderSlot); err != nil {
 		return "", err
 	}

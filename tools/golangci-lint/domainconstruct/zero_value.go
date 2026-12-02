@@ -178,6 +178,9 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 		if value.Op == token.ARROW {
 			return c.conditionalProblem(t, reasonUncheckedReceive, context.use)
 		}
+		if value.Op == token.SUB {
+			return c.problem(value.X, path, t, point, context, seen)
+		}
 	case *ssa.Alloc, *ssa.FieldAddr, *ssa.IndexAddr:
 		if index, ok := value.(*ssa.IndexAddr); ok {
 			if pointer, ok := t.Underlying().(*types.Pointer); ok {

@@ -28,6 +28,7 @@ type LinkedRecord struct { // want LinkedRecord:"requires constructors"
 	value    *int
 	pointers []*int
 	byName   map[string]*int
+	keys    map[*int]bool
 	lists    [][]int
 	mappings []map[int]int
 	arrays   [1]*int
@@ -68,6 +69,11 @@ func WriteAliasFromCheckedAssertion(record Record, independent any) {
 type boxedRecord struct{ value any } // want boxedRecord:"requires constructors"
 
 func newBoxedRecord(value any) boxedRecord { return boxedRecord{value: value} }
+
+//domain:constructors newBoxedSlice
+type boxedSlice struct{ values []any } // want boxedSlice:"requires constructors"
+
+func newBoxedSlice(values []any) boxedSlice { return boxedSlice{values: values} }
 
 func WriteAliasFromSingleSliceAssertion(record boxedRecord) {
 	record.value.([]int)[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
@@ -128,6 +134,13 @@ func WriteAliasFromCopiedInterface(record boxedRecord, independent any) {
 	box.([]int)[0] = 7
 }
 
+func WriteAliasFromIndexedInterface(record boxedSlice, independent []any) {
+	box := record.values[0]
+	box.([]int)[0] = 7 // want "modify protection.boxedSlice through newBoxedSlice"
+	box = independent[0]
+	box.([]int)[0] = 7
+}
+
 func WriteAliasFromBoxedSlice(record Record) {
 	any(record.items).([]int)[0] = 7 // want "modify protection.Record through NewRecord"
 }
@@ -184,6 +197,15 @@ func WritePointerFromRange(record LinkedRecord, independent []*int) {
 		*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
 	}
 	for _, pointer := range independent {
+		*pointer = 7
+	}
+}
+
+func WritePointerKeyFromRange(record LinkedRecord, independent map[*int]bool) {
+	for pointer := range record.keys {
+		*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	}
+	for pointer := range independent {
 		*pointer = 7
 	}
 }

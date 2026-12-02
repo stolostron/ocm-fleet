@@ -151,7 +151,7 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 		return c.mapEntriesMayReference(value, nil, storage, point, point, seen)
 	case *ssa.Lookup:
 		if referenceValueType(value.Type()) {
-			return c.lookupMayReference(value, storage, point, seen)
+			return c.mapMaySupplyReference(value.X, value.Index, storage, instructionPoint(value), point, seen)
 		}
 	case *ssa.Slice:
 		if view, ok := c.collectionOf(value); ok {
@@ -198,7 +198,11 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 				}
 			case *ssa.Lookup:
 				if value.Index == 0 {
-					return c.lookupMayReference(tuple, storage, point, seen)
+					return c.mapMaySupplyReference(tuple.X, tuple.Index, storage, instructionPoint(tuple), point, seen)
+				}
+			case *ssa.Next:
+				if iteration, ok := tuple.Iter.(*ssa.Range); ok && !tuple.IsString {
+					return c.mapMaySupplyReference(iteration.X, nil, storage, instructionPoint(tuple), point, seen)
 				}
 			case *ssa.UnOp:
 				if tuple.Op == token.ARROW && value.Index == 0 {
@@ -258,12 +262,11 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 	return false
 }
 
-func (c *zeroChecker) lookupMayReference(lookup *ssa.Lookup, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
-	mapping := lookup.X
+func (c *zeroChecker) mapMaySupplyReference(mapping, key ssa.Value, storage mutationTarget, before, use flowPoint, seen map[ssa.Value]bool) bool {
 	for {
 		switch value := mapping.(type) {
 		case *ssa.MakeMap:
-			return c.mapEntriesMayReference(value, lookup.Index, storage, instructionPoint(lookup), use, seen)
+			return c.mapEntriesMayReference(value, key, storage, before, use, seen)
 		case *ssa.ChangeType:
 			if !c.work.take() {
 				return true

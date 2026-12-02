@@ -3,6 +3,7 @@ package zeroflow
 import (
 	"errors"
 	"iter"
+	"os"
 	"testing"
 )
 
@@ -90,6 +91,12 @@ func DeferredPointerReadsAtExit(valid ID, use func(*ID)) {
 func DeferredPointerStillZero(use func(*ID)) {
 	var value ID
 	defer use(&value) // want "argument is an empty zeroflow.ID"
+}
+
+func ProcessExitDoesNotRunDeferredUse(use func(*ID)) {
+	var id ID
+	defer use(&id)
+	os.Exit(1)
 }
 
 func DeferredPointerAtTestExit(t *testing.T, use func(*ID)) {
