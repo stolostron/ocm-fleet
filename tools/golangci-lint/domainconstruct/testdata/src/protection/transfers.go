@@ -241,6 +241,14 @@ func ConvertOwnedSliceToConstrainedArray[P ~*[1]int, E ~*[0]int, A ~[1]int, Mixe
 	_ = P(independent)
 }
 
+func ConvertProtectedPointer[P ~*[2]byte](id *ID) P {
+	return P(id) // want "do not expose mutable representation of protection.ID"
+}
+
+func BoxProtectedPointer(id *ID) any {
+	return any(id)
+}
+
 func ReturnOwnedMap(record Record) map[int]int {
 	return record.keys // want "do not expose mutable contents of protection.Record"
 }

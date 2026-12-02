@@ -167,7 +167,9 @@ assignments. A reachable branch can preserve a binding's owner for a later
 write. A branch that returns or ends with the builtin `panic` contributes no
 bindings after the `if`.
 Switch and select clauses track bindings within each clause. A type switch can
-give a slice or map case variable the guard operand's owner. Ranging over a
+give a slice or map case variable the guard operand's owner. A classic `for`,
+`switch`, or `select` can retain an incoming binding afterwards if the
+statement contains no direct assignment to the binding. Ranging over a
 protected slice or map can bind its owner to a slice or map iteration value
 inside the loop body. A range body can also bind an outer variable to
 protected storage for later uses. Incoming owners remain possible after
@@ -187,7 +189,9 @@ views and exact generic pointers to protected arrays. A zero-capacity array
 view, a direct length or capacity observation, and copying scalar elements
 into another slice keep the array private. Converting a protected slice to a
 nonempty array pointer exposes the same storage, including when a type
-parameter can select that pointer type. Rebinding a local to fresh storage
+parameter can select that pointer type. Converting a pointer to a protected
+value to a type parameter that selects a raw pointer can expose its
+representation. Rebinding a local to fresh storage
 clears its prior owner.
 Appending into reusable capacity can modify protected storage. A full slice
 expression forces allocation when it leaves less spare capacity than the
@@ -719,7 +723,9 @@ Publication includes a helper that stores the view in a global or an insertion
 as a key or value into a map that can be global or borrowed. The same sharing
 evidence can invalidate earlier writes to collection slots, a guarded read,
 pre-handoff `errors.Join` contents, and an iterator flag's earlier
-initialization. Later writes can reestablish validity in slots they
+initialization. A previously stored invalid boxed value can still reach a use
+after synchronization, with possible certainty if the storage could change.
+Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
 by a copy or clear. A guard that establishes a nil or zero-length destination
 proves that a copy or clear writes nothing. A clear contributes a zero proof

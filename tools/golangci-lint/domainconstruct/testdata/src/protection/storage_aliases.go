@@ -175,6 +175,41 @@ func WriteAliasAfterRange(record Record, count int) {
 	items[0] = 7
 }
 
+func WriteAliasAfterUnrelatedControlFlow(record Record, mode int, ready <-chan struct{}) {
+	items := record.items
+	switch mode {
+	case 1:
+		mode++
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+	select {
+	case <-ready:
+	default:
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+	for i := 0; i < mode; i++ {
+		_ = i
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+	switch any(mode).(type) {
+	case int:
+		mode++
+	}
+	items[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterSwitchRebindsOneAlias(record Record, mode int) {
+	items, keys := record.items, record.keys
+	switch mode {
+	case 0:
+		items = []int{1}
+	default:
+		items = []int{2}
+	}
+	items[0] = 7
+	keys[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
 func WriteAliasBoundDuringRange(records []Record) {
 	items := []int{1}
 	for _, record := range records {

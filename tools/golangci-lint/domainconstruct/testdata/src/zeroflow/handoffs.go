@@ -145,6 +145,19 @@ func ReadPrivateAfterMapLoad(raw string, ready *sync.Map, valid ID) ID {
 	return ID(raw)
 }
 
+func ReturnBoxedZeroAfterHandoff(valid ID, replace bool) any {
+	var payload any = ID("")
+	done := make(chan struct{})
+	go func() {
+		if replace {
+			payload = valid
+		}
+		close(done)
+	}()
+	<-done
+	return payload // want "return may produce an empty zeroflow.ID"
+}
+
 func ReadSharedAfterTryLock(raw string, valid ID) ID {
 	var mutex sync.Mutex
 	mutex.Lock()

@@ -806,8 +806,11 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 		}
 		if sharedStorage(location.root) && storageHandoff(instruction) &&
 			c.storageSharedBefore(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
-			return c.failedResultProblem(t, reasonInputMayBeZero, context.use, make(map[types.Type]valueUse)).
-				withValue(c.valueName(location.root, location.path)).
+			problem := c.failedResultProblem(t, reasonInputMayBeZero, context.use, make(map[types.Type]valueUse))
+			if problem == nil {
+				problem = c.memoryHistoryProblem(location, t, before, use, context, values, seen, fields).uncertain()
+			}
+			return problem.withValue(c.valueName(location.root, location.path)).
 				step("mutation", instructionPosition(instruction, before), "shared storage may change during synchronization")
 		}
 		switch instruction.(type) {

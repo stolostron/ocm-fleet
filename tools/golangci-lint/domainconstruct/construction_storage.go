@@ -32,19 +32,57 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 			// The guard can use incoming bindings. Its clauses have
 			// separate scopes for any storage they bind.
 			c.walk(statement, ancestors)
-			clear(c.storageAliases)
+			c.leaveStorageScope(statement)
+			c.forgetStorageRebindings(statement)
+			continue
+		case *ast.ForStmt, *ast.SwitchStmt, *ast.SelectStmt:
+			incoming := c.storageAliases
+			c.storageAliases = nil
+			c.walk(statement, ancestors)
+			c.storageAliases = incoming
+			c.forgetStorageRebindings(statement)
 			continue
 		case *ast.AssignStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.EmptyStmt,
 			*ast.ReturnStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt,
 			*ast.BlockStmt, *ast.IfStmt, *ast.RangeStmt:
 		default:
-			// Loops, switches, and branches outside an if have no local join.
+			// Jumps and labels have no local join.
 			clear(c.storageAliases)
 			c.walk(statement, ancestors)
 			clear(c.storageAliases)
 			continue
 		}
 		c.walkStorageStatement(statement, ancestors)
+	}
+}
+
+// Structured statements without an ownership join can retain incoming
+// bindings that they never assign. Walk again only when an owner is in scope.
+func (c *checker) forgetStorageRebindings(statement ast.Stmt) {
+	if len(c.storageAliases) == 0 {
+		return
+	}
+	forget := func(target ast.Expr) {
+		if identifier, ok := ast.Unparen(target).(*ast.Ident); ok {
+			variable, _ := c.pass.TypesInfo.Uses[identifier].(*types.Var)
+			delete(c.storageAliases, variable)
+		}
+	}
+	for node := range ast.Preorder(statement) {
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			for _, target := range node.Lhs {
+				forget(target)
+			}
+		case *ast.RangeStmt:
+			if node.Tok == token.ASSIGN {
+				forget(node.Key)
+				forget(node.Value)
+			}
+		}
+		if len(c.storageAliases) == 0 {
+			return
+		}
 	}
 }
 

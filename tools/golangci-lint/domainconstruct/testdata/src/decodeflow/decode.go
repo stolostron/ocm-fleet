@@ -96,7 +96,7 @@ func RawAliasDecode(data []byte) {
 	if err := json.Unmarshal(data, (*string)(&id)); err != nil { // want "conversion uses an empty encodingvalues.ID"
 		return
 	}
-	consume(id) // want "empty encodingvalues.ID"
+	consume(id) // want "argument may be an empty encodingvalues.ID"
 }
 
 func PossiblyExcludedDestination(row *sql.Row, n int) {
@@ -105,7 +105,7 @@ func PossiblyExcludedDestination(row *sql.Row, n int) {
 	if err := row.Scan(outputs[:n]...); err != nil {
 		return
 	}
-	consume(id) // want "empty encodingvalues.ID"
+	consume(id) // want "argument may be an empty encodingvalues.ID"
 }
 
 func FailedOverwrite(data []byte) {

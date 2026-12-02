@@ -217,9 +217,8 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 		c.reportConstruction(call, p)
 		return false
 	}
-	_, boxed := target.Underlying().(*types.Interface)
 	var owner *policy
-	if _, pointer := types.Unalias(source).(*types.Pointer); pointer && !boxed {
+	if _, pointer := types.Unalias(source).(*types.Pointer); pointer && !interfaceValueType(target) {
 		if p := c.policy(source); p != nil && !c.approved(p, ancestors) {
 			owner = p
 		}
