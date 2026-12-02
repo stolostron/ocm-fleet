@@ -739,7 +739,8 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 			}
 			switch allocation.(type) {
 			case *ssa.Call, *ssa.Extract:
-				return nil // Opaque pointer factories carry their declared contract.
+				// An opaque factory establishes the initial contents of its result.
+				return c.afterFieldWrites(nil, fields, t, context.use)
 			}
 			problem := c.zeroType(t, "", context.use)
 			if problem == nil {

@@ -153,10 +153,10 @@ permission from its protected owners. Replacing an existing nested value
 requires permission from its enclosing owners. Returning a protected pointer
 field, a pointer read from a protected collection, a map field, or a slice
 with accessible backing storage also exposes the representation.
-A copied array or struct field can expose the protected contents when its
-elements or fields include mutable references. The return check follows
-explicit interface conversions, `new(value)` initializers, and members of
-returned aggregate literals.
+A copied array or struct can expose protected contents when it retains
+mutable references, including when the copy dereferences a protected pointer.
+The return check follows explicit interface conversions, `new(value)`
+initializers, and members of returned aggregate literals.
 Straight-line local bindings retain the owner of a pointer, slice, or map
 through boxing, copies of protected interface fields, comma-ok map lookups,
 and comma-ok assertions of local interfaces or protected interface fields.
@@ -168,10 +168,11 @@ assignments. A reachable branch can preserve a binding's owner for a later
 write. A branch that returns or ends with the builtin `panic` contributes no
 bindings after the `if`.
 Switch and select clauses track local bindings independently. A type switch
-can give a slice or map case variable the guard operand's owner. A classic
-`for`, `switch`, or `select` can retain an incoming binding within and after
-the statement when it contains no direct assignment to the binding. Ranging
-over a protected slice or map can bind its owner to a pointer, slice, or map
+can give a pointer, slice, or map case variable the guard operand's owner.
+A classic `for` initializer can bind an owner for use inside the loop. A
+classic `for`, `switch`, or `select` can retain an incoming binding within and
+after the statement when it contains no direct assignment to the binding.
+Ranging over a protected slice or map can bind its owner to a pointer, slice, or map
 iteration value inside the loop body. A range body can also bind an outer
 variable to protected storage for later uses. Incoming owners remain possible after
 the range because the loop can execute zero iterations. Each specification
@@ -270,6 +271,8 @@ JSON map keys use the text contract by default. During default decoding, an
 
 `domain:snapshot` opts a declaration into recursive shape checks using the
 [plain-data snapshot rules](../../server/docs/serialization.md#snapshots-and-persistence).
+Snapshot fields are exported throughout nested DTOs. Supported standard
+types such as `time.Time` retain their own representation.
 Construction and zero-value checks use their own enrollment policy.
 
 The analyzer recognizes the Go objects for JSON `Marshal`, `MarshalIndent`,
@@ -355,9 +358,9 @@ whole-value decode or iterator initialization proof. Merged destinations
 can establish a decode proof when they agree on the storage and runtime
 pointer type. An overlapping write through a merged pointer or a
 helper can invalidate the supplying slot's earlier origin. This includes
-writes through pointer-slot addresses boxed in an
-interface, possible appends to the slot's backing array, and handoffs that can
-reassign a captured pointer slot. A call can reach a slot through a selected
+writes through pointer-slot addresses boxed in an interface, possible appends
+to the slot's backing array, writes through a possibly aliasing borrowed
+slice, and handoffs that can reassign a captured pointer slot. A call can reach a slot through a selected
 closure or through an address previously published to shared storage,
 including the address of a slice header or interface slot. For a
 private slot, a helper that writes through
@@ -366,11 +369,11 @@ intact. The checker keeps tracking required fields in an ordinary envelope.
 A custom `UnmarshalJSON` hook or a text decoder for quoted input can write
 fields omitted by default JSON decoding, so its destination gets a whole-value
 codec check. For a nested struct value, the decoder takes the address to find
-a pointer-only hook when the struct type is named. Default JSON decoding replaces non-pointer and nil pointer
-interface payloads. It can follow an existing non-nil pointer in an interface
-or pointer slot. The checker can retain a bounded set of pointers stored on
-different local branches as possible write targets. Inputs such as `null` can
-replace the slot.
+a pointer-only hook when the struct type is named. Default JSON decoding can
+replace a non-pointer or nil pointer payload in an empty interface. It can
+follow an existing non-nil pointer in an interface or pointer slot. The checker
+can retain a bounded set of pointers stored on different local branches as
+possible write targets. The input `null` can clear an interface slot.
 A defined pointer such as `type P *ID` can bypass a decoder declared on
 `*ID` in default JSON decoding and in SQL `Row.Scan` and `Rows.Scan`. An ordinary
 pointer and an alias for it retain the decoder, including when JSON decoding
@@ -723,9 +726,10 @@ and complete sequential fills using `range` or an
 index from zero to the length. A fill must assign every element on every back
 edge; a `continue` that skips an assignment or a `break` does not establish that
 contract. A complete fill also requires stable backing storage. Channels and
-recognized synchronization operations, including `sync.Once.Do`, `sync.Map` reads,
-successful mutex lock attempts, atomic loads, and atomic read-modify-write
-operations, can hand control to another owner after a view has been published.
+recognized synchronization operations, including `sync.Once.Do`, `sync.Map`
+reads, `sync.Locker.Lock`, successful mutex lock attempts, atomic loads, and
+atomic read-modify-write operations, can hand control to another owner after
+a view has been published.
 Publication includes a helper that stores the view in a global or an insertion
 as a key or value into a map that can be global or borrowed. Stores through
 global slice headers and borrowed pointers can also publish a view, including
@@ -737,8 +741,9 @@ after synchronization, with possible certainty if the storage could change.
 Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
 by a copy or clear. A guard that establishes a nil or zero-length destination
-proves that a copy or clear writes nothing. A clear contributes a zero proof
-for the slots it definitely covers. A definite clear or copy of proven
+proves that a copy or clear writes nothing. Clearing a slice already shared
+with a caller checks the resulting elements at the clear. A clear contributes
+a zero proof for the slots it definitely covers. A definite clear or copy of proven
 zero scalar elements into a fixed array range removes older writes in that
 range as evidence that a containing value is nonzero.
 A slice-to-array pointer exposes the converted prefix. An array value records
@@ -770,14 +775,16 @@ can share storage with arguments and closure captures. Reference-valued
 assertions, indexed slice loads, local map lookups, and local channel receives
 preserve that reachability. This includes lookups through named map
 conversions and sends and receives in `select` cases and through directional
-channel aliases. Local lookups and receives also consider earlier
-direct calls that took the container and the reference.
+channel aliases. Local lookups and receives also consider preceding calls
+that can write to the container and have the stored reference in an argument
+or closure capture.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.
 Collection reads also check the field written at a dynamic index. A read
-through successive pointer merges can inspect the selected pointee at the
-load when the merges have supported uses. A store
+through a pointer copied from a local field checks the original pointee at
+the time of the dereference. Successive pointer merges can inspect the
+selected pointee at the load when the merges have supported uses. A store
 through a branch-selected pointer checks the assigned value when an incoming
 address can refer to caller-owned storage. Collection history accounts for
 possible invalid stores through resolved alternatives of an element address.
@@ -852,8 +859,8 @@ A zero written through another direct scalar pointer parameter can
 invalidate the earlier value when the two parameters may alias.
 A protected struct's nonzero proof accounts for intervening field writes.
 An overwrite can invalidate an earlier field or whole-value proof,
-including one established by a collection write or a generic pointer
-initializer. Successful
+including one established by a collection write, a generic pointer initializer,
+or an opaque pointer factory. Successful
 default JSON decoding into raw scalar field storage can invalidate an earlier
 write to that field. When default JSON reuses slice backing storage, the
 array-clearing check follows the field being read.

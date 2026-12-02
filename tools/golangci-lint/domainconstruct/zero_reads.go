@@ -244,6 +244,8 @@ func storageHandoff(instruction ssa.Instruction) bool {
 		return name == "Wait"
 	case "Once":
 		return name == "Do"
+	case "Locker":
+		return name == "Lock"
 	case "Mutex":
 		return name == "Lock" || name == "TryLock"
 	case "RWMutex":

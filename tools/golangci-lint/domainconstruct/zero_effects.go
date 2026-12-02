@@ -375,6 +375,9 @@ func (c *zeroChecker) callMaySupplyReference(call *ssa.Call, container ssa.Value
 					return true
 				}
 			}
+			if closure, ok := common.Value.(*ssa.MakeClosure); ok {
+				return c.mayReferenceStorage(closure, storage, use, seen)
+			}
 			break
 		}
 	}

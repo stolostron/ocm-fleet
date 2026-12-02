@@ -79,6 +79,30 @@ func FieldReinitialized() Ref {
 	return ref
 }
 
+func ClearFieldAfterOpaqueFactory(factory func() *Ref) *Ref {
+	ref := factory()
+	ref.key = ""
+	return ref // want "return may produce a zero zeroflow.Ref"
+}
+
+func KeepFieldsFromOpaqueFactory(factory func() *Ref) *Ref {
+	return factory()
+}
+
+func ReadPointerLoadedFromField(valid ID) ID {
+	box := &struct{ Value *ID }{Value: new(ID)}
+	pointer := box.Value
+	box.Value = &valid
+	return *pointer // want "return produces an empty zeroflow.ID"
+}
+
+func ReadInitializedPointerFromField(valid ID) ID {
+	box := &struct{ Value *ID }{Value: new(ID)}
+	pointer := box.Value
+	*pointer = valid
+	return *pointer
+}
+
 type refRow struct{ Ref Ref }
 
 func NewCopiedRef(valid Ref) Ref {
@@ -413,6 +437,17 @@ func DynamicCopyHasNoWriteToGuardedValue(raw, other string, start int, use func(
 func MapLookupAfterHelperWrite(raw string, use func(ID)) {
 	values := make(map[int]*string)
 	putReference(values, &raw)
+	selected := values[0]
+	if raw != "" {
+		clearReference(selected)
+		use(ID(raw)) // want "argument may be an empty zeroflow.ID"
+	}
+}
+
+func MapLookupAfterClosureWrite(raw string, use func(ID)) {
+	values := make(map[int]*string)
+	fill := func(target map[int]*string) { target[0] = &raw }
+	fill(values)
 	selected := values[0]
 	if raw != "" {
 		clearReference(selected)

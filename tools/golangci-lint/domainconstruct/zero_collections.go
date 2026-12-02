@@ -111,16 +111,24 @@ func (c *zeroChecker) checkCollectionBuiltin(instruction ssa.CallInstruction, po
 		}
 	case "append", "copy", "clear":
 		destination := call.Args[0]
+		var view collectionView
+		var known bool
 		if name != "append" {
 			if guardedEmptySlice(destination, context) {
 				return true
 			}
-			if view, ok := c.collectionOfIn(destination, context); ok && boundedView(view, context).size() == 0 {
-				return true
+			if view, known = c.collectionOfIn(destination, context); known {
+				view = boundedView(view, context)
+				if view.size() == 0 {
+					return true
+				}
 			}
 		}
 		if c.freshCollection(destination, context, make(map[ssa.Value]bool)) {
-			return true
+			if name != "clear" || !known || !c.interestingType(view.element) ||
+				!c.storageSharedBefore(mutationTarget{view.storage, &elementRange{view.start, view.possibleEnd()}}, point) {
+				return true
+			}
 		}
 		if name != "append" && c.valueTruth(destination, context, make(map[ssa.Value]bool)) == isZero {
 			return true
@@ -1424,12 +1432,31 @@ func (c *zeroChecker) collectionAddress(value ssa.Value) (address, bool) {
 			return address{root: view.storage.root, path: append(slices.Clone(view.storage.path), offset)}, true
 		}
 	}
+	if load, ok := value.(*ssa.UnOp); ok && load.Op == token.MUL {
+		if _, pointer := load.Type().Underlying().(*types.Pointer); pointer {
+			return c.loadedPointerAddress(load)
+		}
+	}
 	if assertion := pointerAssertion(value); assertion != nil {
 		if concrete := unboxSlotArgument(assertion.X); types.Identical(concrete.Type(), assertion.AssertedType) {
 			return c.collectionAddress(concrete)
 		}
 	}
 	return addressOf(value)
+}
+
+// A pointer copied from a local field retains the origin at its load.
+func (c *zeroChecker) loadedPointerAddress(load *ssa.UnOp) (address, bool) {
+	slot, known := addressOf(load.X)
+	if _, local := slot.root.(*ssa.Alloc); !known || !local || len(slot.path) == 0 || c.locating[load] {
+		return address{}, false
+	}
+	c.locating[load] = true
+	defer delete(c.locating, load)
+	if reference := c.exactStoredReference(slot, instructionPoint(load)); reference != nil {
+		return c.collectionAddress(reference)
+	}
+	return address{}, false
 }
 
 func sameStorage(first, second address) bool {

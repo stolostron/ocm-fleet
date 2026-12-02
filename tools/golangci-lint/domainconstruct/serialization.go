@@ -118,9 +118,14 @@ func (c *serializationChecker) checkDeclaration(node *ast.TypeSpec, p *policy) {
 			return
 		}
 		if problem := c.snapshotProblem(p.typ, make(map[types.Type]bool)); problem != nil {
-			c.report(node, "snapshot-domain-value", "snapshot", problem.reason,
-				fmt.Sprintf("snapshot %s at path %s contains %s; snapshots must contain plain data, without domain values", p.name, problem.path, typeName(problem.typ)),
-				problem.typ, problem.path)
+			if problem.reason == "unexported-snapshot-field" {
+				c.report(node, "snapshot-unexported-field", "snapshot", problem.reason,
+					fmt.Sprintf("snapshot %s has an unexported field at path %s", p.name, problem.path), problem.typ, problem.path)
+			} else {
+				c.report(node, "snapshot-domain-value", "snapshot", problem.reason,
+					fmt.Sprintf("snapshot %s at path %s contains %s; snapshots must contain plain data, without domain values", p.name, problem.path, typeName(problem.typ)),
+					problem.typ, problem.path)
+			}
 		}
 	}
 	seen := make(map[string]bool)
@@ -494,6 +499,9 @@ func (c *serializationChecker) snapshotProblem(t types.Type, seen map[types.Type
 		return c.snapshotProblem(shape.Elem(), seen)
 	case *types.Struct:
 		for field := range shape.Fields() {
+			if !field.Exported() {
+				return &serializationProblem{typ: field.Type(), path: field.Name(), reason: "unexported-snapshot-field"}
+			}
 			if problem := c.snapshotProblem(field.Type(), seen); problem != nil {
 				problem.path = fieldPath(field.Name(), problem.path)
 				return problem

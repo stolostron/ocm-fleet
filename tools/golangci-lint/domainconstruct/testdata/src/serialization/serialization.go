@@ -67,6 +67,11 @@ type InvalidSnapshot struct { // want "snapshot.*ID.*domain value"
 	Nested []Envelope
 }
 
+//domain:snapshot
+type PrivateSnapshotField struct { // want "snapshot.*unexported field at path Name[.]value"
+	Name struct{ value string }
+}
+
 func JSONMapKeys(value map[encodingvalues.JSONOnly]string) {
 	json.Marshal(value) // want "at path \\[key\\]: .*does not declare text serialization"
 }

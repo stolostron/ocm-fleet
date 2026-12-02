@@ -238,6 +238,19 @@ func GuardedReadPrivateDuringAtomicHandoff(raw string, valid ID) ID {
 	return valid
 }
 
+func GuardedReadAfterLockerHandoff(raw string, valid ID, locker sync.Locker, shared chan<- *string) ID {
+	locker.Lock()
+	shared <- &raw
+	if raw == "" {
+		locker.Unlock()
+		return valid
+	}
+	locker.Unlock()
+	locker.Lock()
+	defer locker.Unlock()
+	return ID(raw) // want "return may produce an empty zeroflow.ID"
+}
+
 func GuardedReadAfterAtomicFunction(raw string, valid ID) ID {
 	var start, done uint32
 	go func() {

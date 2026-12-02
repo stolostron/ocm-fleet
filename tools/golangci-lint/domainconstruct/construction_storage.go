@@ -124,12 +124,28 @@ func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast
 		var clauseOwner *policy
 		if owner != nil && len(clause.List) == 1 {
 			variable, _ = c.pass.TypesInfo.Implicits[clause].(*types.Var)
-			if variable != nil && isSliceOrMap(variable.Type()) {
-				clauseOwner = owner
+			if variable != nil {
+				switch operandUnderlying(variable.Type()).(type) {
+				case *types.Pointer, *types.Slice, *types.Map:
+					clauseOwner = owner
+				}
 			}
 		}
 		c.checkCaseClause(clause, ancestors, variable, clauseOwner)
 	}
+}
+
+func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
+	ancestors = append(ancestors, statement)
+	c.walkStorageStatement(statement.Init, ancestors)
+	if statement.Cond != nil {
+		c.walk(statement.Cond, ancestors)
+	}
+	if statement.Post != nil {
+		c.walk(statement.Post, ancestors)
+	}
+	c.checkBlock(statement.Body, ancestors)
+	c.leaveStorageScope(statement)
 }
 
 func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {

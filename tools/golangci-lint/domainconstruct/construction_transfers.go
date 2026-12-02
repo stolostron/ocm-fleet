@@ -267,7 +267,7 @@ func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) *pol
 		return c.unapprovedOwner(base, ancestors)
 	}
 	switch value := ast.Unparen(value).(type) {
-	case *ast.SelectorExpr, *ast.IndexExpr:
+	case *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr:
 		// Copying an aggregate can still return references to its contents.
 		if owner := c.unapprovedOwner(value, ancestors); owner != nil &&
 			containsMutableStorage(c.pass.TypesInfo.TypeOf(value), make(map[types.Type]bool)) {

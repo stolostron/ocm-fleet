@@ -127,6 +127,8 @@ func CopyFromOwnedSlice(record Record, linked LinkedRecord, scalars []int, point
 type aggregateRecord struct { // want aggregateRecord:"requires constructors"
 	refs   [][1]*int
 	counts []struct{ Value int }
+	nested *struct{ Pointer *int }
+	scalar *struct{ Count int }
 }
 
 func newAggregateRecord() aggregateRecord { return aggregateRecord{} }
@@ -136,6 +138,14 @@ func CopyAggregateElements(record aggregateRecord, refs [][1]*int, counts []stru
 	_ = append(refs, record.refs...) // want "do not expose mutable contents of protection.aggregateRecord"
 	copy(counts, record.counts)
 	_ = append(counts, record.counts...)
+}
+
+func ReturnDereferencedAggregate(record aggregateRecord) struct{ Pointer *int } {
+	return *record.nested // want "do not expose mutable contents of protection.aggregateRecord"
+}
+
+func ReturnDereferencedScalarFields(record aggregateRecord) struct{ Count int } {
+	return *record.scalar
 }
 
 func AppendIntoConvertedOwnedSlice(record Record) {

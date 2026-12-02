@@ -62,6 +62,14 @@ func DeferredClearDoesNotWriteYet(valid ID, use func([]ID)) {
 	use(values)
 }
 
+func ClearAfterPublishingSlice(out *[]ID, valid ID) {
+	values := []ID{valid}
+	*out = values
+	clear(values) // want "clear .* an empty zeroflow.ID"
+	private := []ID{valid}
+	clear(private)
+}
+
 func DeferredDeleteChecksCapturedKey(values map[ID]bool, valid ID) {
 	defer delete(values, valid)
 	defer delete(values, ID("")) // want "argument is an empty zeroflow.ID"

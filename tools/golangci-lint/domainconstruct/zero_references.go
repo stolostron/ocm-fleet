@@ -186,8 +186,16 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 				switch builtin.Name() {
 				case "append", "clear", "copy":
 					destination, known := c.builtinWriteView(common)
-					if known && destination.storage.root == location.root &&
-						storagePathsOverlap(destination.storage.path, location.path) && destination.size() != 0 {
+					if !known || destination.size() == 0 {
+						break
+					}
+					if destination.storage.root != location.root {
+						if borrowedRoot(destination.storage.root) && borrowedRoot(location.root) && storeTypeMayOverwrite(destination.element, slotType) {
+							return referenceResult{}
+						}
+						break
+					}
+					if storagePathsOverlap(destination.storage.path, location.path) {
 						if len(location.path) <= len(destination.storage.path) {
 							return referenceResult{}
 						}

@@ -843,6 +843,16 @@ func DecodeBorrowedSlot(first, second **encodingvalues.ID, data []byte) (encodin
 	return a, nil // want "return may produce an empty encodingvalues.ID"
 }
 
+func DecodeBorrowedSlotAfterCopy(first *[1]*encodingvalues.ID, second []*encodingvalues.ID, data []byte, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	var id encodingvalues.ID
+	first[0] = &id // want "assignment stores an empty encodingvalues.ID"
+	copy(second, []*encodingvalues.ID{&valid})
+	if err := json.Unmarshal(data, first[0]); err != nil {
+		return "", err
+	}
+	return id, nil // want "return .* an empty encodingvalues.ID"
+}
+
 func DecodePrivateSlots(data []byte) (encodingvalues.ID, error) {
 	var a, b encodingvalues.ID
 	first, second := new(*encodingvalues.ID), new(*encodingvalues.ID)

@@ -134,12 +134,16 @@ func WriteAliasFromBoxedSlice(record Record) {
 
 func WriteAliasFromTypeSwitch(record boxedRecord, independent any) {
 	switch contents := record.value.(type) {
+	case *int:
+		*contents = 7 // want "modify protection.boxedRecord through newBoxedRecord"
 	case []int:
 		contents[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
 	case map[int]int:
 		contents[0] = 7 // want "modify protection.boxedRecord through newBoxedRecord"
 	}
 	switch contents := independent.(type) {
+	case *int:
+		*contents = 7
 	case []int:
 		contents[0] = 7
 	}
@@ -259,6 +263,13 @@ func WriteFreshAliasInsideControlFlow(record Record, mode int) {
 	for items = []int{1}; mode > 0; mode-- {
 		items[0] = 7
 	}
+}
+
+func WriteAliasBoundByForInitializer(record Record, items []int, count int) {
+	for items := record.items; count > 0; count-- {
+		items[0] = 7 // want "modify protection.Record through NewRecord"
+	}
+	items[0] = 7
 }
 
 func WriteAliasBoundDuringRange(records []Record) {
