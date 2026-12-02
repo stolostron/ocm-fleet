@@ -394,6 +394,25 @@ func assignEmpty(raw *string) { *raw = "" }
 
 func assignNonempty(raw *string) { *raw = "nonempty" }
 
+func MutationThroughPointerLoadedFromSlice(raw string, valid ID) ID {
+	references := []*string{&raw}
+	if raw != "" {
+		assignEmpty(references[0])
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughDisjointPointerLoadedFromSlice(raw string, valid ID) ID {
+	var other string
+	references := []*string{&raw, &other}
+	if raw != "" {
+		assignEmpty(references[1])
+		return ID(raw)
+	}
+	return valid
+}
+
 var sharedText struct{ value string }
 
 func writeThenClearGlobalField(raw *string) {

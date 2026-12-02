@@ -40,6 +40,12 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 				c.checkTransferredReferences(call.Args[1], ancestors, "append")
 				return // A spread already has the destination element type, or appends string bytes.
 			}
+			for _, element := range call.Args[1:] {
+				if owner := c.exposedStorageOwner(element, ancestors); owner != nil {
+					c.reportProtected(element, owner, "domainconstruct.mutable-exposure", "append", "mutable-contents",
+						"do not expose mutable contents of "+owner.name)
+				}
+			}
 		default:
 			return
 		}
@@ -221,7 +227,7 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 }
 
 func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
-	if p := c.returnedStorageOwner(value, ancestors); p != nil {
+	if p := c.exposedStorageOwner(value, ancestors); p != nil {
 		c.reportProtected(value, p, "domainconstruct.mutable-exposure", "return", "mutable-contents",
 			"do not expose mutable contents of "+p.name)
 		return
@@ -250,7 +256,7 @@ func (c *checker) checkReturnedStorage(value ast.Expr, ancestors []ast.Node) {
 	}
 }
 
-func (c *checker) returnedStorageOwner(value ast.Expr, ancestors []ast.Node) *policy {
+func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) *policy {
 	if base := c.mutableStorageBase(value); base != nil {
 		return c.unapprovedOwner(base, ancestors)
 	}
@@ -308,7 +314,7 @@ func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
 	switch operandUnderlying(info.TypeOf(value)).(type) {
 	case *types.Pointer:
 		switch value.(type) {
-		case *ast.SelectorExpr, *ast.IndexExpr:
+		case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr:
 			return value
 		}
 		return nil

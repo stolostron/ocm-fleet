@@ -379,9 +379,9 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 			source = sources[index]
 		case index == 0 && count == 2 && len(sources) == 1:
 			// Take the storage owner from the container or interface when the
-			// first result of a comma-ok operation is a slice or map.
+			// first result of a comma-ok operation carries mutable storage.
 			switch operandUnderlying(variable.Type()).(type) {
-			case *types.Slice, *types.Map:
+			case *types.Pointer, *types.Slice, *types.Map:
 				switch expression := ast.Unparen(sources[0]).(type) {
 				case *ast.IndexExpr:
 					if _, mapping := operandUnderlying(c.pass.TypesInfo.TypeOf(expression.X)).(*types.Map); mapping {
@@ -453,7 +453,7 @@ func (c *checker) localStorageVariable(identifier *ast.Ident) *types.Var {
 		return nil
 	}
 	switch operandUnderlying(variable.Type()).(type) {
-	case *types.Slice, *types.Map, *types.Interface:
+	case *types.Pointer, *types.Slice, *types.Map, *types.Interface:
 		return variable
 	}
 	return nil

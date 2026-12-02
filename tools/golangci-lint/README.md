@@ -156,8 +156,8 @@ with accessible backing storage also exposes the representation.
 A copied array or struct field can expose the protected contents when its
 elements or fields include mutable references. The return check follows
 explicit interface conversions and members of returned aggregate literals.
-Straight-line local bindings retain
-the owner of a slice or map through boxing, comma-ok map lookups, and comma-ok
+Straight-line local bindings retain the owner of a pointer, slice, or map
+through boxing, comma-ok map lookups, and comma-ok
 assertions of local interfaces or protected interface fields. A binding retains
 its owner even inside an approved constructor. Writes and exposures check
 permission at their use site.
@@ -202,7 +202,8 @@ A copy writes zero elements when either operand is provably empty. An empty
 A further slice of a zero-capacity view is still empty.
 Ownership checks use the supplied destination and source expressions. Copies
 and spread appends of pointer, slice, or map elements from protected storage
-can expose their mutable contents. An append that forces allocation can also
+can expose their mutable contents. An explicitly appended reference can
+expose protected contents too. An append that forces allocation can also
 expose references copied from its nonempty destination prefix. Read-only slice
 views are allowed as inputs to `len` and as sources of scalar copies.
 Simple generic helpers that convert a raw argument into a protected
@@ -332,7 +333,7 @@ traversal completes within its budget. Boxed payloads in package initializers
 and their closures are checked alongside function bodies. Field selectors and
 constant array indexes can retain boxed payloads when the stored value is known.
 This includes values assigned to slots in a recognized fresh slice result or
-written through a slice parameter.
+written through a slice or pointer-to-array parameter.
 Conversion between interface types also preserves a known concrete payload.
 
 Decoder destinations accept zero output storage. A parameter selected for both
@@ -758,7 +759,7 @@ lengths are unknown. When an append allocates, the checker observes the copied
 references at the append and follows them at their later use.
 Reference-typed results of a call, including individual
 results of a tuple, can share storage with the arguments. Reference-valued
-assertions, local map lookups, and local channel receives preserve that
+assertions, indexed slice loads, local map lookups, and local channel receives preserve that
 reachability, including sends and receives in `select` cases and through
 directional channel aliases. Local lookups and receives also consider earlier
 direct calls that took the container and the reference.

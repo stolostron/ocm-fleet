@@ -527,6 +527,23 @@ func ReturnOwnedPointer(record LinkedRecord) *int {
 	return record.value // want "do not expose mutable contents of protection.LinkedRecord"
 }
 
+func WriteCopiedPointer(record LinkedRecord) {
+	pointer := record.value
+	copyOfPointer := pointer
+	*copyOfPointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	copyOfPointer = new(int)
+	*copyOfPointer = 8
+}
+
+func ReturnLocalPointerAlias(record LinkedRecord) *int {
+	pointer := record.value
+	return pointer // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
+func AppendProtectedPointer(record LinkedRecord, independent *int) []*int {
+	return append([]*int{independent}, record.value) // want "do not expose mutable contents of protection.LinkedRecord"
+}
+
 func ReturnOwnedIndexedPointer(record LinkedRecord) *int {
 	return record.pointers[0] // want "do not expose mutable contents of protection.LinkedRecord"
 }

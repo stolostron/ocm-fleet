@@ -123,6 +123,13 @@ func EncodeBorrowedSlice(values []any, bad encodingvalues.Unsupported) {
 	json.Marshal(values)
 }
 
+func EncodeBorrowedArray(values *[1]any, bad encodingvalues.Unsupported) {
+	values[0] = bad
+	json.Marshal(values[:]) // want "encodingvalues.Unsupported does not declare json serialization"
+	values[0] = "replacement"
+	json.Marshal(values[:])
+}
+
 //domain:constructors newEmbeddedName
 //domain:serialization json
 type embeddedName struct{ Name string }

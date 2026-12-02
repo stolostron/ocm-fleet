@@ -20,7 +20,7 @@ type slotPublication struct {
 
 // Index destinations used by backward storage tracing. Copy and append can
 // also write a new concrete payload into existing backing storage.
-func (c *zeroChecker) indexStores(functions []*ssa.Function, includeSliceParameters bool) {
+func (c *zeroChecker) indexStores(functions []*ssa.Function, includeBorrowedBuffers bool) {
 	c.stores = make(map[ssa.Value][]storageWrite)
 	c.publications = make(map[ssa.Value][]slotPublication)
 	for _, function := range functions {
@@ -53,7 +53,7 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function, includeSliceParamet
 				}
 				c.resetWork()
 				target, known := c.collectionAddress(store.Addr)
-				if !known || target.root.Parent() != function || !c.indexedStoreRoot(target.root, includeSliceParameters) {
+				if !known || target.root.Parent() != function || !c.indexedStoreRoot(target.root, includeBorrowedBuffers) {
 					continue
 				}
 				c.stores[target.root] = append(c.stores[target.root], storageWrite{target, store.Val})
@@ -74,13 +74,22 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function, includeSliceParamet
 
 // Slice results and borrowed buffers can hold values written in this function.
 // The zero-storage shortcut has its own eligibility rule for initial contents.
-func (c *zeroChecker) indexedStoreRoot(value ssa.Value, includeSliceParameters bool) bool {
+func (c *zeroChecker) indexedStoreRoot(value ssa.Value, includeBorrowedBuffers bool) bool {
 	if localStorageRoot(value) {
 		return true
 	}
-	_, slice := value.Type().Underlying().(*types.Slice)
-	_, parameter := value.(*ssa.Parameter)
-	return slice && (includeSliceParameters && parameter || c.hasFreshStorageSource(value))
+	shape := value.Type().Underlying()
+	if _, parameter := value.(*ssa.Parameter); includeBorrowedBuffers && parameter {
+		switch shape := shape.(type) {
+		case *types.Slice:
+			return true
+		case *types.Pointer:
+			_, array := shape.Elem().Underlying().(*types.Array)
+			return array
+		}
+	}
+	_, slice := shape.(*types.Slice)
+	return slice && c.hasFreshStorageSource(value)
 }
 
 // A pointer loaded from a parameter or global slot can address borrowed storage.

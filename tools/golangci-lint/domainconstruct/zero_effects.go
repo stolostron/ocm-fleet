@@ -164,7 +164,10 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 		}
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
-			if location, ok := addressOf(value.X); ok {
+			if _, scalar := value.Type().Underlying().(*types.Basic); scalar {
+				return false
+			}
+			if location, ok := c.collectionAddress(value.X); ok {
 				return c.memoryMayReference(location, value.Type(), storage, instructionPoint(value), point, seen)
 			}
 		}
