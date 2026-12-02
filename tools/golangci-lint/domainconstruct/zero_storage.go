@@ -121,30 +121,14 @@ func pointerAssertion(value ssa.Value) *ssa.TypeAssert {
 	return nil
 }
 
-// A global slice header can expose elements of an unknown backing allocation.
-func globalSliceElement(value ssa.Value) bool {
+// A borrowed slice header can expose elements of an unknown backing allocation.
+func borrowedSliceElement(value ssa.Value) bool {
 	switch value := value.(type) {
 	case *ssa.FieldAddr:
-		return globalSliceElement(value.X)
+		return borrowedSliceElement(value.X)
 	case *ssa.IndexAddr:
-		source := value.X
-		for {
-			switch origin := source.(type) {
-			case *ssa.Slice:
-				source = origin.X
-			case *ssa.ChangeType:
-				source = origin.X
-			case *ssa.UnOp:
-				if _, slice := collectionOperandShape(origin.Type()).(*types.Slice); origin.Op == token.MUL && slice {
-					location, known := addressOf(origin.X)
-					_, global := location.root.(*ssa.Global)
-					return known && global
-				}
-				return false
-			default:
-				return false
-			}
-		}
+		_, slice := collectionOperandShape(value.X.Type()).(*types.Slice)
+		return slice && borrowedReference(value.X)
 	}
 	return false
 }

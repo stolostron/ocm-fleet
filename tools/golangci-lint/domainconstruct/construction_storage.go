@@ -41,7 +41,14 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 			c.storageAliases = incoming
 			c.forgetStorageRebindings(statement)
 			continue
-		case *ast.ForStmt, *ast.SwitchStmt:
+		case *ast.SwitchStmt:
+			incoming := c.storageAliases
+			c.storageAliases = maps.Clone(incoming)
+			c.walk(statement, ancestors)
+			c.storageAliases = incoming
+			c.forgetStorageRebindings(statement)
+			continue
+		case *ast.ForStmt:
 			// A loop can carry writes from an earlier iteration. Use only
 			// unchanged incoming bindings when the statement has no join.
 			c.forgetStorageRebindings(statement)
@@ -100,6 +107,17 @@ func (c *checker) checkCaseClause(clause *ast.CaseClause, ancestors []ast.Node, 
 		c.walk(expression, ancestors)
 	}
 	c.checkStorageBody(clause.Body, ancestors, variable, owner)
+}
+
+func (c *checker) checkSwitch(statement *ast.SwitchStmt, ancestors []ast.Node) {
+	ancestors = append(ancestors, statement)
+	if statement.Init != nil {
+		c.walkStorageStatement(statement.Init, ancestors)
+	}
+	if statement.Tag != nil {
+		c.walk(statement.Tag, ancestors)
+	}
+	c.checkBlock(statement.Body, ancestors)
 }
 
 func (c *checker) checkStorageBody(body []ast.Stmt, ancestors []ast.Node, variable *types.Var, owner *policy) {

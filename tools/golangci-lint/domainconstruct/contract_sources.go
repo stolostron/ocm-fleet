@@ -108,9 +108,7 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 	}
 	hasErrorResult := errorResult(signature) >= 0
 	for index := range signature.Results().Len() {
-		if isErrorType(signature.Results().At(index).Type()) {
-			continue
-		}
+		errorSlot := isErrorType(signature.Results().At(index).Type())
 		var accepted, rejected []valueSource
 		for _, returned := range e.returns {
 			// Count the expanded shape even when source subtrees share slices.
@@ -119,10 +117,11 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 			if !sourceFits(value, 0, &e.work) {
 				return nil, nil
 			}
-			if returned.successful {
+			if returned.successful && !errorSlot {
 				accepted = append(accepted, value)
-			} else if value.hasConversion() || hasErrorResult && value.Kind == sourceZero {
+			} else if value.hasConstruction() || !errorSlot && hasErrorResult && value.Kind == sourceZero {
 				// A wrapper can expose a zero on failure by discarding the error.
+				// A boxed error can itself contain an explicit construction.
 				rejected = append(rejected, value)
 			}
 		}
@@ -153,12 +152,12 @@ func recordResultSource(results []resultSource, index int, alternatives []valueS
 	return results, true
 }
 
-func (source valueSource) hasConversion() bool {
-	if source.Kind == sourceConversion {
+func (source valueSource) hasConstruction() bool {
+	if source.Kind == sourceConversion || source.ConstructionType != 0 {
 		return true
 	}
 	for _, child := range source.Values {
-		if child.hasConversion() {
+		if child.hasConstruction() {
 			return true
 		}
 	}

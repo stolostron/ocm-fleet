@@ -82,6 +82,9 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 	case *ast.TypeSwitchStmt:
 		c.checkTypeSwitch(node, ancestors)
 		return false
+	case *ast.SwitchStmt:
+		c.checkSwitch(node, ancestors)
+		return false
 	case *ast.CaseClause:
 		c.checkCaseClause(node, ancestors, nil, nil)
 		return false
@@ -95,12 +98,9 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		}
 	case *ast.CallExpr:
 		if c.pass.TypesInfo.Types[node.Fun].IsType() {
-			if !c.checkConversion(node, ancestors) {
-				return false
-			}
-		} else {
-			c.checkCallTransfers(node, ancestors)
+			return c.checkConversion(node, ancestors)
 		}
+		c.checkCallTransfers(node, ancestors)
 		c.checkGenericConstruction(node, ancestors)
 	case *ast.CompositeLit:
 		if p := c.policy(c.pass.TypesInfo.TypeOf(node)); p != nil &&

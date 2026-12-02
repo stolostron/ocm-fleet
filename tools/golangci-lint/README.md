@@ -168,10 +168,11 @@ outer variable. An `if` branch sees bindings from its initializer and its own
 assignments. A reachable branch can preserve a binding's owner for a later
 write. A branch that returns or ends with the builtin `panic` contributes no
 bindings after the `if`.
-Switch and select clauses track local bindings independently. Each select
-clause starts with the incoming owners and applies its own receive assignment
-before checking the body. A type switch can give a pointer, slice, or map
-case variable the guard operand's owner.
+Switch and select clauses track local bindings independently. An expression
+switch checks each clause with the owners available after its initializer.
+Each select clause starts with the incoming owners and applies its own receive
+assignment before checking the body. A type switch can give a pointer, slice,
+or map case variable the guard operand's owner.
 A classic `for` initializer can bind an owner for use inside the loop. A
 classic `for`, `switch`, or `select` can retain an incoming binding within and
 after the statement when it contains no direct assignment to the binding.
@@ -382,7 +383,9 @@ a pointer-only hook when the struct type is named. Default JSON decoding can
 replace a non-pointer or nil pointer payload in an empty interface. It can
 follow an existing non-nil pointer in an interface or pointer slot. The checker
 can retain a bounded set of pointers stored on different local branches as
-possible write targets. The input `null` can clear an interface slot.
+possible write targets. A checked JSON call can invalidate a value when an
+unresolved interface destination can reach its storage. The input `null` can
+clear an interface slot.
 A defined pointer such as `type P *ID` can bypass a decoder declared on
 `*ID` in default JSON decoding and in SQL `Row.Scan` and `Rows.Scan`. An ordinary
 pointer and an alias for it retain the decoder, including when JSON decoding
@@ -803,7 +806,8 @@ through a branch-selected pointer checks the assigned value when an incoming
 address can refer to caller-owned storage. Collection history accounts for
 possible invalid stores through resolved alternatives of an element address.
 Stores through a pointer loaded from a parameter or global slot check the
-assigned value, as do indexed stores through a global slice header. Stores to
+assigned value. Indexed stores also check it when a slice can refer to global
+or borrowed storage, including through a branch merge. Stores to
 a local slot also check the value after its address has been published. A pointer
 asserted from an interface retains its directly known storage. Stores through
 assertions with an unknown origin check the assigned value.
@@ -828,6 +832,8 @@ Generic helper summaries retain zero factories, empty generic struct literals,
 and forwarding until the call provides concrete types. A wrapper that discards an error can expose a known
 zero result from the failed call. Passing a returned tuple as separate call
 arguments retains the possible failure payload in each forwarded operand.
+Explicit generic conversions and literals still require the constructor,
+including when a helper returns an error or boxes the constructed value as `error`.
 For a directly assigned value and error pair, a path where the matching error is known non-nil uses
 the known failure source. Reassigning either binding ends that relationship.
 The instantiated type determines whether a zero result is usable. Required
@@ -870,7 +876,9 @@ scalar write and are shared across packages. A subsequent channel send,
 receive, or range can invalidate a definite write summary. A range over a
 function invokes the iterator and can also invalidate that summary.
 Writes to package-level fields and pointer targets can restrict a summary to
-private storage when a borrowed argument could alias the package storage.
+private storage when a borrowed argument could alias the package storage. A
+`clear`, `copy`, or `append` using package storage as its destination can
+restrict the summary in the same way.
 Unsupported bodies remain
 possible mutations; the checker does not recursively analyze a whole call graph.
 When summarized writes reach the same known scalar slot, the last write supplies

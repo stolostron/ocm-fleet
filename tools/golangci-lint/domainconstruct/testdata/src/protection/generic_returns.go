@@ -99,6 +99,31 @@ func FailureDoesNotAuthorizeConstruction(raw int) {
 	_, _ = zeroOnFailure[Count]()
 }
 
+func rejectedRecord[T ~struct{ Value int }](raw int) (T, error) {
+	return T{Value: raw}, errors.New("failure")
+}
+
+func useRejectedRecord(raw int) {
+	_, _ = rejectedRecord[literalRecord](raw) // want "construct protection.literalRecord through newLiteralRecord"
+	_, _ = rejectedRecord[struct{ Value int }](raw)
+}
+
+//domain:constructors newErrorCode
+type errorCode int // want errorCode:"requires constructors"
+
+func newErrorCode(code int) errorCode { return errorCode(code) }
+
+func (code errorCode) Error() string { return "error code" }
+
+func boxConstructedError[T interface{ ~int; Error() string }](raw int) error { return T(raw) }
+
+func boxExistingError[T error](value T) error { return value }
+
+func CheckBoxedErrorConstruction(raw int, code errorCode) {
+	_ = boxConstructedError[errorCode](raw) // want "construct protection.errorCode through newErrorCode"
+	_ = boxExistingError(code)
+}
+
 func boxConversion[T ~int](raw int) any { return any(T(raw)) }
 func boxCopy[T ~int](value T) any       { return T(value) }
 

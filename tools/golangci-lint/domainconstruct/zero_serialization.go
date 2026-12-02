@@ -178,9 +178,11 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 				}
 				continue
 			}
+			unresolved := false
 			for _, destination := range c.decodeDestinations(value, before, boundary.DefaultJSONDecode, make(map[ssa.Value]bool)) {
 				target, known := c.collectionAddress(destination.value)
 				if !known {
+					unresolved = true
 					continue
 				}
 				destinationType := destination.value.Type()
@@ -234,6 +236,9 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 					problem.path = fieldPath(elementLabel(int64(path[0])), problem.path)
 					return problem.reason, problem
 				}
+			}
+			if unresolved && boundary.DefaultJSONDecode && c.mayReferenceStorage(value, storage, before, make(map[ssa.Value]bool)) {
+				return reasonInputMayBeZero, nil
 			}
 		}
 	}
@@ -374,7 +379,7 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		if defaultJSON && (boxed || pointerSlot) {
 			if location, known := c.collectionAddress(value); known {
 				references := c.storedReferences(location, point, true)
-				if references.exact() == nil {
+				if !references.complete {
 					destinations = append(destinations, decodeDestination{})
 				}
 				for origin := range references.origins {
@@ -390,7 +395,10 @@ func (c *zeroChecker) decodeDestinations(value ssa.Value, point flowPoint, defau
 		return destinations
 	}
 	if defaultJSON {
-		return nil // An interface payload that is not a pointer is replaced.
+		if interfaceValueType(value.Type()) {
+			return []decodeDestination{{}}
+		}
+		return nil // A known non-pointer payload does not provide writable storage.
 	}
 	view, ok := c.collectionOf(value)
 	if !ok || view.dynamicStart {

@@ -70,6 +70,17 @@ func DecodeWithConditionalSlotCannotInitialize(data []byte, choose bool, valid e
 	return id, nil // want "return .* an empty encodingvalues.ID"
 }
 
+func DecodeWithValidatedSlotBranches(data []byte, choose bool, id, other encodingvalues.ID) (encodingvalues.ID, error) {
+	out := any(&id)
+	if choose {
+		out = &other
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 func AppendingAtCapacityKeepsDecoderDestination(data []byte, more []*encodingvalues.ID) (encodingvalues.ID, error) {
 	var id encodingvalues.ID
 	slots := []*encodingvalues.ID{&id}
@@ -851,6 +862,25 @@ func DecodeBorrowedSlotAfterCopy(first *[1]*encodingvalues.ID, second []*encodin
 		return "", err
 	}
 	return id, nil // want "return .* an empty encodingvalues.ID"
+}
+
+func boxRawJSONDestination(raw *string) any { return raw }
+
+func DecodeThroughOpaqueInterface(data []byte, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	id := valid
+	if err := json.Unmarshal(data, boxRawJSONDestination((*string)(&id))); err != nil {
+		return "", err
+	}
+	return id, nil // want "return may produce an empty encodingvalues.ID"
+}
+
+func DecodeThroughDisjointOpaqueInterface(data []byte, valid encodingvalues.ID) (*encodingvalues.ID, error) {
+	id := valid
+	var raw string
+	if err := json.Unmarshal(data, boxRawJSONDestination(&raw)); err != nil {
+		return nil, err
+	}
+	return &id, nil
 }
 
 func DecodePrivateSlots(data []byte) (encodingvalues.ID, error) {

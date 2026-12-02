@@ -79,6 +79,14 @@ func InspectOwnedSlice(value Record, independent []int) []int {
 //domain:constructors NewCount
 type Count int // want Count:"requires constructors"
 
+const existingCount Count = 7 // want "construct protection.Count through NewCount"
+
+func CopyTypedCount() Count { return Count(existingCount) }
+
+func ConvertRawThenCopyCount() Count {
+	return Count(Count(7)) // want "construct protection.Count through NewCount"
+}
+
 func NewCount(raw int) Count { return Count(raw) }
 
 func Observations(count Count, record Record, id *ID) {

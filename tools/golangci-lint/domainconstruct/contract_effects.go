@@ -120,6 +120,15 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 			if afterLastWrite && node.Tok == token.ASSIGN && (b.packageStorage(node.Key) || b.packageStorage(node.Value)) {
 				effect.LocalStorageOnly = true
 			}
+		case *ast.CallExpr:
+			if afterLastWrite && len(node.Args) != 0 {
+				if builtin, ok := expressionObject(b.pass.TypesInfo, node.Fun).(*types.Builtin); ok {
+					switch builtin.Name() {
+					case "clear", "copy", "append":
+						effect.LocalStorageOnly = effect.LocalStorageOnly || b.packageStorage(node.Args[0])
+					}
+				}
+			}
 		}
 		if id, ok := node.(*ast.Ident); ok && b.pass.TypesInfo.ObjectOf(id) == parameter {
 			parent := ancestors[len(ancestors)-1]
@@ -198,6 +207,9 @@ func (b *contractBuilder) packageStorage(target ast.Expr) bool {
 			target = targetExpr.X
 			continue
 		case *ast.IndexExpr:
+			target = targetExpr.X
+			continue
+		case *ast.SliceExpr:
 			target = targetExpr.X
 			continue
 		default:

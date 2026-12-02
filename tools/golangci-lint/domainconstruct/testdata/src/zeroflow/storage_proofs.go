@@ -239,6 +239,22 @@ func PrivateFill(length int, valid ID, writes chan<- int, ack <-chan struct{}) [
 
 var published []ID
 
+func StoreThroughMergedGlobalSlice(useLocal bool) {
+	values := published
+	if useLocal {
+		values = make([]ID, 1)
+	}
+	values[0] = "" // want "assignment stores an empty zeroflow.ID"
+}
+
+func StoreThroughMergedPrivateSlice(useOther bool) {
+	values := make([]ID, 1)
+	if useOther {
+		values = make([]ID, 2)
+	}
+	values[0] = ""
+}
+
 func PublishedFill(length int, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
 	values := make([]ID, length)
 	for index := 0; index < len(values); index++ {
@@ -329,6 +345,26 @@ func SharedJoinAfterRepair() (ID, error) {
 }
 
 var sharedRaw string
+
+var sharedRawArray [1]string
+
+func clearSharedRawArray(_ *string) { clear(sharedRawArray[:]) }
+
+func BorrowedAfterClearPackageStorage(raw *string, valid ID) ID {
+	if *raw == "" {
+		return valid
+	}
+	clearSharedRawArray(raw)
+	return ID(*raw) // want "return may produce an empty zeroflow.ID"
+}
+
+func PrivateAfterClearPackageStorage(raw string, valid ID) ID {
+	if raw == "" {
+		return valid
+	}
+	clearSharedRawArray(&raw)
+	return ID(raw)
+}
 
 func clearGlobalOnly(_ *string) { sharedRaw = "" }
 
