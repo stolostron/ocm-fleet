@@ -364,7 +364,7 @@ func (c *zeroChecker) collectionOf(value ssa.Value) (collectionView, bool) {
 }
 
 func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (collectionView, bool) {
-	if c.locating[value] {
+	if c.locating[value] || !c.work.take() {
 		return collectionView{}, false
 	}
 	c.locating[value] = true
@@ -728,6 +728,9 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 								problem = problem.uncertain()
 							}
 							return problem.step("source", call.Pos(), "clear sets collection elements to zero")
+						}
+						if end := destination.guaranteedEnd(); !execution.conditional && !destination.dynamicStart && written.start < end {
+							covered = coverRange(covered, written.start, minEnd(written.end, end))
 						}
 					}
 				case "copy":

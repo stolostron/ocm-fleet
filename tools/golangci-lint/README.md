@@ -173,9 +173,11 @@ switch checks each clause with the owners available after its initializer.
 Each select clause starts with the incoming owners and applies its own receive
 assignment before checking the body. A type switch can give a pointer, slice,
 or map case variable the guard operand's owner.
-A classic `for` initializer can bind an owner for use inside the loop. A
-classic `for`, `switch`, or `select` can retain an incoming binding within and
-after the statement when it contains no direct assignment to the binding.
+A classic `for` initializer sees the incoming owners and can bind an alias
+for use inside the loop. A binding used repeatedly in the loop must remain
+unchanged in the body and post statement. A classic `for`, `switch`, or
+`select` can retain an incoming binding after the statement when it contains
+no direct assignment to that binding.
 Ranging over a protected slice, map, array, or array pointer can bind its owner
 to a pointer, slice, map, or interface iteration value inside the loop body.
 Pointer and interface keys from a protected map can also carry its owner. A
@@ -745,7 +747,8 @@ reads, `sync.Locker.Lock`, `sync.Pool.Get`, successful mutex lock attempts,
 atomic loads, and atomic read-modify-write operations, can hand control to
 another owner after a view has been published.
 Publication includes a helper that stores the view in a global or an insertion
-as a key or value into a map that can be global or borrowed. Stores through
+as a key or value into a map that can be global or borrowed. Copying a
+caller-owned struct can retain a borrowed map field. Stores through
 global slice headers and borrowed pointers can also publish a view, including
 when an interface assertion supplies the borrowed pointer. The same
 sharing evidence can invalidate earlier writes to collection slots, a guarded read,
@@ -758,7 +761,8 @@ by a copy or clear. A guard that establishes a nil or zero-length destination
 proves that a copy or clear writes nothing. Writes through `copy`, `clear`, or
 an in-place `append` check for invalid elements after the backing storage is
 shared. An allocating append places the added elements in new storage. A clear
-contributes a zero proof for the slots it definitely covers. A definite clear or copy of proven
+replaces the prior values in slots it definitely covers, including boxed
+payloads replaced with nil interfaces. A definite clear or copy of proven
 zero scalar elements into a fixed array range removes older writes in that
 range as evidence that a containing value is nonzero.
 A slice-to-array pointer exposes the converted prefix. An array value records
@@ -918,9 +922,10 @@ Contract inference limits branch work, recursive source paths, and convergence
 rounds. Nested substitutions share a work budget and caps apply to the expanded
 facts before export. Independent facts can settle while unresolved contracts
 continue to converge. SSA queries share a work budget across paths, field
-traversals, and related lookups. Collection reference scans charge each
-instruction they inspect, and a scan stopped by the budget retains possible
-reachability. A boxed serialization walk stops visiting fields at its limit.
+traversals, and related lookups. Slice view lookups through alternative helper
+results share that budget. Collection reference scans charge each instruction
+they inspect, and a scan stopped by the budget retains possible reachability.
+A boxed serialization walk stops visiting fields at its limit.
 Sparse `errors.Join` writes also charge for
 the ranges that must be merged. A return gets a fresh proof budget for its
 payload after checking status. Later call arguments and return results share

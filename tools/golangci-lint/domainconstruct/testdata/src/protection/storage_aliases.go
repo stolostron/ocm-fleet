@@ -357,6 +357,21 @@ func WriteAliasBoundByForInitializer(record Record, items []int, count int) {
 	items[0] = 7
 }
 
+func WriteAliasCopiedByForInitializer(record Record, ready bool) {
+	items := record.items
+	for view := items; ready; items = nil {
+		view[0] = 7 // want "modify protection.Record through NewRecord"
+		ready = false
+	}
+}
+
+func WriteFreshAliasInFor(record Record, ready bool) {
+	items := record.items
+	for items = []int{1}; ready; ready = false {
+		items[0] = 7
+	}
+}
+
 func WriteAliasBoundDuringRange(records []Record) {
 	items := []int{1}
 	for _, record := range records {

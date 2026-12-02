@@ -242,7 +242,7 @@ func (c *zeroChecker) sliceSourceView(source valueSource, call *ssa.Call, value 
 	if source.Kind == sourceChoice {
 		for index, alternative := range source.Values {
 			child, ok := c.sliceSourceView(alternative, call, value, slice, context)
-			if !ok {
+			if !ok || c.work.exhausted() {
 				return collectionView{}, false
 			}
 			if index == 0 {

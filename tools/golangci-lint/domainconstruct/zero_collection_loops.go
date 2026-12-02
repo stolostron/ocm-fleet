@@ -173,30 +173,30 @@ func (c *zeroChecker) publishedValues(instruction ssa.Instruction) iter.Seq[ssa.
 			target, known := addressOf(i.Addr)
 			borrowed := borrowedRoot(target.root)
 			if !known || pointerAssertion(target.root) != nil {
-				borrowed = borrowedReference(i.Addr)
+				borrowed = c.borrowedReference(i.Addr)
 			}
 			if borrowed {
 				yield(i.Val)
 			}
 		case *ssa.MapUpdate:
-			if borrowedReference(i.Map) && yield(i.Key) {
+			if c.borrowedReference(i.Map) && yield(i.Key) {
 				yield(i.Value)
 			}
 		}
 	}
 }
 
-func borrowedReference(value ssa.Value) bool {
+func (c *zeroChecker) borrowedReference(value ssa.Value) bool {
 	work := workBudget(maxInferenceWork)
-	return borrowedReferenceOrigin(value, make(map[*ssa.Phi]bool), &work)
+	return c.borrowedReferenceOrigin(value, make(map[*ssa.Phi]bool), &work)
 }
 
-func borrowedReferenceOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *workBudget) bool {
+func (c *zeroChecker) borrowedReferenceOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *workBudget) bool {
 	if !work.take() {
 		return true // An unexamined origin may publish the value.
 	}
 	if assertion := pointerAssertion(value); assertion != nil {
-		return borrowedReferenceOrigin(assertion.X, seen, work)
+		return c.borrowedReferenceOrigin(assertion.X, seen, work)
 	}
 	switch value := value.(type) {
 	case *ssa.Phi:
@@ -205,25 +205,35 @@ func borrowedReferenceOrigin(value ssa.Value, seen map[*ssa.Phi]bool, work *work
 		}
 		seen[value] = true
 		for _, incoming := range value.Edges {
-			if borrowedReferenceOrigin(incoming, seen, work) {
+			if c.borrowedReferenceOrigin(incoming, seen, work) {
 				return true
 			}
 		}
 	case *ssa.ChangeType:
-		return borrowedReferenceOrigin(value.X, seen, work)
+		return c.borrowedReferenceOrigin(value.X, seen, work)
 	case *ssa.ChangeInterface:
-		return borrowedReferenceOrigin(value.X, seen, work)
+		return c.borrowedReferenceOrigin(value.X, seen, work)
 	case *ssa.MakeInterface:
-		return borrowedReferenceOrigin(value.X, seen, work)
+		return c.borrowedReferenceOrigin(value.X, seen, work)
+	case *ssa.Field:
+		return c.borrowedReferenceOrigin(value.X, seen, work)
 	case *ssa.FieldAddr:
-		return borrowedReferenceOrigin(value.X, seen, work)
+		return c.borrowedReferenceOrigin(value.X, seen, work)
 	case *ssa.IndexAddr:
-		return borrowedReferenceOrigin(value.X, seen, work)
+		return c.borrowedReferenceOrigin(value.X, seen, work)
 	case *ssa.Slice:
-		return borrowedReferenceOrigin(value.X, seen, work)
+		return c.borrowedReferenceOrigin(value.X, seen, work)
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
-			return borrowedReferenceOrigin(value.X, seen, work)
+			// A local copy of a borrowed aggregate retains its reference
+			// fields when the only store assigned the whole aggregate.
+			if location, known := addressOf(value.X); known && len(location.path) != 0 {
+				writes := c.stores[location.root]
+				if len(writes) == 1 && len(writes[0].target.path) == 0 && borrowedRoot(writes[0].value) {
+					return true
+				}
+			}
+			return c.borrowedReferenceOrigin(value.X, seen, work)
 		}
 	}
 	return borrowedRoot(value)

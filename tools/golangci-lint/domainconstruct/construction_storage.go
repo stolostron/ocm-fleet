@@ -48,18 +48,9 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 			c.storageAliases = incoming
 			c.forgetStorageRebindings(statement)
 			continue
-		case *ast.ForStmt:
-			// A loop can carry writes from an earlier iteration. Use only
-			// unchanged incoming bindings when the statement has no join.
-			c.forgetStorageRebindings(statement)
-			incoming := c.storageAliases
-			c.storageAliases = maps.Clone(incoming)
-			c.walk(statement, ancestors)
-			c.storageAliases = incoming
-			continue
 		case *ast.AssignStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.EmptyStmt,
 			*ast.ReturnStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt,
-			*ast.BlockStmt, *ast.IfStmt, *ast.RangeStmt, *ast.CaseClause, *ast.CommClause:
+			*ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CaseClause, *ast.CommClause:
 		default:
 			// Jumps and labels have no local join.
 			clear(c.storageAliases)
@@ -172,7 +163,15 @@ func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast
 
 func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
 	ancestors = append(ancestors, statement)
+	incoming := c.storageAliases
+	c.storageAliases = maps.Clone(incoming)
 	c.walkStorageStatement(statement.Init, ancestors)
+	// The initializer runs once. The repeated statements can carry only
+	// unchanged bindings without a loop join.
+	c.forgetStorageRebindings(statement.Body)
+	if statement.Post != nil {
+		c.forgetStorageRebindings(statement.Post)
+	}
 	if statement.Cond != nil {
 		c.walk(statement.Cond, ancestors)
 	}
@@ -180,7 +179,8 @@ func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
 		c.walk(statement.Post, ancestors)
 	}
 	c.checkBlock(statement.Body, ancestors)
-	c.leaveStorageScope(statement)
+	c.storageAliases = incoming
+	c.forgetStorageRebindings(statement)
 }
 
 func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {

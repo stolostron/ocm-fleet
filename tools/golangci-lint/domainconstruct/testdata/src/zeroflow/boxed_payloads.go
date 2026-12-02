@@ -5,6 +5,26 @@ import (
 	"errors"
 )
 
+func ClearBoxedPayloads() []any {
+	values := []any{ID("")}
+	clear(values)
+	return values
+}
+
+func ClearSomeBoxedPayloads() []any {
+	values := []any{ID(""), ID("")}
+	clear(values[:1])
+	return values // want "return contains an empty zeroflow.ID at path \\[1\\]"
+}
+
+func MaybeClearBoxedPayloads(reset bool) []any {
+	values := []any{ID("")}
+	if reset {
+		clear(values)
+	}
+	return values // want "return may contain an empty zeroflow.ID"
+}
+
 func successfulBox(value ID) (any, error) { return value, nil }
 
 func forwardSuccessfulBox(value ID) (any, error) {

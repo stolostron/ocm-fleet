@@ -442,6 +442,43 @@ func FillAfterBorrowedMapPublication(shared map[int][]ID, valid ID, writes chan<
 	return values // want "return may contain an empty zeroflow.ID"
 }
 
+type mapFillState struct{ targets map[int][]ID }
+
+func FillAfterBorrowedMapFieldPublication(shared mapFillState, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	values := []ID{valid}
+	shared.targets[0] = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values // want "return may contain an empty zeroflow.ID"
+}
+
+func FillAfterPrivateMapFieldInsertion(valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	state := mapFillState{targets: make(map[int][]ID)}
+	values := []ID{valid}
+	state.targets[0] = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values
+}
+
+func FillAfterReboundMapFieldInsertion(shared mapFillState, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
+	shared.targets = make(map[int][]ID)
+	values := []ID{valid}
+	shared.targets[0] = values
+	for index := range values {
+		values[index] = valid
+		writes <- index
+		<-ack
+	}
+	return values
+}
+
 func FillAfterSelectedMapPublication(share bool, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
 	values := []ID{valid}
 	sink := make(map[int][]ID)

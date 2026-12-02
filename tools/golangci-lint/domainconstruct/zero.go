@@ -283,7 +283,7 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 				check(instruction.Val, "assignment", wholeValue, 0)
 			}
 		} else if c.interestingType(instruction.Val.Type()) {
-			if borrowedSliceElement(instruction.Addr) || c.pointerLoadedFromBorrowedSlot(instruction.Addr) ||
+			if c.borrowedSliceElement(instruction.Addr) || c.pointerLoadedFromBorrowedSlot(instruction.Addr) ||
 				pointerAssertion(instruction.Addr) != nil {
 				check(instruction.Val, "assignment", wholeValue, 0)
 			} else if phi, ok := instruction.Addr.(*ssa.Phi); ok {

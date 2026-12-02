@@ -122,13 +122,13 @@ func pointerAssertion(value ssa.Value) *ssa.TypeAssert {
 }
 
 // A borrowed slice header can expose elements of an unknown backing allocation.
-func borrowedSliceElement(value ssa.Value) bool {
+func (c *zeroChecker) borrowedSliceElement(value ssa.Value) bool {
 	switch value := value.(type) {
 	case *ssa.FieldAddr:
-		return borrowedSliceElement(value.X)
+		return c.borrowedSliceElement(value.X)
 	case *ssa.IndexAddr:
 		_, slice := collectionOperandShape(value.X.Type()).(*types.Slice)
-		return slice && borrowedReference(value.X)
+		return slice && c.borrowedReference(value.X)
 	}
 	return false
 }
