@@ -160,8 +160,9 @@ Returns and explicit `append` elements are checked for exposed storage
 through interface conversions, `new(value)` initializers, and members of
 aggregate literals.
 Straight-line local bindings retain the owner of a pointer, slice, or map
-through boxing, copies of protected interface fields or elements, and pointer
-dereferences that copy another pointer. Comma-ok map lookups and assertions
+through boxing, copies of protected interface fields or elements, pointer
+dereferences that copy another pointer, and conversions that keep the same
+pointee. Comma-ok map lookups and assertions
 of local interfaces or protected interface fields can also retain the owner.
 A successful assertion to another interface preserves the boxed owner.
 A binding retains its owner even inside an approved constructor. Writes
@@ -374,6 +375,8 @@ considered together preserve it. A variadic slot can establish initialization
 when it lies within the guaranteed argument length and its destination is
 established. A possible write from a variadic slot can still invalidate an
 earlier value when the spread length or the pointer in the slot varies.
+A successful decode through an unresolved interface destination can also
+invalidate an earlier value when that destination may reach its storage.
 Later field writes can invalidate an earlier
 whole-value decode or iterator initialization proof. Merged destinations
 can establish a decode proof when they agree on the storage and runtime
@@ -394,17 +397,16 @@ a pointer-only hook when the struct type is named. Default JSON decoding can
 replace a non-pointer or nil pointer payload in an empty interface. It can
 follow an existing non-nil pointer in an interface or pointer slot. The checker
 can retain a bounded set of pointers stored on different local branches as
-possible write targets. A checked JSON call can invalidate a value when an
-unresolved interface destination can reach its storage. The input `null` can
-clear an interface slot.
+possible write targets. The input `null` can clear an interface slot.
 A defined pointer such as `type P *ID` can bypass a decoder declared on
 `*ID` in default JSON decoding and in SQL `Row.Scan` and `Rows.Scan`. An ordinary
 pointer and an alias for it retain the decoder, including when JSON decoding
 reaches an ordinary inner pointer through another layer.
 Default JSON decoding of a base64 string into a slice of protected byte values
 can bypass the element decoder. Use a slice-level decoder that validates the
-decoded values. A short JSON array also zeroes trailing slots in a Go array
-without calling their element decoders. A default JSON decode can reuse a
+decoded values. A short JSON array also zeroes trailing slots in a Go array,
+including an array field of a decoded struct, without calling their element
+decoders. A default JSON decode can reuse a
 slice's capacity and clear arrays or JSON-selected inline array fields in its
 elements. When the slice header's backing is known, the overwrite check uses
 the possible capacity range to find affected aliases. A checked array-level
@@ -900,7 +902,9 @@ restrict the summary in the same way.
 Unsupported bodies remain
 possible mutations; the checker does not recursively analyze a whole call graph.
 When summarized writes reach the same known scalar slot, the last write supplies
-the state. Writes through an unresolved index can affect multiple slots.
+the state. A summarized zero write through a pointer to a specific element
+can invalidate a collection read that includes that element. Writes through
+an unresolved index can affect multiple slots.
 A zero written through another direct scalar pointer parameter can
 invalidate the earlier value when the two parameters may alias.
 A protected struct's nonzero proof accounts for intervening field writes.

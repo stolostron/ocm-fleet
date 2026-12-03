@@ -126,6 +126,12 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 	if !c.work.take() {
 		return true
 	}
+	if value == nil {
+		return false
+	}
+	if basic, scalar := value.Type().Underlying().(*types.Basic); scalar && basic.Kind() != types.UnsafePointer {
+		return false
+	}
 	if target, ok := c.collectionAddress(value); ok && storage.overlaps(target) {
 		return true
 	}

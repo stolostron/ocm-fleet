@@ -204,6 +204,10 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 					continue
 				}
 				depth := len(target.path) - len(storage.path)
+				if depth < 0 && boundary.DefaultJSONDecode && pathPrefix(storage.path, target.path) &&
+					!hasJSONDecoder(destinationType) && c.jsonMayClearArray(pointer.Elem(), storage.path[len(target.path):]) {
+					return reasonInputMayBeZero, nil
+				}
 				if storage.elements == nil {
 					// A raw scalar decode can erase evidence that the
 					// enclosing protected struct is nonzero.
@@ -237,7 +241,7 @@ func (c *zeroChecker) decoderInvalidation(instruction ssa.CallInstruction, stora
 					return problem.reason, problem
 				}
 			}
-			if unresolved && boundary.DefaultJSONDecode && c.mayReferenceStorage(value, storage, before, make(map[ssa.Value]bool)) {
+			if unresolved && c.mayReferenceStorage(value, storage, before, make(map[ssa.Value]bool)) {
 				return reasonInputMayBeZero, nil
 			}
 		}

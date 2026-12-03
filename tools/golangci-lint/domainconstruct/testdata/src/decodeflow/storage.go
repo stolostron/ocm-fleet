@@ -629,6 +629,30 @@ func ReturnAfterDecodeThroughAliasedSliceHeader(valid encodingvalues.ID) ([][1]e
 
 type rowWithArray struct{ IDs [1]encodingvalues.ID }
 
+func ReadArrayFieldAfterDefaultDecode(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	row := rowWithArray{IDs: [1]encodingvalues.ID{valid}}
+	if err := json.Unmarshal([]byte(`{"IDs":[]}`), &row); err != nil {
+		return "", err
+	}
+	return row.IDs[0], nil // want "return may produce an empty encodingvalues.ID"
+}
+
+func ReadIgnoredArrayFieldAfterDefaultDecode(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	row := rowWithIgnoredArray{IDs: [1]encodingvalues.ID{valid}}
+	if err := json.Unmarshal([]byte(`{"IDs":[]}`), &row); err != nil {
+		return "", err
+	}
+	return row.IDs[0], nil
+}
+
+func ReadArrayFieldAfterNativeDecode(valid encodingvalues.ID) (encodingvalues.ID, error) {
+	row := rowWithDecodeHook{IDs: [1]encodingvalues.ID{valid}}
+	if err := json.Unmarshal([]byte(`{"IDs":[]}`), &row); err != nil {
+		return "", err
+	}
+	return row.IDs[0], nil
+}
+
 func DecodeThroughReusedNestedArray(valid encodingvalues.ID) ([]rowWithArray, error) {
 	rows := []rowWithArray{{IDs: [1]encodingvalues.ID{valid}}}
 	destination := rows
@@ -922,11 +946,11 @@ func DecodeBorrowedSlotAfterCopy(first *[1]*encodingvalues.ID, second []*encodin
 	return id, nil // want "return .* an empty encodingvalues.ID"
 }
 
-func boxRawJSONDestination(raw *string) any { return raw }
+func boxRawDecodeDestination(raw *string) any { return raw }
 
 func DecodeThroughOpaqueInterface(data []byte, valid encodingvalues.ID) (encodingvalues.ID, error) {
 	id := valid
-	if err := json.Unmarshal(data, boxRawJSONDestination((*string)(&id))); err != nil {
+	if err := json.Unmarshal(data, boxRawDecodeDestination((*string)(&id))); err != nil {
 		return "", err
 	}
 	return id, nil // want "return may produce an empty encodingvalues.ID"
@@ -935,7 +959,24 @@ func DecodeThroughOpaqueInterface(data []byte, valid encodingvalues.ID) (encodin
 func DecodeThroughDisjointOpaqueInterface(data []byte, valid encodingvalues.ID) (*encodingvalues.ID, error) {
 	id := valid
 	var raw string
-	if err := json.Unmarshal(data, boxRawJSONDestination(&raw)); err != nil {
+	if err := json.Unmarshal(data, boxRawDecodeDestination(&raw)); err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func ScanThroughOpaqueInterface(rows *sql.Rows, valid encodingvalues.ID) (encodingvalues.ID, error) {
+	id := valid
+	if err := rows.Scan(boxRawDecodeDestination((*string)(&id))); err != nil {
+		return "", err
+	}
+	return id, nil // want "return may produce an empty encodingvalues.ID"
+}
+
+func ScanThroughDisjointOpaqueInterface(rows *sql.Rows, valid encodingvalues.ID) (*encodingvalues.ID, error) {
+	id := valid
+	var raw string
+	if err := rows.Scan(boxRawDecodeDestination(&raw)); err != nil {
 		return nil, err
 	}
 	return &id, nil

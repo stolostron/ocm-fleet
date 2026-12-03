@@ -475,6 +475,25 @@ func pointerAndStatus(value *string) (*string, bool) { return value, true }
 
 func eraseString(value *string) { *value = "" }
 
+func ReturnAfterExactElementMutation(valid ID) []ID {
+	values := []ID{valid, valid}
+	eraseString((*string)(&values[1]))
+	return values // want "return contains an empty zeroflow.ID at path \\[1\\]"
+}
+
+func ReturnDisjointAfterExactElementMutation(valid ID) []ID {
+	values := []ID{valid, valid}
+	eraseString((*string)(&values[1]))
+	return values[:1]
+}
+
+func RepairAfterExactElementMutation(valid ID) []ID {
+	values := []ID{valid, valid}
+	eraseString((*string)(&values[1]))
+	values[1] = valid
+	return values
+}
+
 func CallAfterTupleAliasingPointer(raw *string, use func(ID)) {
 	alias, _ := pointerAndStatus(raw)
 	if *raw != "" {

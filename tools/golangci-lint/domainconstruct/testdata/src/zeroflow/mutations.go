@@ -424,6 +424,13 @@ func assignEmpty(raw *string) { *raw = "" }
 
 func assignNonempty(raw *string) { *raw = "nonempty" }
 
+func assignNonemptyWithLabel(raw *string, _ int) { *raw = "nonempty" }
+
+func ReadInitializedBorrowedSlotWithLabel(raw *string, label int) ID {
+	assignNonemptyWithLabel(raw, label)
+	return ID(*raw)
+}
+
 func MutationThroughPointerLoadedFromSlice(raw string, valid ID) ID {
 	references := []*string{&raw}
 	if raw != "" {

@@ -27,6 +27,7 @@ type LinkedRecord struct { // want LinkedRecord:"requires constructors"
 	groups   map[string][]int
 	value    *int
 	indirect **int
+	node     *pointerNode
 	pointers []*int
 	byName   map[string]*int
 	keys    map[*int]bool
@@ -40,6 +41,11 @@ type LinkedRecord struct { // want LinkedRecord:"requires constructors"
 }
 
 func NewLinkedRecord() LinkedRecord { return LinkedRecord{} }
+
+type pointerNode struct{ value int }
+type pointerView struct {
+	value int `json:"value"`
+}
 
 func WriteAliasFromCheckedMapLookup(record LinkedRecord) {
 	if items, ok := record.groups["active"]; ok {
@@ -741,6 +747,13 @@ func WriteDereferencedPointer(record LinkedRecord, independent **int) {
 	*pointer = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
 	pointer = *independent
 	*pointer = 8
+}
+
+func WriteThroughConvertedPointee(record LinkedRecord, independent *pointerNode) {
+	view := (*pointerView)(record.node)
+	view.value = 7 // want "modify protection.LinkedRecord through NewLinkedRecord"
+	view = (*pointerView)(independent)
+	view.value = 8
 }
 
 func ReturnLocalPointerAlias(record LinkedRecord) *int {

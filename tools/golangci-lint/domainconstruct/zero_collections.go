@@ -848,6 +848,9 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 						}
 					}
 					if c.collectionMutation(common, remaining, before) != mutationReadOnly {
+						if problem := c.collectionZeroWriteProblem(execution, storage, remaining.element); problem != nil {
+							return problem
+						}
 						return c.collectionAtProblem(view, before, use, context, values, covered, seen).
 							afterUnknownMutation(mutationPosition(call, before), c.callName(common), "collection elements")
 					}
@@ -886,6 +889,38 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		}
 	}
 	return alternatives.problem()
+}
+
+func (c *zeroChecker) collectionZeroWriteProblem(execution executedCall, storage mutationTarget, element types.Type) *zeroProblem {
+	call := execution.call.Common()
+	fact := c.callContract(call)
+	if fact == nil {
+		return nil
+	}
+	for _, effect := range fact.Effects {
+		if !c.work.take() {
+			return nil
+		}
+		if effect.Kind != mutationZero {
+			continue
+		}
+		target, known := c.collectionAddress(contractArgument(call, effect.Parameter))
+		if !known || len(target.path) != len(storage.path)+1 || !storage.covers(target) ||
+			c.callMutation(call, target, execution.before) != mutationZero {
+			continue
+		}
+		problem := c.zeroType(element, "", execution.context.use)
+		if problem == nil {
+			return nil
+		}
+		label := elementLabel(int64(target.path[len(storage.path)]))
+		problem.path = fieldPath(label, problem.path)
+		if _, asynchronous := execution.call.(*ssa.Go); asynchronous || execution.conditional {
+			problem = problem.uncertain()
+		}
+		return problem.step("mutation", mutationPosition(execution.call, execution.before), c.callName(call)+" writes zero to collection element "+label)
+	}
+	return nil
 }
 
 // Recognize writes through merged addresses of individual elements. A possible
