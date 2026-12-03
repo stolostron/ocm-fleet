@@ -59,7 +59,7 @@ func (w DurableRolloutWorker) Replan(ctx context.Context, id domain.FulfillmentI
 	if !owned {
 		return domain.ErrNotFound
 	}
-	f, err := tx.Fulfillments().GetForUpdate(ctx, id)
+	f, err := tx.Fulfillments().Get(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -73,8 +73,12 @@ func (w DurableRolloutWorker) Replan(ctx context.Context, id domain.FulfillmentI
 	if err := tx.Fulfillments().Update(ctx, f); err != nil {
 		return err
 	}
-	if err := tx.Rollouts().Wake(ctx, rolloutID); err != nil {
+	woke, err := tx.Rollouts().Wake(ctx, rolloutID)
+	if err != nil {
 		return err
+	}
+	if !woke {
+		return domain.ErrNotFound
 	}
 	return tx.Commit()
 }

@@ -47,18 +47,21 @@ func (s *Store) BeginReadOnly(ctx context.Context) (domain.Tx, error) {
 	if err != nil {
 		return nil, fmt.Errorf("begin read-only tx: %w", err)
 	}
-	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider, workClock: s.WorkClock}, nil
+	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, readOnly: true, schemaProvider: s.SchemaProvider, workClock: s.WorkClock}, nil
 }
 
 type storeTx struct {
 	*sqltx.Transaction
 	tx             *sql.Tx
+	readOnly       bool
 	schemaProvider domain.QuerySchemaProvider
 	workClock      func() time.Time
 }
 
-func (t *storeTx) Targets() domain.TargetRepository           { return &TargetRepo{DB: t.tx} }
-func (t *storeTx) Fulfillments() domain.FulfillmentRepository { return &FulfillmentRepo{DB: t.tx} }
+func (t *storeTx) Targets() domain.TargetRepository { return &TargetRepo{DB: t.tx} }
+func (t *storeTx) Fulfillments() domain.FulfillmentRepository {
+	return &FulfillmentRepo{DB: t.tx, readOnly: t.readOnly}
+}
 func (t *storeTx) Rollouts() domain.RolloutRepository {
 	return &rolloutsql.Repository{
 		Tx:       t.tx,

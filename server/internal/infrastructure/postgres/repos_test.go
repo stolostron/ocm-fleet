@@ -3,6 +3,10 @@ package postgres_test
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/stretchr/testify/require"
 
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
 	"github.com/stolostron/ocm-fleet/server/internal/domain/authmethodrepotest"
@@ -46,6 +50,39 @@ func TestFulfillmentRepo(t *testing.T) {
 	fulfillmentrepotest.Run(t, func(t *testing.T) domain.FulfillmentRepository {
 		return newTxRepo(t, domain.Tx.Fulfillments)
 	})
+}
+
+func TestFulfillmentRepoGetLock(t *testing.T) {
+	t.Parallel()
+	store := newStore(t)
+	ctx := t.Context()
+	id := domain.FulfillmentID("fulfillment")
+	seed, err := store.Begin(ctx)
+	require.NoError(t, err)
+	defer seed.RollbackOnExit()
+	f := domain.NewFulfillment(id, domain.DeliveryAuth{}, nil, nil, time.Unix(0, 0).UTC())
+	require.NoError(t, seed.Fulfillments().Create(ctx, f))
+	require.NoError(t, seed.Commit())
+
+	writer, err := store.Begin(ctx)
+	require.NoError(t, err)
+	defer writer.RollbackOnExit()
+	_, err = writer.Fulfillments().Get(ctx, id)
+	require.NoError(t, err)
+
+	// NOWAIT probes the writer's lock from a separate connection.
+	var locked domain.FulfillmentID
+	err = store.DB.QueryRowContext(ctx, `SELECT id FROM fulfillments WHERE id = $1 FOR UPDATE NOWAIT`, id).Scan(&locked)
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	require.Equal(t, "55P03", pgErr.Code)
+
+	reader, err := store.BeginReadOnly(ctx)
+	require.NoError(t, err)
+	defer reader.RollbackOnExit()
+	loaded, err := reader.Fulfillments().Get(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, id, loaded.ID())
 }
 
 func TestDeploymentRepo(t *testing.T) {

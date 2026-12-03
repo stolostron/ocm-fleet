@@ -4,6 +4,7 @@ package workrepotest
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -39,6 +40,7 @@ func Run(t *testing.T, open func(*testing.T, func() time.Time) domain.Store) {
 		{"RetirementFencesAdmission", retirementFencesAdmission},
 		{"StaleVersionAndConsumedToken", staleVersionAndConsumedToken},
 		{"RepeatedAdmissionPreservesOutcome", repeatedAdmissionPreservesOutcome},
+		{"AdmissionComparesExactNumbers", admissionComparesExactNumbers},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fixture{t: t, ctx: t.Context(), now: epoch}
@@ -251,7 +253,9 @@ func retirementFencesAdmission(f *fixture) {
 	turn := f.prepare(f.claim())
 	f.write(func(tx domain.Tx) {
 		require.NoError(f.t, tx.Rollouts().Delete(f.ctx, id, turn.claim.BaseVersion))
-		require.NoError(f.t, tx.Rollouts().Wake(f.ctx, id))
+		woke, err := tx.Rollouts().Wake(f.ctx, id)
+		require.NoError(f.t, err)
+		require.False(f.t, woke)
 	})
 	require.ErrorIs(f.t, f.save(turn), domain.ErrStaleRollout)
 	f.release(turn.claim)
@@ -298,6 +302,34 @@ func repeatedAdmissionPreservesOutcome(f *fixture) {
 	require.ErrorIs(f.t, tx.Deliveries().Admit(f.ctx, domain.DeliveryFromSnapshot(conflict)), domain.ErrAlreadyExists)
 	require.NoError(f.t, tx.Rollback())
 	require.Equal(f.t, accepted.Snapshot(), f.delivery(id).Snapshot())
+}
+
+func admissionComparesExactNumbers(f *fixture) {
+	id := domain.RolloutID("numeric-admission")
+	f.create(id)
+	generation := f.desired(id)
+	delivery := func(raw string) domain.Delivery {
+		manifests := []domain.Manifest{{ManifestType: "contract.manifest", ManifestID: "manifest", Raw: json.RawMessage(raw)}}
+		return domain.NewDelivery("delivery", domain.FulfillmentID(id), target, manifests, generation, f.now)
+	}
+	original := delivery(`{"n":1e3,"values":[9.007199254740993e+15,1e-3,-0.0e20,-1000E-1]}`)
+	f.write(func(tx domain.Tx) {
+		require.NoError(f.t, tx.Deliveries().Admit(f.ctx, original))
+	})
+	f.advance(time.Second)
+	f.report(id, domain.DeliveryStateAccepted)
+	accepted := f.delivery(id).Snapshot()
+	f.write(func(tx domain.Tx) {
+		require.NoError(f.t, tx.Deliveries().Admit(f.ctx, original))
+		equivalent := delivery(`{"values":[9007199254740993,0.0010,0,-100.00],"n":1000}`)
+		require.NoError(f.t, tx.Deliveries().Admit(f.ctx, equivalent))
+
+		different := delivery(`{"values":[9007199254740992,0.0010,0,-100.00],"n":1000}`)
+		require.ErrorIs(f.t, tx.Deliveries().Admit(f.ctx, different), domain.ErrAlreadyExists)
+		stringValue := delivery(`{"values":[9007199254740993,0.0010,0,-100.00],"n":"1000"}`)
+		require.ErrorIs(f.t, tx.Deliveries().Admit(f.ctx, stringValue), domain.ErrAlreadyExists)
+	})
+	require.Equal(f.t, accepted, f.delivery(id).Snapshot())
 }
 
 type fixture struct {
@@ -417,11 +449,13 @@ func (f *fixture) release(claim domain.RolloutClaim) {
 func (f *fixture) replan(id domain.RolloutID) {
 	f.t.Helper()
 	f.write(func(tx domain.Tx) {
-		aggregate, err := tx.Fulfillments().GetForUpdate(f.ctx, domain.FulfillmentID(id))
+		aggregate, err := tx.Fulfillments().Get(f.ctx, domain.FulfillmentID(id))
 		require.NoError(f.t, err)
 		require.NoError(f.t, aggregate.ReplanRollout(domain.FulfillmentReplan{}, f.now))
 		require.NoError(f.t, tx.Fulfillments().Update(f.ctx, aggregate))
-		require.NoError(f.t, tx.Rollouts().Wake(f.ctx, id))
+		woke, err := tx.Rollouts().Wake(f.ctx, id)
+		require.NoError(f.t, err)
+		require.True(f.t, woke)
 	})
 }
 
@@ -432,7 +466,9 @@ func (f *fixture) report(id domain.RolloutID, state domain.DeliveryState) {
 
 func (f *fixture) record(tx domain.Tx, id domain.RolloutID, state domain.DeliveryState) {
 	f.t.Helper()
-	require.NoError(f.t, tx.Rollouts().Wake(f.ctx, id))
+	woke, err := tx.Rollouts().Wake(f.ctx, id)
+	require.NoError(f.t, err)
+	require.True(f.t, woke)
 	d, err := tx.Deliveries().GetByFulfillmentTarget(f.ctx, domain.FulfillmentID(id), target)
 	require.NoError(f.t, err)
 	previous := d.State()

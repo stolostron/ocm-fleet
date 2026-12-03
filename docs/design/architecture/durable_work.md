@@ -21,7 +21,7 @@ The create transaction commits unclaimed ready work. A worker claims it in a sub
 
 ### Aggregate and repository responsibilities
 
-Keep the managed-resource create atomic across its Resource, Fulfillment, and Rollout. A replan writes desired inputs and wakes the Rollout by key. A worker claims a detached Rollout and commits the claim before gathering inputs. It advances the aggregate through its domain methods, then saves it in a fresh transaction using the original claim. [Claim and advance in Go](rollout_aggregates.md#claim-and-advance) · [Store and Tx](../../../server/internal/domain/store.go)
+Keep the managed-resource create atomic across its Resource, Fulfillment, and Rollout. A replan writes desired inputs and commits only if it wakes a live Rollout by key. A worker claims a detached Rollout and commits the claim before gathering inputs. It advances the aggregate through its domain methods, then saves it in a fresh transaction using the original claim. [Claim and advance in Go](rollout_aggregates.md#claim-and-advance) · [Store and Tx](../../../server/internal/domain/store.go)
 
 The Rollout keeps the identities of admitted deliveries and its executing inputs. It also records the template and placement inputs covered by its last completion. Under `complete_all`, a newer desired generation can coexist with an older executing generation. Finishing that generation publishes its coverage before a later turn switches executions. A placement expansion can revisit a previously converged template and retain evidence for unchanged successful members. [Rollout admission model](../../../server/models/rollout-admission/README.md)
 

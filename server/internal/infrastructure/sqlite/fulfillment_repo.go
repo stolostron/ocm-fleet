@@ -78,6 +78,7 @@ func (r *FulfillmentRepo) Create(ctx context.Context, f *domain.Fulfillment) err
 }
 
 func (r *FulfillmentRepo) Get(ctx context.Context, id domain.FulfillmentID) (*domain.Fulfillment, error) {
+	// A write transaction already holds SQLite's writer lock.
 	row := r.DB.QueryRowContext(ctx,
 		`SELECT `+fulfillmentColumnsJoined("f")+`
 		 FROM fulfillments f
@@ -90,11 +91,6 @@ func (r *FulfillmentRepo) Get(ctx context.Context, id domain.FulfillmentID) (*do
 		return nil, err
 	}
 	return domain.FulfillmentFromSnapshot(s), nil
-}
-
-func (r *FulfillmentRepo) GetForUpdate(ctx context.Context, id domain.FulfillmentID) (*domain.Fulfillment, error) {
-	// A write transaction already holds SQLite's writer lock.
-	return r.Get(ctx, id)
 }
 
 func (r *FulfillmentRepo) GetDesired(ctx context.Context, id domain.FulfillmentID) (domain.DesiredRollout, error) {

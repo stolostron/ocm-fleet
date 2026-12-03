@@ -70,11 +70,11 @@ type RolloutRepository interface {
 	Delete(context.Context, RolloutID, int64) error // Checks the loaded version.
 
 	Claim(context.Context, ClaimOptions) (*Rollout, RolloutClaim, error)
-	Wake(context.Context, RolloutID) error
+	Wake(context.Context, RolloutID) (bool, error) // Reports whether it found a live schedule.
 }
 ```
 
-Fulfillment keeps ordinary create, get, update, and delete operations. Each aggregate update checks its loaded storage version or takes a write lock before reading. Use the domain generation to identify desired inputs and a storage version to detect competing RMW writes, including ones at the same generation. A worker's claimed `Update` also checks its token. The repository persists decisions made on Rollout. Admission, switching, completion and parking are domain behaviors.
+Fulfillment keeps ordinary create, get, update, and delete operations. Each aggregate update checks its loaded storage version or takes a write lock before reading. Fulfillment's `Get` reads under that lock in a write transaction. Use the domain generation to identify desired inputs and a storage version to detect competing RMW writes, including ones at the same generation. A worker's claimed `Update` also checks its token. The repository persists decisions made on Rollout. Admission, switching, completion and parking are domain behaviors.
 
 ### Create and edit
 
@@ -100,11 +100,18 @@ func persistDesired(ctx context.Context, tx Tx, f *Fulfillment) error {
 	if err := tx.Fulfillments().Update(ctx, f); err != nil {
 		return err
 	}
-	return tx.Rollouts().Wake(ctx, RolloutID(f.ID()))
+	woke, err := tx.Rollouts().Wake(ctx, RolloutID(f.ID()))
+	if err != nil {
+		return err
+	}
+	if !woke {
+		return ErrNotFound
+	}
+	return nil
 }
 ```
 
-A successful create makes the Resource, Fulfillment, and unclaimed, ready Rollout readable together. The first claim happens after commit. A process-local notification can reduce latency. Startup and periodic due scans recover after a lost notification. An edit writes the desired state and wakes by key without loading the rollout plan.
+A successful create makes the Resource, Fulfillment, and unclaimed, ready Rollout readable together. The first claim happens after commit. A process-local notification can reduce latency. Startup and periodic due scans recover after a lost notification. An edit writes the desired state and wakes by key without loading the rollout plan. The edit rolls back if its wake finds no live schedule.
 
 ### Claim and advance
 
@@ -173,7 +180,8 @@ func recordReport(ctx context.Context, tx Tx, report DeliveryReport) error {
 	if err := tx.Deliveries().Update(ctx, d); err != nil {
 		return err
 	}
-	return tx.Rollouts().Wake(ctx, d.RolloutID())
+	_, err = tx.Rollouts().Wake(ctx, d.RolloutID())
+	return err
 }
 ```
 

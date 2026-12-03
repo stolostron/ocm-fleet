@@ -53,7 +53,7 @@ func TestDurableFulfillmentScenarios(t *testing.T) {
 				{"ConcurrentDesiredEdits", testConcurrentDesiredEdits},
 				{"CompleteAll", testCompleteAll},
 				{"PlacementExpansionAfterConvergence", testPlacementExpansion},
-				{"LateReportAfterRetirement", testLateReportAfterRetirement},
+				{"RetirementRejectsReplanAndAcceptsReports", testRetirementRejectsReplanAndAcceptsReports},
 				{"DeleteAndRecreate", testDeleteAndRecreate},
 			} {
 				t.Run(test.name, func(t *testing.T) { test.run(newDurableFixture(t, dialect)) })
@@ -311,7 +311,9 @@ func testTimerSurvivesRestart(f *durableFixture) {
 	f.advance(longWait - time.Microsecond)
 	f.noClaim()
 	f.write(func(tx domain.Tx) {
-		require.NoError(f.t, tx.Rollouts().Wake(f.ctx, domain.RolloutID(id)))
+		woke, err := tx.Rollouts().Wake(f.ctx, domain.RolloutID(id))
+		require.NoError(f.t, err)
+		require.True(f.t, woke)
 	})
 	f.turn()
 	f.noClaim()
@@ -528,7 +530,7 @@ func testPlacementExpansion(f *durableFixture) {
 	require.Greater(f.t, after.PlacementVersion, before.PlacementVersion)
 }
 
-func testLateReportAfterRetirement(f *durableFixture) {
+func testRetirementRejectsReplanAndAcceptsReports(f *durableFixture) {
 	id := f.start("retired")
 	f.turn()
 	d := f.agent.attempt(0)
@@ -537,6 +539,12 @@ func testLateReportAfterRetirement(f *durableFixture) {
 		require.NoError(f.t, err)
 		require.NoError(f.t, tx.Rollouts().Delete(f.ctx, rollout.ID(), rollout.Version()))
 	})
+	before := f.fulfillment(id)
+	manifest := before.ManifestStrategy()
+	err := f.worker(f.store).Replan(f.ctx, id, domain.FulfillmentReplan{Manifest: &manifest})
+	require.ErrorIs(f.t, err, domain.ErrNotFound)
+	require.Equal(f.t, before.Snapshot(), f.fulfillment(id).Snapshot())
+
 	require.NoError(f.t, f.reporter.ReportResult(f.ctx, d.id, d.generation, domain.DeliveryResult{
 		State: domain.DeliveryStateDelivered, Message: "finished after retirement",
 	}))
