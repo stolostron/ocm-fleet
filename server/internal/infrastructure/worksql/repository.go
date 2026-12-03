@@ -32,11 +32,15 @@ func (r *Repository) Start(ctx context.Context, id domain.RolloutID, generation 
 	return err
 }
 
-func (r *Repository) Wake(ctx context.Context, id domain.RolloutID) error {
-	_, err := r.Tx.ExecContext(ctx, r.timing(2)+`
+func (r *Repository) Wake(ctx context.Context, id domain.RolloutID) (bool, error) {
+	result, err := r.Tx.ExecContext(ctx, r.timing(2)+`
 		UPDATE fulfillment_work SET revision = revision + 1, due_at = (SELECT value FROM timing)
 		WHERE fulfillment_id = $1`, string(id), r.clockValue())
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n > 0, err
 }
 
 func (r *Repository) Claim(ctx context.Context, options domain.ClaimOptions) (domain.RolloutClaim, error) {

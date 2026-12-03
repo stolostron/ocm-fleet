@@ -13,7 +13,8 @@ import (
 
 // FulfillmentRepo implements [domain.FulfillmentRepository] backed by Postgres.
 type FulfillmentRepo struct {
-	DB *sql.Tx
+	DB       *sql.Tx
+	readOnly bool
 }
 
 func (r *FulfillmentRepo) Create(ctx context.Context, f *domain.Fulfillment) error {
@@ -78,6 +79,18 @@ func (r *FulfillmentRepo) Create(ctx context.Context, f *domain.Fulfillment) err
 }
 
 func (r *FulfillmentRepo) Get(ctx context.Context, id domain.FulfillmentID) (*domain.Fulfillment, error) {
+	if !r.readOnly {
+		// Read the strategy joins after obtaining the row lock so they see a
+		// generation committed by a preceding writer.
+		var locked domain.FulfillmentID
+		err := r.DB.QueryRowContext(ctx, `SELECT id FROM fulfillments WHERE id = $1 FOR UPDATE`, string(id)).Scan(&locked)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, domain.ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	row := r.DB.QueryRowContext(ctx,
 		`SELECT `+fulfillmentColumnsJoined("f")+`
 		 FROM fulfillments f
@@ -90,20 +103,6 @@ func (r *FulfillmentRepo) Get(ctx context.Context, id domain.FulfillmentID) (*do
 		return nil, err
 	}
 	return domain.FulfillmentFromSnapshot(snap), nil
-}
-
-func (r *FulfillmentRepo) GetForUpdate(ctx context.Context, id domain.FulfillmentID) (*domain.Fulfillment, error) {
-	// Read the strategy joins after obtaining the row lock so they see a
-	// generation committed by a preceding writer.
-	var locked domain.FulfillmentID
-	err := r.DB.QueryRowContext(ctx, `SELECT id FROM fulfillments WHERE id = $1 FOR UPDATE`, string(id)).Scan(&locked)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, domain.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return r.Get(ctx, id)
 }
 
 func (r *FulfillmentRepo) GetDesired(ctx context.Context, id domain.FulfillmentID) (domain.DesiredRollout, error) {

@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"math/big"
+	"strings"
 	"time"
 
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
@@ -50,8 +52,8 @@ func Admit(ctx context.Context, tx *sql.Tx, d domain.Delivery) error {
 		return err
 	}
 	if existingID == s.ID && generation == s.Generation && operation == s.Operation {
-		// PostgreSQL JSONB can reorder object keys. Compare normalized
-		// payloads while preserving numeric precision.
+		// PostgreSQL JSONB can reorder object keys and rewrite numbers.
+		// Compare normalized payloads while preserving numeric precision.
 		a, err := normalizedJSON(manifests)
 		if err != nil {
 			return err
@@ -94,5 +96,46 @@ func normalizedJSON(raw []byte) ([]byte, error) {
 	if err := d.Decode(&value); err != nil {
 		return nil, err
 	}
-	return json.Marshal(value)
+	return json.Marshal(normalizeNumbers(value))
+}
+
+func normalizeNumbers(value any) any {
+	switch value := value.(type) {
+	case json.Number:
+		return normalizedNumber(value)
+	case []any:
+		for i, item := range value {
+			value[i] = normalizeNumbers(item)
+		}
+	case map[string]any:
+		for key, item := range value {
+			value[key] = normalizeNumbers(item)
+		}
+	}
+	return value
+}
+
+// normalizedNumber keeps a decimal's coefficient and exponent separate, so
+// even a large exponent needs space proportional to the input's length.
+func normalizedNumber(number json.Number) json.Number {
+	mantissa := string(number)
+	var exponent big.Int
+	if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
+		// The JSON decoder has already validated the exponent.
+		exponent.SetString(mantissa[i+1:], 10)
+		mantissa = mantissa[:i]
+	}
+	unsigned, negative := strings.CutPrefix(mantissa, "-")
+	whole, fraction, _ := strings.Cut(unsigned, ".")
+	digits := strings.TrimLeft(whole+fraction, "0")
+	if digits == "" {
+		return "0"
+	}
+	coefficient := strings.TrimRight(digits, "0")
+	// Account for the fractional digits and the trailing zeros factored out.
+	exponent.Add(&exponent, big.NewInt(int64(len(digits)-len(coefficient)-len(fraction))))
+	if negative {
+		coefficient = "-" + coefficient
+	}
+	return json.Number(coefficient + "e" + exponent.String())
 }

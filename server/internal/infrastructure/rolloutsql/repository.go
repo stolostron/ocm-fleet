@@ -111,7 +111,7 @@ func (r *Repository) Delete(ctx context.Context, id domain.RolloutID, version in
 	return r.Schedule.Delete(ctx, id)
 }
 
-func (r *Repository) Wake(ctx context.Context, id domain.RolloutID) error {
+func (r *Repository) Wake(ctx context.Context, id domain.RolloutID) (bool, error) {
 	return r.Schedule.Wake(ctx, id)
 }
 

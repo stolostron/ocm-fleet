@@ -23,9 +23,8 @@ type TargetRepository interface {
 // the version tables.
 type FulfillmentRepository interface {
 	Create(ctx context.Context, f *Fulfillment) error
+	// Get holds a write lock in write transactions before reading mutable desired inputs.
 	Get(ctx context.Context, id FulfillmentID) (*Fulfillment, error)
-	// GetForUpdate takes the write lock before reading mutable desired inputs.
-	GetForUpdate(ctx context.Context, id FulfillmentID) (*Fulfillment, error)
 	GetDesired(ctx context.Context, id FulfillmentID) (DesiredRollout, error)
 	Update(ctx context.Context, f *Fulfillment) error
 	Delete(ctx context.Context, id FulfillmentID) error
@@ -45,8 +44,8 @@ type RolloutRepository interface {
 	Update(ctx context.Context, r *Rollout, claim RolloutClaim) error
 	// Delete retires a loaded version and removes its scheduling obligation.
 	Delete(ctx context.Context, id RolloutID, version int64) error
-	// Wake schedules another turn. Missing or retired rollouts are a no-op.
-	Wake(ctx context.Context, id RolloutID) error
+	// Wake schedules another turn and reports whether it found a live schedule.
+	Wake(ctx context.Context, id RolloutID) (bool, error)
 	Release(ctx context.Context, claim RolloutClaim) error
 	// Owns identifies the turn engine even after completion or retirement.
 	Owns(ctx context.Context, id RolloutID) (bool, error)
@@ -83,8 +82,8 @@ type DeliveryRepository interface {
 	Admit(ctx context.Context, d Delivery) error
 	Get(ctx context.Context, id DeliveryID) (Delivery, error)
 	// GetForReport loads lifecycle state and the report's route without
-	// fetching immutable dispatch inputs. A durable report must wake the
-	// rollout before locking the delivery for update.
+	// fetching immutable dispatch inputs. A durable report attempts the
+	// wake before locking the delivery for update.
 	GetForReport(ctx context.Context, id DeliveryID, forUpdate bool) (Delivery, DeliveryReportOwner, error)
 	// SaveReport writes the delivery's outcome if its generation and prior
 	// state still match. Immutable dispatch inputs are untouched.

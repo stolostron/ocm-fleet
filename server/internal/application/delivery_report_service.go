@@ -251,7 +251,7 @@ func loadReportedDelivery(ctx context.Context, tx domain.Tx, id domain.DeliveryI
 	if owner == domain.DeliveryReportDurable {
 		// Take the schedule lock before the delivery lock, like a worker
 		// saving admissions. A rejected report rolls this wake back.
-		if err := tx.Rollouts().Wake(ctx, d.RolloutID()); err != nil {
+		if _, err := tx.Rollouts().Wake(ctx, d.RolloutID()); err != nil {
 			return d, owner, fmt.Errorf("wake rollout: %w", err)
 		}
 	}

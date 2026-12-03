@@ -85,7 +85,9 @@ func TestDurableFulfillmentUpgradesExistingRollouts(t *testing.T) {
 			require.Equal(t, completed.StatusReason(), f.delivery(failed.ID()).ResultMessage())
 			f.completed(completedDelivery.FulfillmentID(), completedDelivery.Generation())
 			f.write(func(tx domain.Tx) {
-				require.NoError(t, tx.Rollouts().Wake(f.ctx, completedDelivery.RolloutID()))
+				woke, err := tx.Rollouts().Wake(f.ctx, completedDelivery.RolloutID())
+				require.NoError(t, err)
+				require.True(t, woke)
 			})
 			f.turn()
 			f.noClaim()

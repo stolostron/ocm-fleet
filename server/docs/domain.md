@@ -60,8 +60,9 @@ requires external coordination does it belong in a service.
 
 Fulfillment owns desired strategies. Its stable Rollout owns executing inputs,
 admissions, and completion coverage. Delivery owns its own outcome. Workers
-claim Rollouts. An edit or report wakes a Rollout by key in the transaction
-that saves the change. [Aggregate design and Go examples](../../docs/design/architecture/rollout_aggregates.md)
+claim Rollouts. An edit commits its desired inputs and the wake of a live
+Rollout in the same transaction. A report commits its outcome and wakes the
+Rollout if it still has a schedule. [Aggregate design and Go examples](../../docs/design/architecture/rollout_aggregates.md)
 
 ### Self-enforcing invariants at each layer
 
