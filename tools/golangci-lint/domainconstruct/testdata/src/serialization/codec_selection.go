@@ -139,6 +139,30 @@ func EncodeAssertedMarshalerAfterInterfaceConversion(bad encodingvalues.Unsuppor
 	json.Marshal(box(payload).(json.Marshaler))
 }
 
+func EncodeAssertedAlternative(bad encodingvalues.Unsupported, choose bool) {
+	var payload any = "plain"
+	if choose {
+		payload = bad
+	}
+	if value, ok := payload.(json.Marshaler); ok {
+		json.Marshal(value) // want "encodingvalues.Unsupported does not declare json serialization"
+	}
+	if value, ok := payload.(json.Unmarshaler); ok {
+		json.Marshal(value)
+	}
+}
+
+func EncodeMergedEnvelopeField(bad encodingvalues.Unsupported, choose bool) {
+	type envelope struct{ Payload any }
+	value := envelope{Payload: "plain"}
+	if choose {
+		value = envelope{Payload: bad}
+	}
+	json.Marshal(value.Payload) // want "encodingvalues.Unsupported does not declare json serialization"
+	value = envelope{Payload: string(bad)}
+	json.Marshal(value.Payload)
+}
+
 func EncodeBoxedFieldOfArrayCopy(bad encodingvalues.Unsupported) {
 	type item struct{ Payload any }
 	type rows [2]item
@@ -526,6 +550,39 @@ func DecodeJSONMapKeys() {
 func EncodeBoxedFieldSelector(bad encodingvalues.Unsupported) {
 	json.Marshal((struct{ Payload any }{Payload: bad}).Payload) // want "does not declare json serialization"
 	json.Marshal((struct{ Payload any }{Payload: "ok"}).Payload)
+}
+
+func EncodeGuardedBoxedField(bad encodingvalues.Unsupported, chooseBad bool) {
+	envelope := struct{ Payload any }{Payload: 1}
+	if chooseBad {
+		envelope = struct{ Payload any }{Payload: bad}
+	}
+	if !chooseBad {
+		json.Marshal(envelope.Payload)
+	}
+	json.Marshal(envelope.Payload) // want "encodingvalues.Unsupported does not declare json serialization"
+}
+
+func EncodeGuardedStoredField(bad encodingvalues.Unsupported, chooseBad bool) {
+	envelope := struct{ Payload any }{Payload: 1}
+	if chooseBad {
+		envelope.Payload = bad
+	}
+	if !chooseBad {
+		json.Marshal(envelope.Payload)
+	}
+	json.Marshal(envelope.Payload) // want "encodingvalues.Unsupported does not declare json serialization"
+}
+
+func EncodeGuardedBox(bad encodingvalues.Unsupported, chooseBad bool) {
+	var payload any = 1
+	if chooseBad {
+		payload = bad
+	}
+	if !chooseBad {
+		json.Marshal(payload)
+	}
+	json.Marshal(payload) // want "encodingvalues.Unsupported does not declare json serialization"
 }
 
 type privateValue struct{ hidden encodingvalues.Unsupported }

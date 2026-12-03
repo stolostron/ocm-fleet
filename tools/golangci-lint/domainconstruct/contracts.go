@@ -79,6 +79,9 @@ type functionContract struct {
 	Errors        []errorRule
 	Sources       []resultSource
 	FailedSources []resultSource
+	Constructions []valueSource
+	DroppedGuards []resultGuard
+	AbsentOnError []int
 	Payloads      []payloadRule
 	Lengths       []resultLength
 	Effects       []parameterEffect
@@ -252,12 +255,15 @@ func (b *contractBuilder) inferContracts() {
 				}
 				fact.Payloads = payloads
 			}
-			if sources, failed := b.inferSources(object, syntax); len(sources)+len(failed) != 0 {
+			if summary := b.inferSources(object, syntax); !summary.empty() {
 				if fact == nil {
 					fact = new(functionContract)
 				}
-				fact.Sources = sources
-				fact.FailedSources = failed
+				fact.Sources = summary.successful
+				fact.FailedSources = summary.failed
+				fact.Constructions = summary.constructions
+				fact.DroppedGuards = summary.dropped
+				fact.AbsentOnError = summary.absentOnError
 			}
 			if lengths := b.inferLengths(object, syntax); len(lengths) != 0 {
 				if fact == nil {

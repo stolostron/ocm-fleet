@@ -67,7 +67,7 @@ func (c *zeroChecker) mutationIn(call *ssa.CallCommon, storage mutationTarget, p
 }
 
 func (c *zeroChecker) findMutation(call *ssa.CallCommon, storage mutationTarget, point flowPoint) mutationKind {
-	if _, global := storage.root.(*ssa.Global); global {
+	if _, global := storage.root.(*ssa.Global); global || c.writesThroughPublication(call, storage, point) {
 		return mutationUnknown
 	}
 	seen := make(map[ssa.Value]bool)
@@ -106,6 +106,94 @@ func (c *zeroChecker) findMutation(call *ssa.CallCommon, storage mutationTarget,
 		}
 	}
 	return kind
+}
+
+func (c *zeroChecker) writesThroughPublication(call *ssa.CallCommon, storage mutationTarget, before flowPoint) bool {
+	sites := c.publications[storage.root]
+	if len(sites) == 0 {
+		return false
+	}
+	writes := c.globalIndirectWrites[call.StaticCallee()]
+	if len(writes) == 0 {
+		return false
+	}
+	for _, site := range sites {
+		if !c.work.take() {
+			return false
+		}
+		if site.global.root == nil || !site.storage.overlapsTarget(storage) {
+			continue
+		}
+		for _, write := range writes {
+			if !c.work.take() {
+				return false
+			}
+			if !sameStorage(write.slot, site.global) {
+				continue
+			}
+			if target, known := site.publishedWrite(write); known && target.overlapsTarget(storage) && c.publicationReachesCall(site, before) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *zeroChecker) publicationReachesCall(site slotPublication, before flowPoint) bool {
+	if !c.publicationMayPrecede(site, before) {
+		return false
+	}
+	// A write on the dominator chain after the publication replaces its slot
+	// on every incoming path. Conditional replacements leave the route possible.
+	for block := before.block; block != nil && site.point.block.Dominates(block); block = block.Idom() {
+		start, end := 0, len(block.Instrs)
+		if block == before.block {
+			end = before.index
+		}
+		if block == site.point.block {
+			start = site.point.index + 1
+		}
+		for index := start; index < end; index++ {
+			if !c.work.take() {
+				return false
+			}
+			if store, ok := block.Instrs[index].(*ssa.Store); ok {
+				if slot, direct := directGlobalSlot(store.Addr); direct && slot.root == site.global.root &&
+					pathPrefix(site.global.path, slot.path) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// Translate the callee's indexes in the published view to its backing array.
+func (site slotPublication) publishedWrite(write globalIndirectWrite) (mutationTarget, bool) {
+	view := site.storage
+	if view.elements == nil {
+		view.path = append(slices.Clone(view.path), write.path...)
+		view.elements = write.elements
+		return view, true
+	}
+	if site.dynamicStart {
+		return view, true
+	}
+	if write.elements != nil {
+		start := view.elements.start + write.elements.start
+		end := minEnd(view.elements.end, endFromCount(view.elements.start, write.elements.end))
+		view.elements = &elementRange{start, end}
+		return view, end < 0 || start < end
+	}
+	if write.path[0] < 0 {
+		return view, true
+	}
+	index := view.elements.start + int64(write.path[0])
+	if view.elements.end >= 0 && index >= view.elements.end {
+		return mutationTarget{}, false
+	}
+	path := append(slices.Clone(view.path), int(index))
+	return mutationTarget{address: address{view.root, append(path, write.path[1:]...)}}, true
 }
 
 func exactMethodReceiver(call *ssa.CallCommon, argument ssa.Value) bool {
@@ -324,7 +412,8 @@ func (c *zeroChecker) mapEntriesMayReference(mapping ssa.Value, key ssa.Value, s
 
 // Follow values sent to a directly resolved local channel before the receive,
 // including references passed to a helper together with that channel.
-// The retrieved value retains that reference at its later use.
+// The retrieved value retains that reference at its later use. Several sends
+// on the same channel are all candidates without modeling FIFO or scheduling.
 func (c *zeroChecker) receiveMayReference(value ssa.Value, receive ssa.Instruction, storage mutationTarget, use flowPoint, seen map[ssa.Value]bool) bool {
 	for {
 		alias, ok := value.(*ssa.ChangeType)
@@ -511,6 +600,8 @@ func (c *zeroChecker) collectionMayReferenceAt(view collectionView, storage muta
 	seen[visit] = true
 	// A failed reachability search stays failed for this query. Removing it on
 	// return would revisit every path through a sequence of control-flow joins.
+	// Dynamic indexes leave possible writes in the backing range. A fixed slot
+	// still keeps its latest visible write, even when the view has a dynamic start.
 	written := make(map[string]bool)
 	for index := point.index - 1; index >= 0; index-- {
 		if !c.work.take() {
@@ -633,6 +724,16 @@ func (storage mutationTarget) overlaps(target address) bool {
 	if storage.elements != nil && len(target.path) > len(storage.path) {
 		index := int64(target.path[len(storage.path)])
 		return index < 0 || index >= storage.elements.start && (storage.elements.end < 0 || index < storage.elements.end)
+	}
+	return true
+}
+
+func (storage mutationTarget) overlapsTarget(target mutationTarget) bool {
+	if !storage.overlaps(target.address) || !target.overlaps(storage.address) {
+		return false
+	}
+	if storage.elements != nil && target.elements != nil && sameStorage(storage.address, target.address) {
+		return rangesOverlap(storage.elements.start, storage.elements.end, target.elements.start, target.elements.end)
 	}
 	return true
 }

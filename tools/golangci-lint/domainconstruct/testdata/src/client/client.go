@@ -4,6 +4,23 @@ import renamed "values"
 
 type LocalID = renamed.ID
 
+func GenericHandoffs(raw string, id renamed.ID, out chan<- renamed.ID, consume func(renamed.ID)) {
+	renamed.SendAs(raw, out)          // want "construct values.ID through NewID or RestoreID"
+	renamed.RelaySendAs(raw, out)     // want "construct values.ID through NewID or RestoreID"
+	renamed.ConsumeAs(raw, consume)   // want "construct values.ID through NewID or RestoreID"
+	_ = renamed.DiscardField[LocalID](raw) // want "construct values.ID through NewID or RestoreID"
+	_ = renamed.SendAndReturn(raw, out)    // want "construct values.ID through NewID or RestoreID"
+	renamed.SendAs(raw, make(chan string, 1))
+	renamed.RelaySendAs(raw, make(chan string, 1))
+	renamed.SendTyped(id, out)
+	renamed.SendZero(out)
+}
+
+func GenericConstructorIdentity(raw string) {
+	_ = (renamed.MakerAlias{}).Build(raw)
+	_ = (renamed.OtherMaker[renamed.AliasBuilt]{}).Build(raw) // want "construct values.AliasBuilt through MakerAlias.Build"
+}
+
 func Check(raw string, id renamed.ID, count renamed.Count, ref renamed.Ref) {
 	_, _ = renamed.NewID(raw)
 	_ = renamed.RestoreID(raw)

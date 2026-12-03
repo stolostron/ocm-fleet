@@ -24,28 +24,29 @@ var ZeroAnalyzer = &analysis.Analyzer{
 }
 
 type zeroChecker struct {
-	pass             *analysis.Pass
-	policies         policySet
-	contracts        *contractSet
-	contexts         map[*ssa.BasicBlock]flowContext
-	equalities       map[*ssa.Function][]*ssa.BinOp
-	errorMerges      map[*ssa.Function][]*ssa.Phi
-	mutations        map[mutationQuery]mutationKind
-	reads            map[ssa.Value]storageRead
-	stores           map[ssa.Value][]storageWrite
-	publications     map[ssa.Value][]slotPublication
-	collectionWrites map[ssa.Value][]mutationTarget
-	zeroStorage      map[valueVisit]bool
-	zeroTypes        map[zeroTypeVisit]*zeroProblem
-	jsonShape        jsonFieldCache
-	reported         map[zeroReport]bool
-	interesting      map[types.Type]bool
-	locating         map[ssa.Value]bool
-	returns          map[token.Pos]bool
-	comparisons      map[token.Pos]bool
-	expressions      map[token.Pos]sourceExpression
-	deferred         map[*ssa.Function][]*ssa.Defer
-	work             *workBudget
+	pass                 *analysis.Pass
+	policies             policySet
+	contracts            *contractSet
+	contexts             map[*ssa.BasicBlock]flowContext
+	equalities           map[*ssa.Function][]*ssa.BinOp
+	errorMerges          map[*ssa.Function][]*ssa.Phi
+	mutations            map[mutationQuery]mutationKind
+	reads                map[ssa.Value]storageRead
+	stores               map[ssa.Value][]storageWrite
+	publications         map[ssa.Value][]slotPublication
+	globalIndirectWrites map[*ssa.Function][]globalIndirectWrite
+	collectionWrites     map[ssa.Value][]mutationTarget
+	zeroStorage          map[valueVisit]bool
+	zeroTypes            map[zeroTypeVisit]*zeroProblem
+	jsonShape            jsonFieldCache
+	reported             map[zeroReport]bool
+	interesting          map[types.Type]bool
+	locating             map[ssa.Value]bool
+	returns              map[token.Pos]bool
+	comparisons          map[token.Pos]bool
+	expressions          map[token.Pos]sourceExpression
+	deferred             map[*ssa.Function][]*ssa.Defer
+	work                 *workBudget
 }
 
 type zeroTypeVisit struct {
@@ -348,6 +349,21 @@ func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint
 	check(call.Value, "receiver", -1)
 	for index, argument := range call.Args {
 		check(argument, "argument", index)
+	}
+	if value, ok := instruction.(*ssa.Call); ok {
+		c.checkDroppedGuards(value, point)
+	}
+}
+
+func (c *zeroChecker) checkDroppedGuards(call *ssa.Call, point flowPoint) {
+	if fact := c.callContract(&call.Call); fact != nil {
+		for _, guard := range fact.DroppedGuards {
+			result := call.Call.Signature().Results().At(guard.Result)
+			if problem := c.failedResultProblem(result.Type(), guard.Reason, wholeValue, make(map[types.Type]valueUse)); problem != nil {
+				use := zeroUse{pos: instructionPosition(call, point), argument: guard.Result}
+				c.report(use, problem, "call", call)
+			}
+		}
 	}
 }
 

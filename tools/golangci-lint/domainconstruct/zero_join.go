@@ -44,7 +44,7 @@ func (c *zeroChecker) collectionElementsTruth(view collectionView, point flowPoi
 		instruction := point.block.Instrs[index]
 		if !checkedSharing && storageHandoff(instruction) {
 			storage := mutationTarget{view.storage, &elementRange{view.start, view.end}}
-			if c.storageSharedBefore(storage, flowPoint{point.block, index + 1}) {
+			if c.storageAffectedByHandoff(storage, flowPoint{point.block, index + 1}) {
 				return unknown
 			}
 			checkedSharing = true

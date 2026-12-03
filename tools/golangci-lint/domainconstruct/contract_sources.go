@@ -50,9 +50,12 @@ type sourceLength struct {
 }
 
 type sourceState struct {
-	values   map[*types.Var]valueSource
-	errors   nilnessEnv
-	failures map[*types.Var]failedBinding
+	values     map[*types.Var]valueSource
+	errors     nilnessEnv
+	failures   map[*types.Var]failedBinding
+	guards     map[*types.Var]sourceGuards
+	statuses   map[*types.Var]sourceGuard
+	guardFacts map[sourceGuard]truth
 }
 
 type failedBinding struct {
@@ -61,7 +64,10 @@ type failedBinding struct {
 }
 
 func (state sourceState) clone() sourceState {
-	return sourceState{maps.Clone(state.values), maps.Clone(state.errors), maps.Clone(state.failures)}
+	return sourceState{
+		values: maps.Clone(state.values), errors: maps.Clone(state.errors), failures: maps.Clone(state.failures),
+		guards: maps.Clone(state.guards), statuses: maps.Clone(state.statuses), guardFacts: maps.Clone(state.guardFacts),
+	}
 }
 
 func (state sourceState) boundValue(variable *types.Var) valueSource {
@@ -72,23 +78,50 @@ func (state sourceState) boundValue(variable *types.Var) valueSource {
 }
 
 type sourceEvaluator struct {
-	builder   *contractBuilder
-	object    *types.Func
-	signature *types.Signature
-	returns   []sourceReturn
-	complete  bool
-	work      workBudget
+	builder       *contractBuilder
+	object        *types.Func
+	signature     *types.Signature
+	returns       []sourceReturn
+	dropped       []resultGuard
+	constructions []valueSource
+	complete      bool
+	work          workBudget
 }
 
 type sourceReturn struct {
 	values     []valueSource
 	successful bool
+	mayFail    bool
 }
 
-func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.FuncDecl) (successful, failed []resultSource) {
+type sourceSummary struct {
+	successful, failed []resultSource
+	dropped            []resultGuard
+	absentOnError      []int
+	constructions      []valueSource
+}
+
+func (summary sourceSummary) empty() bool {
+	return len(summary.successful)+len(summary.failed)+len(summary.dropped)+len(summary.absentOnError)+len(summary.constructions) == 0
+}
+
+func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.FuncDecl) sourceSummary {
 	signature := object.Type().(*types.Signature)
-	if signature.TypeParams().Len() == 0 && signature.RecvTypeParams().Len() == 0 {
-		return nil, nil
+	generic := signature.TypeParams().Len() != 0 || signature.RecvTypeParams().Len() != 0
+	hasErrorResult := errorResult(signature) >= 0
+	if !generic {
+		optionalResult := false
+		if hasErrorResult {
+			for result := range signature.Results().Variables() {
+				if optionalPayload(result.Type()) != nil {
+					optionalResult = true
+					break
+				}
+			}
+		}
+		if !optionalResult {
+			return sourceSummary{}
+		}
 	}
 	e := sourceEvaluator{builder: b, object: object, signature: signature, complete: true, work: maxInferenceWork}
 	state := sourceState{values: make(map[*types.Var]valueSource), errors: make(nilnessEnv)}
@@ -103,11 +136,19 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 		state.errors[result] = isZero
 	}
 	remaining := e.block(declaration.Body.List, []sourceState{state})
+	constructions := sourceSummary{constructions: e.constructions}
 	if !e.complete || len(remaining) != 0 || len(e.returns) == 0 {
-		return nil, nil
+		return constructions
 	}
-	hasErrorResult := errorResult(signature) >= 0
+	summary := constructions
+	summary.dropped = e.dropped
 	for index := range signature.Results().Len() {
+		if hasErrorResult && optionalPayload(signature.Results().At(index).Type()) != nil && e.optionalAbsentOnError(index) {
+			summary.absentOnError = append(summary.absentOnError, index)
+		}
+		if !generic {
+			continue
+		}
 		errorSlot := isErrorType(signature.Results().At(index).Type())
 		var accepted, rejected []valueSource
 		for _, returned := range e.returns {
@@ -115,7 +156,7 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 			// Fact comparison and export consume the expanded representation.
 			value := returned.values[index]
 			if !sourceFits(value, 0, &e.work) {
-				return nil, nil
+				return constructions
 			}
 			if returned.successful && !errorSlot {
 				accepted = append(accepted, value)
@@ -126,16 +167,32 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 			}
 		}
 		var complete bool
-		successful, complete = recordResultSource(successful, index, accepted, &e.work)
+		summary.successful, complete = recordResultSource(summary.successful, index, accepted, &e.work)
 		if !complete {
-			return nil, nil
+			return constructions
 		}
-		failed, complete = recordResultSource(failed, index, rejected, &e.work)
+		summary.failed, complete = recordResultSource(summary.failed, index, rejected, &e.work)
 		if !complete {
-			return nil, nil
+			return constructions
 		}
 	}
-	return successful, failed
+	return summary
+}
+
+func (e *sourceEvaluator) optionalAbsentOnError(index int) bool {
+	failed := false
+	for _, result := range e.returns {
+		if !result.mayFail {
+			continue
+		}
+		failed = true
+		value := result.values[index]
+		// The shared Optional's zero and an unset presence field are inert.
+		if value.Kind != sourceZero && (value.Kind != sourceFields || len(value.Values) != 2 || value.Values[1].Kind != sourceZero) {
+			return false
+		}
+	}
+	return failed
 }
 
 func recordResultSource(results []resultSource, index int, alternatives []valueSource, work *workBudget) ([]resultSource, bool) {
@@ -227,11 +284,13 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		if condition != isZero {
 			branch := state.clone()
 			nilness.refine(statement.Cond, notZero, branch.errors)
+			e.refineGuardFacts(&branch)
 			next = append(next, e.block(statement.Body.List, []sourceState{branch})...)
 		}
 		if condition != notZero {
 			branch := state.clone()
 			nilness.refine(statement.Cond, isZero, branch.errors)
+			e.refineGuardFacts(&branch)
 			if statement.Else != nil {
 				next = append(next, e.statement(statement.Else, branch)...)
 			} else {
@@ -240,9 +299,9 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}
 		return next
 	case *ast.AssignStmt:
-		bound, failure := e.callWithBoundError(statement.Rhs, len(statement.Lhs), func(index int) ast.Expr {
-			return statement.Lhs[index]
-		}, state)
+		targetAt := func(index int) ast.Expr { return statement.Lhs[index] }
+		guards := e.assignedGuards(statement.Rhs, len(statement.Lhs), targetAt, state)
+		bound, failure := e.callWithBoundError(statement.Rhs, len(statement.Lhs), targetAt, state)
 		values := make([]valueSource, len(statement.Lhs))
 		for index := range values {
 			values[index], _ = e.assignedSource(statement.Rhs, len(values), index, bound, failure, state)
@@ -257,6 +316,8 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 				continue
 			}
 			e.forgetFailureOnAssignment(variable, state)
+			delete(state.guards, variable)
+			delete(state.statuses, variable)
 			if statement.Tok == token.DEFINE || statement.Tok == token.ASSIGN {
 				state.values[variable] = values[index]
 			} else {
@@ -266,6 +327,7 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		nilness.statement(statement, state.errors)
 		e.complete = e.complete && nilness.complete
 		e.trackFailure(&state, statement.Lhs[0], failure)
+		state.bindGuards(guards)
 	case *ast.DeclStmt:
 		declaration, ok := statement.Decl.(*ast.GenDecl)
 		if !ok || declaration.Tok != token.VAR {
@@ -274,6 +336,7 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}
 		for _, spec := range declaration.Specs {
 			spec := spec.(*ast.ValueSpec)
+			guards := e.assignedGuards(spec.Values, len(spec.Names), func(index int) ast.Expr { return spec.Names[index] }, state)
 			bound, failure := e.callWithBoundError(spec.Values, len(spec.Names), func(index int) ast.Expr {
 				return spec.Names[index]
 			}, state)
@@ -288,6 +351,7 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 				state.values[variable] = value
 			}
 			e.trackFailure(&state, spec.Names[0], failure)
+			state.bindGuards(guards)
 		}
 		nilness.statement(statement, state.errors)
 		e.complete = e.complete && nilness.complete
@@ -297,6 +361,9 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 				return nil
 			}
 		}
+		e.expression(statement.X, state)
+	case *ast.SendStmt:
+		e.expression(statement.Value, state)
 	case *ast.EmptyStmt:
 	default:
 		e.complete = false
@@ -320,9 +387,7 @@ func (e *sourceEvaluator) assignedSource(expressions []ast.Expr, count, index in
 
 // Bind the error of a tuple call when it is discarded or stored alongside a
 // single value with a known failure source.
-// A wrapper around (T, bool, error) can lose an absent zero while forwarding a
-// nil error. Preserve the presence and error associations independently to
-// cover that case.
+// Declared presence calls keep their independent result guards separately.
 func (e *sourceEvaluator) callWithBoundError(values []ast.Expr, bindings int, target func(int) ast.Expr, state sourceState) (*ast.CallExpr, failedBinding) {
 	if len(values) != 1 || bindings < 2 {
 		return nil, failedBinding{}
@@ -332,6 +397,10 @@ func (e *sourceEvaluator) callWithBoundError(values []ast.Expr, bindings int, ta
 		return nil, failedBinding{}
 	}
 	info := e.builder.pass.TypesInfo
+	function, _ := expressionObject(info, call.Fun).(*types.Func)
+	if e.builder.set.hasPresence(function) {
+		return nil, failedBinding{}
+	}
 	signature, ok := info.TypeOf(call.Fun).Underlying().(*types.Signature)
 	if !ok {
 		return nil, failedBinding{}
@@ -462,6 +531,9 @@ func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceSt
 		if status && (presence && actual == isZero || !presence && actual == notZero) {
 			returned.successful = false
 		}
+		if status && !presence && actual != isZero {
+			returned.mayFail = true
+		}
 		var failureSource valueSource
 		if call != nil {
 			// Forwarding an error as data, such as any, can hide the failure
@@ -483,9 +555,12 @@ func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceSt
 			forwarded[index] = failureSource
 		}
 	}
+	if returned.successful {
+		e.recordDroppedGuards(statement, state)
+	}
 	e.returns = append(e.returns, returned)
 	if forwarded != nil {
-		e.returns = append(e.returns, sourceReturn{values: forwarded})
+		e.returns = append(e.returns, sourceReturn{values: forwarded, mayFail: returned.mayFail})
 	}
 }
 
@@ -571,6 +646,7 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 			source := valueSource{Kind: sourceFields, Values: fields}
 			if parameter != 0 && !zeroCompositeContents(info, expression) {
 				source.ConstructionType = parameter
+				e.recordConstruction(target, valueSource{Kind: sourceFields, ConstructionType: parameter})
 			}
 			return source
 		}
@@ -636,11 +712,23 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 			source = e.expression(call.Args[0], state)
 		}
 		structure, structTarget := target.Underlying().(*types.Struct)
-		return valueSource{
+		conversion := valueSource{
 			Kind:             sourceConversion,
 			Values:           []valueSource{source},
 			ConstructionType: declaredTypeParameter(target, e.signature),
 			PreservesFields:  structTarget && types.IdenticalIgnoreTags(structure, operand.Underlying()),
+		}
+		e.recordConstruction(target, conversion)
+		return conversion
+	}
+	for _, argument := range call.Args {
+		switch argument := ast.Unparen(argument).(type) {
+		case *ast.CallExpr:
+			if e.builder.pass.TypesInfo.Types[argument.Fun].IsType() {
+				e.expression(argument, state)
+			}
+		case *ast.CompositeLit:
+			e.expression(argument, state)
 		}
 	}
 	if builtin, ok := expressionObject(e.builder.pass.TypesInfo, call.Fun).(*types.Builtin); ok {
@@ -671,45 +759,87 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 			}
 		}
 	}
-	return e.inferredSource(call, result, state, false)
+	if fact := e.calledSourceContract(call); fact != nil {
+		for _, construction := range fact.Constructions {
+			target := calledTypeArgument(e.builder.pass.TypesInfo, call, construction.ConstructionType)
+			if declaredTypeParameter(target, e.signature) != 0 {
+				e.recordConstruction(target, e.substituteCallSource(call, construction, state))
+			}
+		}
+		return e.sourceFromResults(call, result, state, fact.Sources)
+	}
+	return valueSource{}
+}
+
+// Keep direct constructions even when projection discards the converted
+// value or the helper supplies it to a send or a call with no result.
+func (e *sourceEvaluator) recordConstruction(target types.Type, construction valueSource) {
+	const maxConstructions = 16
+	if construction.ConstructionType == 0 || len(e.constructions) >= maxConstructions || !types.Identical(target, exactOperandType(target)) {
+		return
+	}
+	if construction.Kind == sourceConversion {
+		argument := construction.Values[0]
+		if argument.Kind != sourceParameter && argument.Kind != sourceZero {
+			argument = valueSource{}
+		}
+		construction.Values = []valueSource{argument}
+	}
+	if !slices.ContainsFunc(e.constructions, func(prior valueSource) bool { return reflect.DeepEqual(prior, construction) }) {
+		e.constructions = append(e.constructions, construction)
+	}
 }
 
 func (e *sourceEvaluator) inferredSource(call *ast.CallExpr, result int, state sourceState, failed bool) valueSource {
-	if function, ok := expressionObject(e.builder.pass.TypesInfo, call.Fun).(*types.Func); ok && function.Origin() != e.object {
-		if fact := e.builder.function(function); fact != nil {
-			sources := fact.Sources
-			if failed {
-				sources = fact.FailedSources
-			}
-			for _, source := range sources {
-				if source.Result == result {
-					arguments := make(map[int]valueSource)
-					bound, complete := substituteSource(source.Value, func(parameter int) valueSource {
-						if value, evaluated := arguments[parameter]; evaluated {
-							return value
-						}
-						var value valueSource
-						if argument := callParameter(e.builder.pass.TypesInfo, call, parameter); argument.expression != nil {
-							if argument.result < 0 {
-								value = e.expression(argument.expression, state)
-							} else if spread, ok := ast.Unparen(argument.expression).(*ast.CallExpr); ok {
-								// Substitution sees each forwarded operand independently of its status.
-								value = e.boundCallSource(spread, argument.result, state, true)
-							}
-							value = projectSource(value, argument.projection)
-						}
-						arguments[parameter] = value
-						return value
-					}, func(index int) int {
-						return declaredTypeParameter(calledTypeArgument(e.builder.pass.TypesInfo, call, index), e.signature)
-					}, 0, &e.work)
-					e.complete = e.complete && complete
-					return bound
-				}
-			}
+	if fact := e.calledSourceContract(call); fact != nil {
+		sources := fact.Sources
+		if failed {
+			sources = fact.FailedSources
+		}
+		return e.sourceFromResults(call, result, state, sources)
+	}
+	return valueSource{}
+}
+
+func (e *sourceEvaluator) sourceFromResults(call *ast.CallExpr, result int, state sourceState, sources []resultSource) valueSource {
+	for _, source := range sources {
+		if source.Result == result {
+			return e.substituteCallSource(call, source.Value, state)
 		}
 	}
 	return valueSource{}
+}
+
+func (e *sourceEvaluator) calledSourceContract(call *ast.CallExpr) *functionContract {
+	if function, ok := expressionObject(e.builder.pass.TypesInfo, call.Fun).(*types.Func); ok && function.Origin() != e.object {
+		return e.builder.function(function)
+	}
+	return nil
+}
+
+func (e *sourceEvaluator) substituteCallSource(call *ast.CallExpr, source valueSource, state sourceState) valueSource {
+	arguments := make(map[int]valueSource)
+	bound, complete := substituteSource(source, func(parameter int) valueSource {
+		if value, evaluated := arguments[parameter]; evaluated {
+			return value
+		}
+		var value valueSource
+		if argument := callParameter(e.builder.pass.TypesInfo, call, parameter); argument.expression != nil {
+			if argument.result < 0 {
+				value = e.expression(argument.expression, state)
+			} else if spread, ok := ast.Unparen(argument.expression).(*ast.CallExpr); ok {
+				// Substitution sees each forwarded operand independently of its status.
+				value = e.boundCallSource(spread, argument.result, state, true)
+			}
+			value = projectSource(value, argument.projection)
+		}
+		arguments[parameter] = value
+		return value
+	}, func(index int) int {
+		return declaredTypeParameter(calledTypeArgument(e.builder.pass.TypesInfo, call, index), e.signature)
+	}, 0, &e.work)
+	e.complete = e.complete && complete
+	return bound
 }
 
 func (e *sourceEvaluator) dereference(source valueSource) valueSource {

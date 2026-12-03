@@ -110,6 +110,36 @@ func UncheckedError(value opt.Optional[optionalvalues.ID], err error) {
 	}
 }
 
+func ForwardAbsentFailure(valid optionalvalues.ID, err error) opt.Optional[optionalvalues.ID] {
+	value, _ := optionalOrAbsent(valid, err)
+	return value
+}
+
+func UseAbsentFailureWithoutPresence(valid optionalvalues.ID, err error) {
+	value, _ := optionalOrAbsent(valid, err)
+	id, _ := value.Get()
+	optionalvalues.Use(id) // want "reason: unchecked-presence"
+}
+
+func ForwardPresentFailure(valid optionalvalues.ID, err error) opt.Optional[optionalvalues.ID] {
+	value, _ := optionalOnFailure(valid, err)
+	return value // want "reason: unchecked-error"
+}
+
+func optionalOrAbsent(valid optionalvalues.ID, err error) (opt.Optional[optionalvalues.ID], error) {
+	if err != nil {
+		return opt.Optional[optionalvalues.ID]{}, err
+	}
+	return opt.Some(valid), nil
+}
+
+func optionalOnFailure(valid optionalvalues.ID, err error) (opt.Optional[optionalvalues.ID], error) {
+	if err != nil {
+		return opt.Some(optionalvalues.ID("")), err // want "reason: zero-value"
+	}
+	return opt.Some(valid), nil
+}
+
 func FalseBranch(value opt.Optional[optionalvalues.ID]) {
 	id, ok := value.Get()
 	if !ok {

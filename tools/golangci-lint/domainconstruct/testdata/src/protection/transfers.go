@@ -2,6 +2,45 @@ package protection
 
 import "maps"
 
+type wireRecord Record
+
+var retainedItems []int
+
+type itemCache struct{ items []int }
+
+var retainedCache itemCache
+
+func ExposePrivateSlice(record Record, channel chan<- []int, callback func([]int)) {
+	retainedItems = record.items // want "(?s)domainconstruct.mutable-exposure.*operation: assignment"
+	channel <- record.items     // want "(?s)domainconstruct.mutable-exposure.*operation: send"
+	callback(record.items)      // want "(?s)domainconstruct.mutable-exposure.*operation: argument"
+	retainItems(record.items)   // want "(?s)domainconstruct.mutable-exposure.*operation: argument"
+	_ = readItems(record.items)
+	callback(append([]int(nil), record.items...))
+}
+
+func ExposePrivateSliceInStore(record Record, caller *itemCache, callerMap map[string][]int, local itemCache) {
+	retainedCache.items = record.items // want "(?s)domainconstruct.mutable-exposure.*operation: assignment"
+	caller.items = record.items        // want "(?s)domainconstruct.mutable-exposure.*operation: assignment"
+	callerMap["items"] = record.items  // want "(?s)domainconstruct.mutable-exposure.*operation: assignment"
+	saveCacheItems(record.items)       // want "(?s)domainconstruct.mutable-exposure.*operation: argument"
+	local.items = record.items
+	retainedCache.items = append([]int(nil), local.items...)
+	caller.items = append([]int(nil), record.items...)
+	callerMap["copied"] = append([]int(nil), record.items...)
+}
+
+func saveCacheItems(items []int) { retainedCache.items = items }
+
+func ExposeConvertedMap(record Record) map[int]int {
+	return wireRecord(record).keys // want "(?s)domainconstruct.mutable-exposure.*operation: return"
+}
+
+func CopyConvertedScalar(record Record) int { return wireRecord(record).number }
+
+func retainItems(items []int) { retainedItems = items }
+func readItems(items []int) int { return len(items) }
+
 func SendProtected(out chan<- Record, raw struct {
 	number int
 	array  [1]int

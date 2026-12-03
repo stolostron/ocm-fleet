@@ -14,6 +14,8 @@ This is the monorepo for OCM Fleet, an experimental Open Cluster Management vari
 
 OCM Fleet’s resource manager owns APIs, authorization, persistence, and orchestration. Fulfillments combine manifest, placement, and rollout strategies. Addons provide domain-specific behavior; fleetlets provide shared connectivity and delivery checks. CLI and web clients share a common core and extension mechanism.
 
+For domain linter changes and reviews, use the [domain flow analysis scope](tools/golangci-lint/README.md#domain-flow-analysis-scope) to decide which patterns require a precise finding and where to stop a proof.
+
 Consult these for design tasks, or when a specific reference is needed for changes in that subsystem. Paths below are relative to `docs/design/`.
 
 - `glossary.md`: Component names and architectural boundaries

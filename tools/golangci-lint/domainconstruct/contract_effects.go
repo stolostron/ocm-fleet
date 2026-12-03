@@ -191,7 +191,14 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 }
 
 func (b *contractBuilder) packageStorage(target ast.Expr) bool {
-	info := b.pass.TypesInfo
+	return packageVariable(storageRootVariable(b.pass.TypesInfo, target))
+}
+
+func packageVariable(variable *types.Var) bool {
+	return variable != nil && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+}
+
+func storageRootVariable(info *types.Info, target ast.Expr) *types.Var {
 	for {
 		var object types.Object
 		switch targetExpr := ast.Unparen(target).(type) {
@@ -213,10 +220,10 @@ func (b *contractBuilder) packageStorage(target ast.Expr) bool {
 			target = targetExpr.X
 			continue
 		default:
-			return false
+			return nil
 		}
-		variable, ok := object.(*types.Var)
-		return ok && variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+		variable, _ := object.(*types.Var)
+		return variable
 	}
 }
 

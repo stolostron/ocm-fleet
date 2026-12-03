@@ -68,6 +68,46 @@ func assignBeforeSliceRange(target *string, values []int) {
 	}
 }
 
+func ReadPublishedAfterSignal(raw string, done <-chan struct{}, valid ID) ID {
+	iteratorTarget = &raw
+	if raw == "" {
+		return valid
+	}
+	<-done
+	return ID(raw)
+}
+
+func ReadAssignedBorrowedAfterSignal(out *ID, valid ID, done <-chan bool) ID {
+	*out = valid
+	<-done
+	return *out
+}
+
+func ReadAssignedBorrowedAfterVisibleHandoff(out *ID, valid ID, work chan<- *ID, done <-chan bool) ID {
+	*out = valid
+	work <- out
+	<-done
+	return *out // want "(?s)certainty: possible; reason: input-may-be-zero.*operation: return"
+}
+
+func ReadAssignedBorrowedAfterDisjointHandoff(out *ID, valid ID, work chan<- *ID, done <-chan bool) ID {
+	*out = valid
+	other := valid
+	work <- &other
+	<-done
+	return *out
+}
+
+func ReadAssignedAfterPrivateQueueAndSignal(valid ID, done <-chan bool) ID {
+	values := [1]ID{valid}
+	queue := make(chan *ID, 1)
+	queue <- &values[0]
+	_ = <-queue
+	values[0] = valid
+	<-done
+	return values[0]
+}
+
 func ReadSharedAfterOnce(valid ID) ID {
 	raw := "ready"
 	var ready atomic.Bool
@@ -350,7 +390,7 @@ func FillAfterPublishingCall(valid ID, writes chan<- int, ack <-chan struct{}) [
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 var publishedMap = make(map[int][]ID)
@@ -363,7 +403,7 @@ func FillAfterMapPublication(valid ID, writes chan<- int, ack <-chan struct{}) [
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 var publishedSlices = make([][]ID, 1)
@@ -376,7 +416,7 @@ func FillAfterGlobalSliceStore(valid ID, writes chan<- int, ack <-chan struct{})
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 type fillState struct{ values []ID }
@@ -389,7 +429,7 @@ func FillAfterBorrowedPointerStore(slot **fillState, valid ID, writes chan<- int
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 func FillAfterAssertedBorrowedStore(slot any, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
@@ -400,7 +440,7 @@ func FillAfterAssertedBorrowedStore(slot any, valid ID, writes chan<- int, ack <
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 func FillAfterCheckedAssertedBorrowedStore(slot any, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
@@ -415,7 +455,7 @@ func FillAfterCheckedAssertedBorrowedStore(slot any, valid ID, writes chan<- int
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 func FillAfterAssertedPrivateStore(valid ID, writes chan<- int, ack <-chan struct{}) []ID {
@@ -439,7 +479,7 @@ func FillAfterBorrowedMapPublication(shared map[int][]ID, valid ID, writes chan<
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 type mapFillState struct{ targets map[int][]ID }
@@ -452,7 +492,7 @@ func FillAfterBorrowedMapFieldPublication(shared mapFillState, valid ID, writes 
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 func FillAfterPrivateMapFieldInsertion(valid ID, writes chan<- int, ack <-chan struct{}) []ID {
@@ -491,7 +531,7 @@ func FillAfterSelectedMapPublication(share bool, valid ID, writes chan<- int, ac
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 func FillAfterSelectedPrivateMap(second bool, valid ID, writes chan<- int, ack <-chan struct{}) []ID {
@@ -529,7 +569,7 @@ func FillAfterBorrowedMapKeyPublication(shared map[*ID]bool, valid ID, writes ch
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 func FillAfterPrivateMapKeyInsertion(valid ID, writes chan<- int, ack <-chan struct{}) []ID {
@@ -689,7 +729,7 @@ func IteratorAfterHandoffReset(values iter.Seq[ID], work chan<- *bool, ack <-cha
 		id, found = value, true
 	}
 	if found {
-		use(id) // want "argument may be an empty zeroflow.ID"
+		use(id)
 	}
 }
 

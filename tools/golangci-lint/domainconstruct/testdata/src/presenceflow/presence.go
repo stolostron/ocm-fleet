@@ -65,6 +65,89 @@ func LookupError(found bool, err error) (ID, bool, error) {
 	return NewID("present"), true, nil
 }
 
+func DropPresence(found bool, err error) (ID, error) {
+	id, _, err := LookupError(found, err)
+	return id, err // want "(?s)reason: unchecked-presence.*operation: return"
+}
+
+func DefaultMissing(found bool, err error, fallback ID) (ID, error) {
+	id, ok, err := LookupError(found, err)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return fallback, nil
+	}
+	return id, nil
+}
+
+//domain:presence
+func LookupGenericError[T any](value T, found bool, err error) (T, bool, error) {
+	if err != nil {
+		var zero T
+		return zero, true, err
+	}
+	if !found {
+		var zero T
+		return zero, false, nil
+	}
+	return value, true, nil
+}
+
+func DropGenericPresence[T any](value T, found bool, err error) (T, error) {
+	v, _, err := LookupGenericError(value, found, err)
+	return v, err
+}
+
+func RelayGenericDrop[T any](value T, found bool, err error) (T, error) {
+	return DropGenericPresence(value, found, err)
+}
+
+//domain:presence
+func DropGenericError[T any](value T, found bool, err error) (T, bool) {
+	v, present, _ := LookupGenericError(value, found, err)
+	return v, present
+}
+
+//domain:presence
+func ForwardGenericStatuses[T any](value T, found bool, err error) (T, bool, error) {
+	v, present, err := LookupGenericError(value, found, err)
+	return v, present, err
+}
+
+//domain:presence
+func ForwardCopiedFlag[T any](value T, found bool, err error) (T, bool, error) {
+	v, present, err := LookupGenericError(value, found, err)
+	copyOfPresent := present
+	return v, copyOfPresent, err
+}
+
+//domain:presence
+func ForwardCopiedError[T any](value T, found bool, err error) (T, bool, error) {
+	v, present, err := LookupGenericError(value, found, err)
+	var copyOfError = err
+	return v, present, copyOfError
+}
+
+//domain:presence
+func ForwardReplacedFlag[T any](value T, found bool, err error, replace bool) (T, bool, error) {
+	v, present, err := LookupGenericError(value, found, err)
+	copyOfPresent := present
+	if replace {
+		copyOfPresent = true
+	}
+	return v, copyOfPresent, err
+}
+
+func CheckCopiedFlag[T any](value T, found bool, err error) (T, error) {
+	v, present, err := LookupGenericError(value, found, err)
+	copyOfPresent := present
+	if !copyOfPresent {
+		return value, err
+	}
+	return v, err
+}
+
 //domain:presence
 func (r Registry) Lookup(key string) (ID, bool, error) {
 	id, ok := r[key]

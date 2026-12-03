@@ -133,7 +133,7 @@ func (c *zeroChecker) hasDominatingIteratorWrite(writes []*ssa.Store, flag *ssa.
 func (c *zeroChecker) iteratorReachesStorage(call *ssa.CallCommon, yield *ssa.MakeClosure, captureIndex int, location address, before flowPoint) bool {
 	target := mutationTarget{address: location}
 	active := make(map[ssa.Value]bool)
-	if c.slotPublishedBefore(location, before) || c.mayReferenceStorage(call.Value, target, before, active) {
+	if c.writesThroughPublication(call, target, before) || c.mayReferenceStorage(call.Value, target, before, active) {
 		return true
 	}
 	for index, binding := range yield.Bindings {
@@ -185,7 +185,7 @@ func (c *zeroChecker) zeroBefore(storage *ssa.Alloc, point flowPoint, seen map[f
 			return true
 		}
 		if !checkedSharing && storageHandoff(instruction) {
-			if c.storageSharedBefore(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
+			if c.storageAffectedByHandoff(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
 				return false
 			}
 			checkedSharing = true

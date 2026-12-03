@@ -261,6 +261,143 @@ func PrivateFill(length int, valid ID, writes chan<- int, ack <-chan struct{}) [
 
 var published []ID
 
+func PublishEmptyViewThenWrite() ID {
+	var values [1]ID
+	published = values[:0]
+	writePublishedFirst()
+	return values[0] // want "(?s)certainty: possible; reason: zero-initialized-storage.*operation: return"
+}
+
+var publishedViews struct {
+	first, second []ID
+}
+
+func PublishFieldThenWrite() ID {
+	var values [1]ID
+	publishedViews.first = values[:0]
+	writePublishedField()
+	return values[0] // want "(?s)certainty: possible; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishDisjointFieldThenWrite() ID {
+	var values [1]ID
+	publishedViews.second = values[:0]
+	writePublishedField()
+	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishSelectedViewThenWrite(chooseSecond bool) ID {
+	var first, second [1]ID
+	view := first[:0]
+	if chooseSecond {
+		view = second[:0]
+	}
+	publishedViews.first = view
+	writePublishedField()
+	return first[0] // want "(?s)certainty: possible; reason: zero-initialized-storage.*operation: return"
+}
+
+func ReplacePublishedFieldBeforeWrite(valid ID, observe bool, read func()) ID {
+	var values [1]ID
+	publishedViews.first = values[:0]
+	if observe {
+		read()
+	}
+	publishedViews.first = []ID{valid}
+	writePublishedField()
+	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
+}
+
+func writePublishedField() { publishedViews.first[:1][0] = "filled" }
+
+func PublishFullViewThenWrite() ID {
+	var values [1]ID
+	published = values[:] // want "assignment stores an empty zeroflow.ID at path \\[0\\]"
+	writePublishedFirst()
+	return values[0] // want "(?s)certainty: possible; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishEmptyViewThenCall(call func()) ID {
+	var values [1]ID
+	published = values[:0]
+	call()
+	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishEmptyViewThenPassView(write func([]ID)) ID {
+	var values [1]ID
+	view := values[:0]
+	published = view
+	write(view)
+	return values[0] // want "(?s)certainty: possible; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishValidViewThenPassView(valid ID, write func([]ID)) ID {
+	values := [1]ID{valid}
+	view := values[:0]
+	published = view
+	write(view)
+	return values[0]
+}
+
+func PublishEmptyViewThenCaptureView(write func(func())) ID {
+	var values [1]ID
+	view := values[:0]
+	published = view
+	write(func() { view[:1][0] = "filled" })
+	return values[0] // want "(?s)certainty: possible; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishCappedViewThenWrite() ID {
+	var values [2]ID
+	published = values[1:2:2] // want "assignment stores an empty zeroflow.ID at path \\[1\\]"
+	writePublishedFirst()
+	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishViewThenWriteDisjoint() ID {
+	var values [2]ID
+	published = values[:0]
+	writePublishedSecond()
+	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishViewThenRead() ID {
+	var values [1]ID
+	published = values[:0]
+	_ = lenPublished()
+	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
+}
+
+func ReplacePublishedViewBeforeWrite(valid ID) ID {
+	var values [1]ID
+	published = values[:0]
+	published = []ID{valid}
+	writePublishedFirst()
+	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
+}
+
+func PublishViewThenRepair(valid ID) ID {
+	var values [1]ID
+	published = values[:0]
+	writePublishedFirst()
+	values[0] = valid
+	return values[0]
+}
+
+var publishedRaw []string
+
+func PublishViewThenInitializeBySummary() ID {
+	var values [1]string
+	publishedRaw = values[:0]
+	writeValidRaw(&values[0])
+	return ID(values[0])
+}
+
+func writePublishedFirst()  { published[:1][0] = "filled" }
+func writePublishedSecond() { published[:2][1] = "filled" }
+func lenPublished() int     { return len(published) }
+
 func StoreThroughMergedGlobalSlice(useLocal bool) {
 	values := published
 	if useLocal {
@@ -288,7 +425,7 @@ func PublishedFill(length int, valid ID, writes chan<- int, ack <-chan struct{})
 		writes <- index
 		<-ack
 	}
-	return values // want "return may contain an empty zeroflow.ID"
+	return values
 }
 
 func PublishedWorker(writes <-chan int, ack chan<- struct{}) {

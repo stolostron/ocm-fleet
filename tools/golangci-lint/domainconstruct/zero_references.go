@@ -15,6 +15,7 @@ type referenceSearch struct {
 	completed           map[memoryVisit]referenceResult
 	cycles              int
 	collectAlternatives bool
+	observation         *ssa.BasicBlock
 }
 
 type referenceResult struct {
@@ -52,46 +53,72 @@ func (result *referenceResult) addAlternative(value ssa.Value) {
 	result.alternatives = append(result.alternatives, value)
 }
 
-// projectedReference recovers one origin. A codec check can miss a payload
-// when an aggregate merges distinct field values. A bounded walk of the
-// incoming fields could check each candidate and still require agreement
-// for an exact write destination.
+// An exact projected origin requires all feasible fields to agree.
 func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[valueVisit]bool, search *referenceSearch) ssa.Value {
+	return c.projectedReferences(value, path, seen, search).exact()
+}
+
+func (c *zeroChecker) projectedReferences(value ssa.Value, path []int, seen map[valueVisit]bool, search *referenceSearch) referenceResult {
 	visit := valueVisit{value, pathKey(path), value.Type()}
 	if seen[visit] {
-		return nil
+		return referenceResult{}
 	}
 	seen[visit] = true
 	defer delete(seen, visit)
 	if len(path) == 0 {
-		return value
+		return referenceResult{value: value, complete: true}
 	}
 	switch value := value.(type) {
 	case *ssa.Const:
 		if zeroConstant(value) {
-			return zeroReference(value.Type(), path)
+			origin := zeroReference(value.Type(), path)
+			return referenceResult{value: origin, complete: origin != nil}
 		}
 	case *ssa.Field:
-		return c.projectedReference(value.X, append([]int{value.Field}, path...), seen, search)
+		return c.projectedReferences(value.X, append([]int{value.Field}, path...), seen, search)
 	case *ssa.Index:
 		if index, known := integerValue(value.Index); known {
-			return c.projectedReference(value.X, append([]int{int(index)}, path...), seen, search)
+			return c.projectedReferences(value.X, append([]int{int(index)}, path...), seen, search)
 		}
 	case *ssa.ChangeType:
-		return c.projectedReference(value.X, path, seen, search)
+		return c.projectedReferences(value.X, path, seen, search)
+	case *ssa.Phi:
+		if search == nil || !search.collectAlternatives {
+			break
+		}
+		result := referenceResult{complete: true}
+		for index, edge := range value.Edges {
+			if !c.work.take() {
+				result.complete = false
+				break
+			}
+			if !c.referenceEdgeFeasible(search.observation, value.Block(), index) {
+				continue
+			}
+			incoming := c.projectedReferences(edge, path, seen, search)
+			result.complete = result.complete && incoming.complete
+			for origin := range incoming.origins {
+				if result.value == nil {
+					result.value = origin
+				} else {
+					result.addAlternative(origin)
+				}
+			}
+		}
+		return result
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
 			if location, ok := c.collectionAddress(value.X); ok {
 				location.path = append(slices.Clone(location.path), path...)
 				point := instructionPoint(value)
 				if search == nil {
-					return c.exactStoredReference(location, point)
+					return c.storedReferences(location, point, false)
 				}
-				return c.referenceOrigin(location, point, search).exact()
+				return c.referenceOrigin(location, point, search)
 			}
 		}
 	}
-	return nil
+	return referenceResult{}
 }
 
 // exactStoredReference recovers a local header or pointer without interpreting the
@@ -166,8 +193,9 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 				}
 				if pathPrefix(location.path, target.path) {
 					path := location.path[len(target.path):]
-					value := c.projectedReference(store.Val, path, make(map[valueVisit]bool), search)
-					return referenceResult{value: value, complete: value != nil && !possiblyChanged}
+					origin := c.projectedReferences(store.Val, path, make(map[valueVisit]bool), search)
+					origin.complete = origin.complete && origin.value != nil && !possiblyChanged
+					return origin
 				}
 				if storagePathsOverlap(target.path, location.path) {
 					return referenceResult{}
@@ -178,7 +206,7 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 			continue
 		}
 		if storageHandoff(instruction) && sharedStorage(location.root) &&
-			c.storageSharedBefore(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
+			c.storageAffectedByHandoff(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
 			return referenceResult{}
 		}
 		if call, ok := instruction.(ssa.CallInstruction); ok {
@@ -211,15 +239,15 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 				}
 				continue
 			}
-			// An ordinary call can replace a published slot without receiving an
-			// argument. A selected closure can also reach it through a capture.
+			// A callee can write through a shared global. A selected closure can
+			// also reach the slot through a capture.
 			if !possiblyChanged {
 				before := flowPoint{point.block, index}
 				if pointerSlot && common.StaticCallee() == nil {
 					possiblyChanged = c.mayReferenceStorage(common.Value, mutationTarget{address: location}, before, make(map[ssa.Value]bool))
 				}
 				if !possiblyChanged {
-					possiblyChanged = c.slotPublishedBefore(location, before)
+					possiblyChanged = c.writesThroughPublication(common, mutationTarget{address: location}, before)
 				}
 			}
 			if closure, ok := common.Value.(*ssa.MakeClosure); ok {
@@ -249,7 +277,10 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 		search.completed = make(map[memoryVisit]referenceResult)
 	}
 	result.complete = len(point.block.Preds) != 0 && !possiblyChanged
-	for _, predecessor := range point.block.Preds {
+	for index, predecessor := range point.block.Preds {
+		if !c.referenceEdgeFeasible(search.observation, point.block, index) {
+			continue
+		}
 		incoming := c.referenceOrigin(location, flowPoint{predecessor, len(predecessor.Instrs)}, search)
 		different := result.value != nil && incoming.value != nil && result.value != incoming.value
 		if !search.collectAlternatives && (!incoming.complete || different) {
@@ -268,18 +299,31 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 	return result
 }
 
+// Replay facts from the observation at a dominating merge. A repeated check
+// of the same SSA boolean can exclude a concrete origin on an earlier edge.
+func (c *zeroChecker) referenceEdgeFeasible(observation, merge *ssa.BasicBlock, index int) bool {
+	if observation == nil || len(merge.Preds) < 2 || !merge.Dominates(observation) {
+		return true
+	}
+	context := c.contextAt(observation)
+	return context.possible && (len(context.facts) == 0 || c.edgeContext(context, merge, index).possible)
+}
+
 func (c *zeroChecker) slotPublishedBefore(location address, before flowPoint) bool {
 	for _, site := range c.publications[location.root] {
 		if !c.work.take() {
 			return true
 		}
-		if storagePathsOverlap(location.path, site.location.path) &&
-			(site.point.block == before.block && site.point.index < before.index ||
-				c.blockReachedFromPredecessors(site.point.block, before.block.Preds) != isZero) {
+		if site.storage.overlaps(location) && c.publicationMayPrecede(site, before) {
 			return true
 		}
 	}
 	return false
+}
+
+func (c *zeroChecker) publicationMayPrecede(site slotPublication, before flowPoint) bool {
+	return site.point.block == before.block && site.point.index < before.index ||
+		c.blockReachedFromPredecessors(site.point.block, before.block.Preds) != isZero
 }
 
 func unboxSlotArgument(value ssa.Value) ssa.Value {

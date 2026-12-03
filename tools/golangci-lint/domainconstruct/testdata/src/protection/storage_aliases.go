@@ -5,6 +5,76 @@ import (
 	"slices"
 )
 
+func WriteThroughReboundDescriptor(record Record) {
+	items := []int{1}
+	pointer := &items
+	items = record.items
+	(*pointer)[0] = 2 // want "modify protection.Record through NewRecord"
+}
+
+func WriteThroughDetachedDescriptor(record Record) {
+	items := record.items
+	pointer := &items
+	items = []int{1}
+	(*pointer)[0] = 2
+}
+
+func WriteThroughReboundCapture(record Record) {
+	items := []int{1}
+	write := func() { items[0] = 2 } // want "modify protection.Record through NewRecord"
+	items = record.items
+	write()
+}
+
+func WriteThroughDetachedCapture(record Record) {
+	items := record.items
+	write := func() { items[0] = 2 }
+	items = []int{1}
+	write()
+}
+
+func WriteOnFirstLoopEntry(record Record, count int) {
+	items := record.items
+	for index := 0; index < count; items = []int{1} {
+		items[0] = 2 // want "modify protection.Record through NewRecord"
+		index++
+	}
+}
+
+func DetachBeforeLoopWrite(record Record, count int) {
+	items := record.items
+	for index := 0; index < count; items = []int{1} {
+		items = []int{1}
+		items[0] = 2
+		index++
+	}
+}
+
+func WriteAfterRangeContinue(record Record, choices []bool) {
+	items := []int{1}
+	for _, choose := range choices {
+		if choose {
+			items = record.items
+			continue
+		}
+		items = []int{1}
+	}
+	items[0] = 2 // want "modify protection.Record through NewRecord"
+}
+
+func DetachAfterRangeContinue(record Record, choices []bool) {
+	items := []int{1}
+	for _, choose := range choices {
+		if choose {
+			items = record.items
+			continue
+		}
+		items = []int{1}
+	}
+	items = []int{1}
+	items[0] = 2
+}
+
 func WriteLocalSliceAlias(record Record) {
 	items := record.items
 	items[0] = 7 // want "modify protection.Record through NewRecord"

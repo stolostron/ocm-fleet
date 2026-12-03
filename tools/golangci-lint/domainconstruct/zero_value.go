@@ -555,10 +555,14 @@ func (c *zeroChecker) tupleGuardChecked(tuple ssa.Value, index int, success trut
 }
 
 func (c *zeroChecker) uncheckedCallResult(call *ssa.Call, result int, t types.Type, reason zeroReason, use valueUse) *zeroProblem {
+	fact := c.callContract(&call.Call)
+	if reason == reasonUncheckedError && optionalPayload(t) != nil && fact != nil && slices.Contains(fact.AbsentOnError, result) {
+		return nil
+	}
 	if problem := c.failedResultProblem(t, reason, use, make(map[types.Type]valueUse)); problem != nil {
 		return problem
 	}
-	if fact := c.callContract(&call.Call); fact != nil {
+	if fact != nil {
 		for _, rule := range fact.Payloads {
 			if rule.Result == result {
 				for _, boxed := range rule.Types {
@@ -577,8 +581,7 @@ func (c *zeroChecker) uncheckedCallResult(call *ssa.Call, result int, t types.Ty
 
 // Inert failure or absence payloads may contain a non-nil pointer to an invalid
 // value. Optional absence does not make an unchecked payload valid.
-// The walk can flag an absent Optional that is merely forwarded. A narrower
-// check needs to preserve the unchecked-error warning when Get consumes it.
+// Only an absent-on-error summary makes a forwarded Optional inert on failure.
 func (c *zeroChecker) failedResultProblem(t types.Type, reason zeroReason, use valueUse, seen map[types.Type]valueUse) *zeroProblem {
 	use = c.useForType(t, use)
 	// A custom marshaler can require a whole-value check of a type whose
@@ -828,7 +831,10 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 			}
 		}
 		if sharedStorage(location.root) && storageHandoff(instruction) &&
-			c.storageSharedBefore(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
+			c.storageAffectedByHandoff(mutationTarget{address: location}, flowPoint{point.block, index + 1}) {
+			if c.work.exhausted() {
+				return nil // An unfinished reachability search supplies no zero evidence.
+			}
 			problem := c.failedResultProblem(t, reasonInputMayBeZero, context.use, make(map[types.Type]valueUse))
 			if problem == nil {
 				problem = c.memoryHistoryProblem(location, t, before, use, context, values, seen, fields).uncertain()

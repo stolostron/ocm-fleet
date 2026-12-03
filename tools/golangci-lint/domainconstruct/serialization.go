@@ -42,6 +42,7 @@ type encodingOperand struct {
 	use                    valueUse
 	defaultJSONDecode      bool
 	defaultSQLScan         bool
+	assertion              *payloadAssertion
 }
 
 func newEncodingOperand(node ast.Node, boundary codecBoundary, operation string) encodingOperand {

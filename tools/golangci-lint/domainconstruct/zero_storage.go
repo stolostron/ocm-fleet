@@ -14,8 +14,18 @@ type storageWrite struct {
 }
 
 type slotPublication struct {
-	location address
-	point    flowPoint
+	storage      mutationTarget
+	point        flowPoint
+	global       address
+	dynamicStart bool
+}
+
+// An indirect write names the global slot holding the view or pointer.
+// Its path and range describe writes relative to the shared storage.
+type globalIndirectWrite struct {
+	slot     address
+	path     []int
+	elements *elementRange
 }
 
 // Index destinations used by backward storage tracing. Copy and append can
@@ -23,22 +33,14 @@ type slotPublication struct {
 func (c *zeroChecker) indexStores(functions []*ssa.Function, includeBorrowedBuffers bool) {
 	c.stores = make(map[ssa.Value][]storageWrite)
 	c.publications = make(map[ssa.Value][]slotPublication)
+	c.globalIndirectWrites = make(map[*ssa.Function][]globalIndirectWrite)
 	for _, function := range functions {
-		var collectionWrites []*ssa.CallCommon
+		var collectionWrites []ssa.CallInstruction
 		for _, block := range function.Blocks {
 			for index, instruction := range block.Instrs {
-				// Once a local address is published, an ordinary call can reach it
-				// without receiving it as an argument. Index direct publications
-				// by root so unpublished slots need no additional path search.
-				// Publishing a slice view can leave the old origin of a slot
-				// visible to the backward search. Index the reachable backing
-				// range, including capacity, to invalidate overlapping slots.
 				for value := range c.publishedValues(instruction) {
-					location, known := addressOf(unboxSlotArgument(value))
-					if known && localStorageRoot(location.root) {
-						site := slotPublication{location, flowPoint{block, index}}
-						c.publications[location.root] = append(c.publications[location.root], site)
-					}
+					c.resetWork()
+					c.indexPublication(value, instruction, flowPoint{block, index})
 				}
 				if value, ok := instruction.(ssa.Value); ok && localStorageRoot(value) {
 					if _, indexed := c.stores[value]; !indexed {
@@ -46,8 +48,11 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function, includeBorrowedBuff
 					}
 				}
 				if call, ok := instruction.(ssa.CallInstruction); ok {
-					if builtin, ok := call.Common().Value.(*ssa.Builtin); ok && (builtin.Name() == "copy" || builtin.Name() == "append") {
-						collectionWrites = append(collectionWrites, call.Common())
+					if builtin, ok := call.Common().Value.(*ssa.Builtin); ok {
+						switch builtin.Name() {
+						case "copy", "append", "clear":
+							collectionWrites = append(collectionWrites, call)
+						}
 					}
 				}
 				store, ok := instruction.(*ssa.Store)
@@ -56,26 +61,162 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function, includeBorrowedBuff
 				}
 				c.resetWork()
 				target, known := c.collectionAddress(store.Addr)
-				if !known || target.root.Parent() != function || !c.indexedStoreRoot(target.root, includeBorrowedBuffers) {
+				if !known {
+					if indirect, ok := publishedPointerWrite(store.Addr); ok {
+						c.globalIndirectWrites[function] = append(c.globalIndirectWrites[function], indirect)
+					}
 					continue
 				}
-				c.stores[target.root] = append(c.stores[target.root], storageWrite{target, store.Val})
+				if _, global := target.root.(*ssa.Global); global {
+					if slot, ok := globalSliceSlot(target); ok && len(slot.path) < len(target.path) {
+						write := globalIndirectWrite{slot: slot, path: target.path[len(slot.path):]}
+						c.globalIndirectWrites[function] = append(c.globalIndirectWrites[function], write)
+					}
+				} else if target.root.Parent() == function && c.indexedStoreRoot(target.root, includeBorrowedBuffers) {
+					c.stores[target.root] = append(c.stores[target.root], storageWrite{target, store.Val})
+				}
 			}
 		}
-		for _, call := range collectionWrites {
+		for _, instruction := range collectionWrites {
 			c.resetWork()
-			// A branch-selected destination may leave a possible write
-			// unindexed. Covering it requires both indexing the incoming
-			// ranges and following the copied value on overlapping paths.
-			if view, known := c.builtinWriteView(call); known && view.size() != 0 && localStorageRoot(view.storage.root) {
-				if c.collectionWrites == nil {
-					c.collectionWrites = make(map[ssa.Value][]mutationTarget)
+			call := instruction.Common()
+			operation := call.Value.(*ssa.Builtin).Name()
+			if view, known := c.builtinWriteView(call); known {
+				c.indexCollectionWrite(function, view, operation)
+				continue
+			}
+			phi := collectionChoice(call.Args[0], instruction.Block())
+			if phi == nil {
+				continue
+			}
+			// The index records possible writes. The use site checks which
+			// incoming destinations are feasible and which slots are covered.
+			for _, incoming := range phi.Edges {
+				view, known := c.collectionOf(incoming)
+				if !known {
+					continue
 				}
-				span := &elementRange{view.start, view.possibleEnd()}
-				c.collectionWrites[view.storage.root] = append(c.collectionWrites[view.storage.root], mutationTarget{view.storage, span})
+				switch operation {
+				case "copy":
+					if source, known := c.collectionOf(call.Args[1]); known {
+						view = copyWriteView(view, source)
+					}
+				case "append":
+					if len(call.Args) != 2 {
+						continue
+					}
+					effect, known := c.appendEffectForView(view, call.Args[1], flowContext{})
+					if !known {
+						continue
+					}
+					view = effect.writes
+				}
+				c.indexCollectionWrite(function, view, operation)
 			}
 		}
 	}
+}
+
+func (c *zeroChecker) indexCollectionWrite(function *ssa.Function, view collectionView, operation string) {
+	if view.size() == 0 {
+		return
+	}
+	written := mutationTarget{view.storage, &elementRange{view.start, view.possibleEnd()}}
+	if _, global := view.storage.root.(*ssa.Global); global {
+		if slot, ok := globalSliceSlot(view.storage); ok && sameStorage(slot, view.storage) {
+			write := globalIndirectWrite{slot: slot, elements: written.elements}
+			c.globalIndirectWrites[function] = append(c.globalIndirectWrites[function], write)
+		}
+	} else if localStorageRoot(view.storage.root) && operation != "clear" {
+		if c.collectionWrites == nil {
+			c.collectionWrites = make(map[ssa.Value][]mutationTarget)
+		}
+		c.collectionWrites[view.storage.root] = append(c.collectionWrites[view.storage.root], written)
+	}
+}
+
+func (c *zeroChecker) indexPublication(value ssa.Value, instruction ssa.Instruction, point flowPoint) {
+	value = unboxSlotArgument(value)
+	var site slotPublication
+	site.point = point
+	if store, ok := instruction.(*ssa.Store); ok {
+		site.global, _ = directGlobalSlot(store.Addr)
+	}
+	if _, slice := value.Type().Underlying().(*types.Slice); slice {
+		if view, known := c.collectionOf(value); known {
+			c.indexViewPublication(site, view)
+		} else if phi := collectionChoice(value, point.block); phi != nil {
+			for _, incoming := range phi.Edges {
+				if view, known := c.collectionOf(incoming); known {
+					c.indexViewPublication(site, view)
+				}
+			}
+		}
+	} else if location, known := addressOf(value); known && localStorageRoot(location.root) {
+		site.storage.address = location
+		c.publications[location.root] = append(c.publications[location.root], site)
+	}
+}
+
+func (c *zeroChecker) indexViewPublication(site slotPublication, view collectionView) {
+	// An empty slice can expose elements through spare capacity.
+	if localStorageRoot(view.storage.root) && view.capacity.max != view.start {
+		site.storage = mutationTarget{view.storage, &elementRange{view.start, view.capacity.max}}
+		site.dynamicStart = view.dynamicStart
+		c.publications[view.storage.root] = append(c.publications[view.storage.root], site)
+	}
+}
+
+func directGlobalSlot(value ssa.Value) (address, bool) {
+	slot, _ := addressOf(value)
+	if _, global := slot.root.(*ssa.Global); global {
+		return slot, true
+	}
+	return address{}, false
+}
+
+// Find the slice header before the path enters the slice's backing storage.
+func globalSliceSlot(location address) (address, bool) {
+	for length := range len(location.path) + 1 {
+		slot := address{location.root, location.path[:length]}
+		if t := storageType(slot); t != nil {
+			if _, slice := t.Underlying().(*types.Slice); slice {
+				return slot, true
+			}
+		}
+	}
+	return address{}, false
+}
+
+// Summarize a write through a pointer loaded from a global slot.
+func publishedPointerWrite(value ssa.Value) (globalIndirectWrite, bool) {
+	switch value := value.(type) {
+	case *ssa.UnOp:
+		if value.Op == token.MUL {
+			if _, pointer := value.Type().Underlying().(*types.Pointer); pointer {
+				if slot, ok := directGlobalSlot(value.X); ok {
+					return globalIndirectWrite{slot: slot}, true
+				}
+			}
+		}
+	case *ssa.FieldAddr:
+		if target, ok := publishedPointerWrite(value.X); ok {
+			target.path = append(target.path, value.Field)
+			return target, true
+		}
+	case *ssa.IndexAddr:
+		if target, ok := publishedPointerWrite(value.X); ok {
+			index, fixed := integerValue(value.Index)
+			if !fixed {
+				index = -1
+			}
+			target.path = append(target.path, int(index))
+			return target, true
+		}
+	case *ssa.ChangeType:
+		return publishedPointerWrite(value.X)
+	}
+	return globalIndirectWrite{}, false
 }
 
 // Slice results and borrowed buffers can hold values written in this function.

@@ -208,6 +208,75 @@ func MutationThroughDisjointChannelReceive(raw *string, other string, valid ID) 
 	return valid
 }
 
+func MutationThroughTwoChannelsWithSamePointer(raw string, valid ID) ID {
+	first, second := make(chan *string, 1), make(chan *string, 1)
+	first <- &raw
+	second <- &raw
+	var target *string
+	select {
+	case target = <-first:
+	case target = <-second:
+	}
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationThroughSharedQueue(raw, other string, valid ID) ID {
+	queue := make(chan *string, 2)
+	queue <- &other
+	queue <- &raw
+	var receive <-chan *string = queue
+	target := <-receive
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func MutationOfEarlierReceive(raw, other string, valid ID) ID {
+	queue := make(chan *string, 2)
+	queue <- &other
+	target := <-queue
+	queue <- &raw
+	if raw != "" {
+		flowhelpers.AssignEmpty(target)
+		return ID(raw)
+	}
+	return valid
+}
+
+func DynamicViewReachesSharedPointee(raw string, offset int, valid ID, mutate func([]*string)) ID {
+	pointers := []*string{&raw, &raw}
+	if raw != "" {
+		mutate(pointers[offset:offset])
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func DynamicViewHasDisjointPointees(raw, other string, offset int, valid ID, mutate func([]*string)) ID {
+	pointers := []*string{&other, &other}
+	if raw != "" {
+		mutate(pointers[offset:offset])
+		return ID(raw)
+	}
+	return valid
+}
+
+func DynamicViewRespectsVisibleOverwrite(raw, other string, offset int, valid ID, mutate func([]*string)) ID {
+	pointers := []*string{&raw, &other}
+	pointers[0] = &other
+	if raw != "" {
+		mutate(pointers[offset:offset])
+		return ID(raw)
+	}
+	return valid
+}
+
 func SendAfterChannelReceive(raw, other string, valid ID) ID {
 	values := make(chan *string, 1)
 	values <- &other

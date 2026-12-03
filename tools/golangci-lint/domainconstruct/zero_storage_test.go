@@ -9,6 +9,37 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
+func TestIncompleteHandoffScanCannotCreateZeroEvidence(t *testing.T) {
+	function := buildFlowFunction(t, `package flow
+type ID string
+func run(input ID, done <-chan struct{}, keep func(*ID)) ID {
+  id := input
+  <-done
+  read := id
+  keep(&id)
+  return read
+}`)
+	storage, result := returnedStorage(t, function, "id")
+	read, ok := result.Results[0].(*ssa.UnOp)
+	if !ok || read.X != storage {
+		t.Fatal("fixture lost its read of id")
+	}
+	point := instructionPoint(read)
+	checker := newFlowChecker(function)
+	object := function.Pkg.Pkg.Scope().Lookup("ID").(*types.TypeName)
+	checker.policies = policySet{object: {name: "flow.ID", typ: object.Type(), fact: &constructionFact{Constructors: []string{"NewID"}}}}
+	context := checker.contextAt(point.block)
+	for _, budget := range []workBudget{2, maxFlowWork} {
+		work := budget
+		checker.work = &work
+		problem := checker.memoryAtProblem(address{root: storage}, object.Type(), point, point, context,
+			make(map[valueVisit]bool), make(map[memoryVisit]bool))
+		if problem != nil {
+			t.Errorf("work %d: typed input gained a zero source: %s, %v", budget, problem.reason, problem.provenance)
+		}
+	}
+}
+
 func TestUntouchedFieldsKeepTheirZeroContract(t *testing.T) {
 	function := buildFlowFunction(t, `package flow
 type ID string

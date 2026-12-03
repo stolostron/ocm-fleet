@@ -9,6 +9,23 @@ import (
 	"slices"
 )
 
+type storageBinding struct {
+	owner      *policy
+	descriptor *types.Var
+}
+
+type storageUpdate struct {
+	variable *types.Var
+	binding  storageBinding
+}
+
+func (binding storageBinding) policy(aliases map[*types.Var]storageBinding) *policy {
+	if binding.descriptor != nil {
+		return aliases[binding.descriptor].owner
+	}
+	return binding.owner
+}
+
 // Check bindings in source order. A nested block can rebind outer variables.
 func (c *checker) checkBlock(block *ast.BlockStmt, ancestors []ast.Node) {
 	c.checkStorageStatements(block.List, append(ancestors, block))
@@ -33,6 +50,18 @@ func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.
 			c.walk(statement, ancestors)
 			c.storageAliases = incoming
 			c.forgetStorageRebindings(statement)
+			continue
+		case *ast.BranchStmt:
+			if statement.Tok == token.CONTINUE && statement.Label == nil && c.loopContinues != nil {
+				bindings := c.storageAliases
+				c.storageAliases = *c.loopContinues
+				c.mergeStorageAliases(bindings, ancestors)
+				*c.loopContinues = c.storageAliases
+				c.storageAliases = nil
+				continue
+			}
+			clear(c.storageAliases)
+			c.walk(statement, ancestors)
 			continue
 		case *ast.AssignStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.EmptyStmt,
 			*ast.ReturnStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt,
@@ -157,28 +186,33 @@ func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast
 
 func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
 	ancestors = append(ancestors, statement)
-	incoming := c.storageAliases
-	c.storageAliases = maps.Clone(incoming)
 	if statement.Init != nil {
 		c.walkStorageStatement(statement.Init, ancestors)
 	}
-	// The initializer runs once. The repeated statements can carry only
-	// unchanged bindings without a loop join.
-	// A post statement can obscure an owner that still exists on first entry.
-	// A loop join would need to keep the first-entry and back-edge states.
-	c.forgetStorageRebindings(statement.Body)
-	if statement.Post != nil {
-		c.forgetStorageRebindings(statement.Post)
-	}
+	incoming := c.storageAliases
+	c.storageAliases = maps.Clone(incoming)
 	if statement.Cond != nil {
 		c.walk(statement.Cond, ancestors)
 	}
-	if statement.Post != nil {
-		c.walk(statement.Post, ancestors)
-	}
+	// The first body entry precedes the post statement. A post rebind cannot
+	// erase the protected owner that reaches that entry. Writes in the body
+	// use the entry bindings and can miss an owner introduced only on a back edge.
+	var continues map[*types.Var]storageBinding
+	outer := c.loopContinues
+	c.loopContinues = &continues
 	c.checkBlock(statement.Body, ancestors)
+	c.loopContinues = outer
+	c.mergeStorageAliases(continues, ancestors)
+	if statement.Post != nil {
+		c.walkStorageStatement(statement.Post, ancestors)
+	}
+	exit := c.storageAliases
 	c.storageAliases = incoming
-	c.forgetStorageRebindings(statement)
+	condition := c.pass.TypesInfo.Types[statement.Cond].Value
+	if condition == nil || constant.BoolVal(condition) {
+		c.mergeStorageAliases(exit, ancestors)
+	}
+	c.leaveStorageScope(statement)
 }
 
 func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
@@ -220,16 +254,25 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 			c.setStorageAlias(variable, owner)
 		}
 	}
+	var continues map[*types.Var]storageBinding
+	outer := c.loopContinues
+	c.loopContinues = &continues
 	c.checkBlock(statement.Body, ancestors)
+	c.loopContinues = outer
 	c.leaveStorageScope(statement)
 	bodyAliases := c.storageAliases
 	c.storageAliases = incoming
 	if !c.blockTerminates(statement.Body) {
 		// The incoming owners can still reach later uses if the range is empty.
-		// A continue can carry a new owner to the next iteration or to the
-		// exit. Preserving it requires recording bindings on that edge.
 		c.mergeStorageAliases(bodyAliases, ancestors)
 	}
+	// The iteration that continues can be the last one.
+	for variable := range continues {
+		if scope := variable.Parent(); scope.Pos() >= statement.Pos() && scope.End() <= statement.End() {
+			delete(continues, variable)
+		}
+	}
+	c.mergeStorageAliases(continues, ancestors)
 }
 
 func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
@@ -266,20 +309,28 @@ func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
 }
 
 // Either reachable path can supply an owner. Prefer one whose policy
-// restricts the enclosing function.
-func (c *checker) mergeStorageAliases(aliases map[*types.Var]*policy, ancestors []ast.Node) {
-	for variable, owner := range aliases {
+// restricts the enclosing function. A join retains one descriptor, so a
+// later rebind of a different incoming descriptor can be missed.
+func (c *checker) mergeStorageAliases(aliases map[*types.Var]storageBinding, ancestors []ast.Node) {
+	var updates []storageUpdate
+	for variable, binding := range aliases {
 		prior := c.storageAliases[variable]
-		if prior == nil || prior != owner && (!c.approved(owner, ancestors) || c.approved(prior, ancestors)) {
-			c.setStorageAlias(variable, owner)
+		if prior == binding {
+			continue
 		}
+		owner, priorOwner := binding.policy(aliases), prior.policy(c.storageAliases)
+		if prior == (storageBinding{}) || owner != nil && (priorOwner == nil || !c.approved(owner, ancestors) || c.approved(priorOwner, ancestors)) {
+			updates = append(updates, storageUpdate{variable, binding})
+		}
+	}
+	// Resolve descriptor owners against the incoming paths before joining either.
+	for _, update := range updates {
+		c.setStorageBinding(update.variable, update.binding)
 	}
 }
 
-// Check the body using bindings at the literal, including writes before a
-// rebind. Creating the closure leaves the surrounding bindings in place.
-// A captured descriptor can change before invocation. For a resolved call,
-// checking at the call site could use the current binding.
+// Check the body with the bindings available at its known invocation or, for
+// a closure that can escape, at the literal. Keep the caller's bindings intact.
 func (c *checker) checkClosure(literal *ast.FuncLit, ancestors []ast.Node) {
 	outer := c.storageAliases
 	c.storageAliases = maps.Clone(outer)
@@ -310,6 +361,8 @@ func (c *checker) blockTerminates(block *ast.BlockStmt) bool {
 			continue
 		case *ast.ReturnStmt:
 			return true
+		case *ast.BranchStmt:
+			return last.Tok == token.CONTINUE
 		case *ast.BlockStmt:
 			return c.blockTerminates(last)
 		case *ast.ExprStmt:
@@ -427,25 +480,79 @@ func (c *checker) singleFunctionUse(variable *types.Var) bool {
 	return c.functionUses[variable] == 1
 }
 
-// Bindings retain an owner at assignment time. A pointer to a local slice or
-// map descriptor can observe a later rebind. Resolving the descriptor at the
-// dereference would recover any protected owner introduced by that rebind.
-func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources []ast.Expr, ancestors []ast.Node) {
-	type binding struct {
-		variable *types.Var
-		owner    *policy
-	}
-	var updates []binding
-	for index := range count {
-		identifier, ok := ast.Unparen(target(index)).(*ast.Ident)
-		if !ok {
+func (c *checker) closureCheckedAtInvocation(literal *ast.FuncLit, ancestors []ast.Node) bool {
+	for _, node := range slices.Backward(ancestors) {
+		switch node := node.(type) {
+		case *ast.ParenExpr:
 			continue
-		}
-		variable := c.localStorageVariable(identifier)
-		if variable == nil {
-			if len(sources) == count {
-				c.bindStorageClosure(identifier, sources[index])
+		case *ast.AssignStmt:
+			if node.Tok == token.DEFINE && len(node.Lhs) == len(node.Rhs) {
+				for index, source := range node.Rhs {
+					if ast.Unparen(source) == literal {
+						identifier, _ := node.Lhs[index].(*ast.Ident)
+						variable, _ := c.pass.TypesInfo.Defs[identifier].(*types.Var)
+						return c.directClosureCall(variable) != nil
+					}
+				}
 			}
+		case *ast.ValueSpec:
+			if len(node.Names) == len(node.Values) {
+				for index, source := range node.Values {
+					if ast.Unparen(source) == literal {
+						variable, _ := c.pass.TypesInfo.Defs[node.Names[index]].(*types.Var)
+						return c.directClosureCall(variable) != nil
+					}
+				}
+			}
+		}
+		break
+	}
+	return false
+}
+
+func (c *checker) directClosureCall(variable *types.Var) *ast.CallExpr {
+	if variable == nil || variable.Parent() == c.pass.Pkg.Scope() || !c.singleFunctionUse(variable) {
+		return nil
+	}
+	if c.directCalls == nil {
+		c.directCalls = make(map[*types.Var]*ast.CallExpr)
+		scheduled := make(map[*ast.CallExpr]bool)
+		for _, file := range c.pass.Files {
+			for node := range ast.Preorder(file) {
+				switch node := node.(type) {
+				case *ast.DeferStmt:
+					scheduled[node.Call] = true
+				case *ast.GoStmt:
+					scheduled[node.Call] = true
+				case *ast.CallExpr:
+					if identifier, ok := ast.Unparen(node.Fun).(*ast.Ident); ok && !scheduled[node] {
+						if callee, ok := c.pass.TypesInfo.Uses[identifier].(*types.Var); ok && c.functionUses[callee] == 1 {
+							c.directCalls[callee] = node
+						}
+					}
+				}
+			}
+		}
+	}
+	return c.directCalls[variable]
+}
+
+// A copied value retains its owner. A local descriptor pointer resolves the
+// owner from the descriptor's binding at the point of use.
+func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources []ast.Expr, ancestors []ast.Node) {
+	var updates []storageUpdate
+	for index := range count {
+		var variable *types.Var
+		switch destination := ast.Unparen(target(index)).(type) {
+		case *ast.Ident:
+			variable = c.localStorageVariable(destination)
+			if variable == nil && len(sources) == count {
+				c.bindStorageClosure(destination, sources[index])
+			}
+		case *ast.StarExpr:
+			variable = c.storageDescriptor(destination.X)
+		}
+		if variable == nil {
 			continue
 		}
 		var source ast.Expr
@@ -467,15 +574,21 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 				}
 			}
 		}
-		owner := c.storageBindingOwner(source, ancestors)
+		var value storageBinding
+		if _, pointer := operandUnderlying(variable.Type()).(*types.Pointer); pointer {
+			value.descriptor = c.storageDescriptor(source)
+		}
+		if value.descriptor == nil {
+			value.owner = c.storageBindingOwner(source, ancestors)
+		}
 		// An independent value can clear an owner queued for an earlier target.
-		if owner != nil || c.storageAliases[variable] != nil || len(updates) != 0 {
-			updates = append(updates, binding{variable, owner})
+		if value != (storageBinding{}) || c.storageAliases[variable] != (storageBinding{}) || len(updates) != 0 {
+			updates = append(updates, storageUpdate{variable, value})
 		}
 	}
 	// Simultaneous assignments take all their sources from the previous state.
 	for _, update := range updates {
-		c.setStorageAlias(update.variable, update.owner)
+		c.setStorageBinding(update.variable, update.binding)
 	}
 }
 
@@ -499,14 +612,43 @@ func (c *checker) storageOwner(base ast.Expr, ancestors []ast.Node) *policy {
 }
 
 func (c *checker) setStorageAlias(variable *types.Var, owner *policy) {
-	if owner == nil {
+	c.setStorageBinding(variable, storageBinding{owner: owner})
+}
+
+func (c *checker) setStorageBinding(variable *types.Var, value storageBinding) {
+	if value == (storageBinding{}) {
 		delete(c.storageAliases, variable)
 		return
 	}
 	if c.storageAliases == nil {
-		c.storageAliases = make(map[*types.Var]*policy)
+		c.storageAliases = make(map[*types.Var]storageBinding)
 	}
-	c.storageAliases[variable] = owner
+	c.storageAliases[variable] = value
+}
+
+func (c *checker) storageDescriptor(value ast.Expr) *types.Var {
+	switch value := c.withoutStorageWrappers(value).(type) {
+	case *ast.Ident:
+		variable, _ := c.pass.TypesInfo.ObjectOf(value).(*types.Var)
+		return c.storageAliases[variable].descriptor
+	case *ast.UnaryExpr:
+		if value.Op == token.AND {
+			return c.descriptorVariable(value.X)
+		}
+	}
+	return nil
+}
+
+func (c *checker) descriptorVariable(value ast.Expr) *types.Var {
+	if identifier, ok := ast.Unparen(value).(*ast.Ident); ok {
+		if variable := c.localStorageVariable(identifier); variable != nil {
+			switch operandUnderlying(variable.Type()).(type) {
+			case *types.Slice, *types.Map:
+				return variable
+			}
+		}
+	}
+	return nil
 }
 
 func (c *checker) bindStorageClosure(identifier *ast.Ident, source ast.Expr) {
@@ -552,8 +694,8 @@ func (c *checker) withoutStorageWrappers(value ast.Expr) ast.Expr {
 	}
 }
 
-// Pointer conversions and conversions between matching slice or map shapes
-// retain the same storage.
+// Matching slice and map shapes retain storage. A shallow struct conversion
+// retains the origins of reference-valued fields selected from it.
 func (c *checker) storageConversionSource(call *ast.CallExpr) ast.Expr {
 	info := c.pass.TypesInfo
 	if len(call.Args) != 1 || !info.Types[call.Fun].IsType() {
@@ -566,7 +708,7 @@ func (c *checker) storageConversionSource(call *ast.CallExpr) ast.Expr {
 		if _, pointer := target.(*types.Pointer); pointer {
 			return call.Args[0]
 		}
-	case *types.Slice, *types.Map:
+	case *types.Slice, *types.Map, *types.Struct:
 		if types.IdenticalIgnoreTags(source, target) {
 			return call.Args[0]
 		}

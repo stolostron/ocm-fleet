@@ -146,11 +146,9 @@ func (c *zeroChecker) storageUnchanged(storage address, start, end flowPoint, se
 		if _, scheduled := instruction.(*ssa.Defer); scheduled {
 			continue
 		}
-		if sharedStorage(storage.root) {
-			if channelHandoff(instruction) || storageHandoff(instruction) &&
-				c.storageSharedBefore(mutationTarget{address: storage}, flowPoint{end.block, index + 1}) {
-				return false
-			}
+		if sharedStorage(storage.root) && storageHandoff(instruction) &&
+			c.storageAffectedByHandoff(mutationTarget{address: storage}, flowPoint{end.block, index + 1}) {
+			return false
 		}
 		if store, ok := instruction.(*ssa.Store); ok {
 			target, known := c.collectionAddress(store.Addr)

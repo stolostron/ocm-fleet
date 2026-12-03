@@ -19,6 +19,12 @@ type boxedVisit struct {
 	observation boxedObservation
 	path        string
 	use         valueUse
+	assertion   *payloadAssertion
+}
+
+type payloadAssertion struct {
+	typ   *types.Interface
+	outer *payloadAssertion
 }
 
 type boxedWalk struct {
@@ -39,7 +45,10 @@ func (c *serializationChecker) checkBoxedCalls() {
 		functions = append(functions, functions[index].AnonFuncs...)
 	}
 	functions = append(functions, input.SrcFuncs...)
-	storage := &zeroChecker{pass: c.pass, policies: c.policies, contracts: c.contracts, locating: make(map[ssa.Value]bool), work: new(workBudget)}
+	storage := &zeroChecker{
+		pass: c.pass, policies: c.policies, contracts: c.contracts,
+		contexts: make(map[*ssa.BasicBlock]flowContext), locating: make(map[ssa.Value]bool), work: new(workBudget),
+	}
 	storage.indexStores(functions, true)
 	for _, function := range functions {
 		for _, block := range function.Blocks {
@@ -101,6 +110,14 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 		return
 	}
 	t := value.Type()
+	if operand.assertion != nil && !interfaceValueType(t) {
+		for assertion := operand.assertion; assertion != nil; assertion = assertion.outer {
+			if !types.Implements(t, assertion.typ) {
+				return
+			}
+		}
+		operand.assertion = nil
+	}
 	if operand.defaultSQLScan {
 		// Native Scan replaces the payload at a pointer to an empty interface.
 		if pointer, ok := t.Underlying().(*types.Pointer); ok {
@@ -110,7 +127,7 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 		}
 	}
 	observation := boxedObservation{value, point}
-	visit := boxedVisit{observation, operand.path, operand.use}
+	visit := boxedVisit{observation, operand.path, operand.use, operand.assertion}
 	storage := walk.storage
 	if walk.seen[visit] || walk.active[observation] || !storage.work.take() {
 		return
@@ -155,18 +172,18 @@ func (c *serializationChecker) checkBoxedValue(value ssa.Value, operand encoding
 			c.checkBoxedAssertion(assertion, operand, point, walk)
 		}
 	case *ssa.Phi:
-		for _, edge := range value.Edges {
-			c.checkBoxedValue(edge, operand, point, walk)
+		for index, edge := range value.Edges {
+			if operand.operation != "encode" || storage.referenceEdgeFeasible(point.block, value.Block(), index) {
+				c.checkBoxedValue(edge, operand, point, walk)
+			}
 		}
 		return
 	case *ssa.Field:
-		origin := storage.projectedReference(value.X, []int{value.Field}, make(map[valueVisit]bool), nil)
-		c.checkBoxedValue(origin, operand, point, walk)
+		c.checkBoxedProjection(value.X, []int{value.Field}, operand, point, walk)
 		return
 	case *ssa.Index:
 		if index, known := integerValue(value.Index); known {
-			origin := storage.projectedReference(value.X, []int{int(index)}, make(map[valueVisit]bool), nil)
-			c.checkBoxedValue(origin, operand, point, walk)
+			c.checkBoxedProjection(value.X, []int{int(index)}, operand, point, walk)
 		}
 		return
 	case *ssa.UnOp:
@@ -192,13 +209,26 @@ func (c *serializationChecker) checkBoxedAssertion(assertion *ssa.TypeAssert, op
 	if !interfaceValueType(assertion.AssertedType) {
 		return
 	}
-	asserted := assertion.AssertedType.Underlying().(*types.Interface)
-	// A merged interface can fail this static type check even when one of
-	// its concrete payloads satisfies the assertion. Filter each incoming
-	// value before walking its payload to cover that case.
-	if origin := unboxSlotArgument(assertion.X); types.Implements(origin.Type(), asserted) {
-		c.checkBoxedValue(assertion.X, operand, point, walk)
+	// The interface at a merge need not implement the asserted interface.
+	// Apply the assertion when the walk reaches a concrete candidate.
+	operand.assertion = &payloadAssertion{assertion.AssertedType.Underlying().(*types.Interface), operand.assertion}
+	c.checkBoxedValue(assertion.X, operand, point, walk)
+}
+
+func (c *serializationChecker) checkBoxedProjection(value ssa.Value, path []int, operand encodingOperand, point flowPoint, walk *boxedWalk) {
+	seen := make(map[valueVisit]bool)
+	if operand.operation != "encode" {
+		c.checkBoxedValue(walk.storage.projectedReference(value, path, seen, nil), operand, point, walk)
+		return
 	}
+	search := boxedReferenceSearch(point)
+	for candidate := range walk.storage.projectedReferences(value, path, seen, search).origins {
+		c.checkBoxedValue(candidate, operand, point, walk)
+	}
+}
+
+func boxedReferenceSearch(point flowPoint) *referenceSearch {
+	return &referenceSearch{active: make(map[memoryVisit]bool), collectAlternatives: true, observation: point.block}
 }
 
 func (c *serializationChecker) checkBoxedCollection(view collectionView, operand encodingOperand, point, use flowPoint, walk *boxedWalk) {
@@ -248,7 +278,11 @@ func (c *serializationChecker) checkBoxedStorage(location address, t types.Type,
 		view := collectionView{storage: location, element: shape.Elem(), end: shape.Len(), capacity: exactCapacity(shape.Len())}
 		c.checkBoxedCollection(view, operand, point, use, walk)
 	default:
-		if value := storage.exactStoredReference(location, point); value != nil {
+		if operand.operation == "encode" && localStorageRoot(location.root) {
+			for value := range storage.referenceOrigin(location, point, boxedReferenceSearch(use)).origins {
+				c.checkBoxedValue(value, operand, use, walk)
+			}
+		} else if value := storage.exactStoredReference(location, point); value != nil {
 			c.checkBoxedValue(value, operand, use, walk)
 		}
 	}

@@ -332,6 +332,99 @@ func CopyBranchSourceKeepsUnwrittenSlot(valid ID, skip bool) []ID {
 	return destination // want "return .* an empty zeroflow.ID"
 }
 
+func CopyToBranchDestination(valid ID, chooseSecond bool) ID {
+	first, second := []ID{valid}, []ID{valid}
+	destination := first
+	if chooseSecond {
+		destination = second
+	}
+	copy(destination, []ID{""})
+	return first[0] // want "(?s)certainty: possible.*operation: return"
+}
+
+func CopyToBranchDestinationAfterEarlyReturn(valid ID, chooseSecond, stop bool) ID {
+	first, second := []ID{valid}, []ID{valid}
+	destination := first
+	if chooseSecond {
+		destination = second
+	}
+	if stop {
+		return valid
+	}
+	copy(destination, []ID{""})
+	return first[0] // want "(?s)certainty: possible.*operation: return"
+}
+
+func CopyToDisjointBranchAfterEarlyReturn(valid ID, chooseSecond, stop bool) ID {
+	first, second := []ID{valid}, []ID{valid}
+	destination := first
+	if chooseSecond {
+		destination = second
+	}
+	if stop {
+		return valid
+	}
+	if chooseSecond {
+		copy(destination, []ID{""})
+	}
+	return first[0]
+}
+
+func ReturnCollectionAfterSelectedCopy(valid ID, chooseSecond bool) []ID {
+	first, second := []ID{valid, valid}, []ID{valid, valid}
+	destination := first
+	if chooseSecond {
+		destination = second
+	}
+	copy(destination, []ID{""})
+	return first // want "(?s)certainty: possible.*operation: return.*path: \"\\[0\\]\""
+}
+
+func CopyToFixedDestination(valid ID) ID {
+	first := []ID{valid}
+	copy(first, []ID{""})
+	return first[0] // want "(?s)certainty: known.*operation: return"
+}
+
+func CopyToDisjointDestination(valid ID) ID {
+	first, second := []ID{valid}, []ID{valid}
+	copy(second, []ID{""})
+	return first[0]
+}
+
+func ClearBranchDestination(valid ID, chooseSecond bool) ID {
+	first, second := []ID{valid}, []ID{valid}
+	destination := first
+	if chooseSecond {
+		destination = second
+	}
+	clear(destination)
+	return first[0] // want "(?s)certainty: possible; reason: cleared-element.*operation: return"
+}
+
+func ClearBranchDestinationAfterEarlyReturn(valid ID, chooseSecond, stop bool) ID {
+	first, second := []ID{valid}, []ID{valid}
+	destination := first
+	if chooseSecond {
+		destination = second
+	}
+	if stop {
+		return valid
+	}
+	clear(destination)
+	return first[0] // want "(?s)certainty: possible; reason: cleared-element.*operation: return"
+}
+
+func AppendToBranchDestination(valid ID, chooseSecond bool) ID {
+	first, second := []ID{valid}, []ID{valid}
+	destination := first[:0]
+	if chooseSecond {
+		destination = second[:0]
+	}
+	_ = append(destination, "")
+	return first[0] // want "(?s)certainty: possible.*operation: return"
+}
+
 func CopyEmptyBranchSource(valid ID, skip bool) []ID {
 	destination, source := []ID{valid}, []ID{valid}
 	if skip {

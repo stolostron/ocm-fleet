@@ -11,7 +11,8 @@ import (
 )
 
 func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
-	if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok {
+	callee := expressionObject(c.pass.TypesInfo, call.Fun)
+	if builtin, ok := callee.(*types.Builtin); ok {
 		switch builtin.Name() {
 		case "clear":
 			if !c.emptyTransferOperand(call.Args[0]) {
@@ -61,6 +62,33 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 		}
 		return parameters.At(index).Type()
 	}, ancestors)
+	if _, builtin := callee.(*types.Builtin); !builtin && count == len(call.Args) {
+		c.checkCallExposure(call, callee, signature, ancestors)
+	}
+}
+
+func (c *checker) checkCallExposure(call *ast.CallExpr, callee types.Object, signature *types.Signature, ancestors []ast.Node) {
+	function, named := callee.(*types.Func)
+	opaque := !named
+	offset := 0
+	if selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := c.pass.TypesInfo.Selections[selector]; selection != nil {
+			opaque = opaque || interfaceValueType(selection.Recv())
+			if selection.Kind() == types.MethodExpr {
+				offset = 1
+			}
+		}
+	}
+	var fact *functionContract
+	if named {
+		fact = c.contracts.functions[function.Origin()]
+	}
+	for index, argument := range call.Args {
+		parameter := min(index, signature.Params().Len()-1) - offset
+		if opaque || fact.effectForParameter(parameter).Publishes {
+			c.checkEscapingStorage(argument, ancestors, "argument")
+		}
+	}
 }
 
 func (c *checker) copyMayWrite(call *ast.CallExpr) bool {
@@ -182,10 +210,67 @@ func (c *checker) zeroCapacitySlice(value ast.Expr) bool {
 }
 
 func (c *checker) checkSend(statement *ast.SendStmt, ancestors []ast.Node) {
+	c.checkEscapingStorage(statement.Value, ancestors, "send")
 	info := c.pass.TypesInfo
 	if channel, ok := operandUnderlying(info.TypeOf(statement.Chan)).(*types.Chan); ok {
 		c.checkTransfer(statement.Value, info.TypeOf(statement.Value), channel.Elem(), ancestors)
 	}
+}
+
+func (c *checker) checkStoreExposure(target, value ast.Expr, ancestors []ast.Node) {
+	info := c.pass.TypesInfo
+	root := storageRootVariable(info, target)
+	if packageVariable(root) || root != nil && storeUsesReference(info, target) && c.isParameter(root, ancestors) {
+		c.checkEscapingStorage(value, ancestors, "assignment")
+	}
+}
+
+// An assignment through a parameter's pointer, map, or slice reaches caller
+// storage. Replacing a descriptor in a by-value parameter stays local.
+func storeUsesReference(info *types.Info, target ast.Expr) bool {
+	for {
+		switch targetExpr := ast.Unparen(target).(type) {
+		case *ast.StarExpr:
+			return true
+		case *ast.SelectorExpr:
+			if selection := info.Selections[targetExpr]; selection != nil && selection.Indirect() {
+				return true
+			}
+			target = targetExpr.X
+		case *ast.IndexExpr:
+			if _, sliced := ast.Unparen(targetExpr.X).(*ast.SliceExpr); !sliced {
+				switch operandUnderlying(info.TypeOf(targetExpr.X)).(type) {
+				case *types.Pointer, *types.Slice, *types.Map:
+					return true
+				}
+			}
+			target = targetExpr.X
+		case *ast.SliceExpr:
+			switch operandUnderlying(info.TypeOf(targetExpr.X)).(type) {
+			case *types.Pointer, *types.Slice:
+				return true
+			}
+			target = targetExpr.X
+		default:
+			return false
+		}
+	}
+}
+
+func (c *checker) isParameter(variable *types.Var, ancestors []ast.Node) bool {
+	for _, node := range slices.Backward(ancestors) {
+		if signature := functionSignature(c.pass.TypesInfo, node); signature != nil {
+			if signature.Recv() == variable {
+				return true
+			}
+			for parameter := range signature.Params().Variables() {
+				if parameter == variable {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (c *checker) checkLiteralTransfers(literal *ast.CompositeLit, ancestors []ast.Node) {
@@ -207,7 +292,7 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 	results := c.enclosingResults(ancestors)
 	if len(statement.Results) == 0 {
 		for result := range results.Variables() {
-			if owner := c.storageAliases[result]; owner != nil && !c.approved(owner, ancestors) {
+			if owner := c.storageAliases[result].policy(c.storageAliases); owner != nil && !c.approved(owner, ancestors) {
 				c.reportProtected(statement, owner, "domainconstruct.mutable-exposure", "return", "mutable-contents",
 					"do not expose mutable contents of "+owner.name+" through result "+result.Name())
 			}
@@ -259,6 +344,9 @@ func (c *checker) checkEscapingStorage(value ast.Expr, ancestors []ast.Node, ope
 }
 
 func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) *policy {
+	if address, ok := ast.Unparen(value).(*ast.UnaryExpr); ok && address.Op == token.AND && c.descriptorVariable(address.X) != nil {
+		return c.unapprovedOwner(address.X, ancestors)
+	}
 	if base := c.mutableStorageBase(value); base != nil {
 		return c.unapprovedOwner(base, ancestors)
 	}
@@ -489,12 +577,19 @@ func (c *checker) checkTransfer(value ast.Expr, source, target types.Type, ances
 
 func (c *checker) enclosingResults(ancestors []ast.Node) *types.Tuple {
 	for _, parent := range slices.Backward(ancestors) {
-		switch function := parent.(type) {
-		case *ast.FuncDecl:
-			return c.pass.TypesInfo.Defs[function.Name].Type().(*types.Signature).Results()
-		case *ast.FuncLit:
-			return c.pass.TypesInfo.TypeOf(function).(*types.Signature).Results()
+		if signature := functionSignature(c.pass.TypesInfo, parent); signature != nil {
+			return signature.Results()
 		}
+	}
+	return nil
+}
+
+func functionSignature(info *types.Info, node ast.Node) *types.Signature {
+	switch function := node.(type) {
+	case *ast.FuncDecl:
+		return info.Defs[function.Name].Type().(*types.Signature)
+	case *ast.FuncLit:
+		return info.TypeOf(function).(*types.Signature)
 	}
 	return nil
 }

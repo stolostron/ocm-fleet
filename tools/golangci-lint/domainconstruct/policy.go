@@ -7,6 +7,8 @@ import (
 	"go/types"
 	"slices"
 	"strings"
+
+	"golang.org/x/tools/go/types/objectpath"
 )
 
 type policy struct {
@@ -51,13 +53,14 @@ func domainType(t types.Type) *types.Named {
 	return nil
 }
 
-// constructionFact carries the type's policy across package boundaries. Function
-// permissions stay local to the package that owns the protected type.
+// constructionFact carries the type's policy and the identities of its callable
+// constructors across packages. Only the owning package grants permissions.
 type constructionFact struct {
-	Constructors  []string
-	ZeroValid     bool
-	Serialization []string
-	Snapshot      bool
+	Constructors     []string
+	ConstructorPaths []objectpath.Path
+	ZeroValid        bool
+	Serialization    []string
+	Snapshot         bool
 }
 
 func (*constructionFact) AFact() {}
@@ -132,6 +135,9 @@ func (c *checker) collectPolicy(spec *ast.TypeSpec, doc *ast.CommentGroup) {
 			return
 		}
 		p.functions[function.Origin()] = true
+		if path, err := objectpath.For(function.Origin()); err == nil {
+			fact.ConstructorPaths = append(fact.ConstructorPaths, path)
+		}
 	}
 	// A declared hydration hook owns the same representation writes as a
 	// restoration constructor. Encoding hooks still consume valid values.

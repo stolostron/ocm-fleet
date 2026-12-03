@@ -28,9 +28,11 @@ type checker struct {
 	pass           *analysis.Pass
 	policies       policySet
 	contracts      *contractSet
-	storageAliases map[*types.Var]*policy
+	storageAliases map[*types.Var]storageBinding
+	loopContinues  *map[*types.Var]storageBinding
 	closureDefs    map[*types.Var]*ast.FuncLit
 	functionUses   map[*types.Var]int
+	directCalls    map[*types.Var]*ast.CallExpr
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -90,6 +92,9 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		c.checkCommunicationClause(node, ancestors)
 		return false
 	case *ast.FuncLit:
+		if c.closureCheckedAtInvocation(node, ancestors) {
+			return false
+		}
 		if len(c.storageAliases) != 0 {
 			c.checkClosure(node, ancestors)
 			return false
@@ -100,6 +105,11 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		}
 		c.checkCallTransfers(node, ancestors)
 		c.checkGenericConstruction(node, ancestors)
+		if variable, ok := expressionObject(c.pass.TypesInfo, node.Fun).(*types.Var); ok {
+			if literal := c.closureDefs[variable]; literal != nil && c.directClosureCall(variable) == node {
+				c.checkClosure(literal, ancestors)
+			}
+		}
 	case *ast.CompositeLit:
 		if p := c.policy(c.pass.TypesInfo.TypeOf(node)); p != nil &&
 			!c.approved(p, ancestors) && !zeroCompositeContents(c.pass.TypesInfo, node) {
@@ -108,15 +118,23 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		}
 		c.checkLiteralTransfers(node, ancestors)
 	case *ast.ValueSpec:
+		if len(node.Names) == len(node.Values) {
+			for index, name := range node.Names {
+				c.checkStoreExposure(name, node.Values[index], ancestors)
+			}
+		}
 		c.checkTransfers(node.Values, len(node.Names), func(index int) types.Type {
 			return c.pass.TypesInfo.Defs[node.Names[index]].Type()
 		}, ancestors)
 	case *ast.ReturnStmt:
 		c.checkReturn(node, ancestors)
 	case *ast.AssignStmt:
-		for _, target := range node.Lhs {
+		for index, target := range node.Lhs {
 			if !c.checkAssignment(target, ancestors) {
 				return false
+			}
+			if len(node.Lhs) == len(node.Rhs) {
+				c.checkStoreExposure(target, node.Rhs[index], ancestors)
 			}
 			if node.Tok != token.ASSIGN && node.Tok != token.DEFINE {
 				if p := c.policy(c.pass.TypesInfo.TypeOf(target)); p != nil && !c.approved(p, ancestors) {
@@ -246,8 +264,13 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 }
 
 func (c *checker) checkAssignment(target ast.Expr, ancestors []ast.Node) bool {
-	if _, identifier := ast.Unparen(target).(*ast.Ident); identifier {
-		return true // Rebinding a slice or map does not write its backing storage.
+	switch target := ast.Unparen(target).(type) {
+	case *ast.Ident:
+		return true
+	case *ast.StarExpr:
+		if c.storageDescriptor(target.X) != nil {
+			return true // This rebinds the local descriptor.
+		}
 	}
 	return c.checkWrite(target, ancestors)
 }
@@ -268,7 +291,11 @@ func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node) bool {
 }
 
 func (c *checker) checkAddressExposure(expression, target ast.Expr, ancestors []ast.Node) bool {
-	// Taking a descriptor's address preserves its possible storage owner.
+	// A local descriptor's address retains its binding. Check the owner at
+	// dereference or at the operation that transfers the pointer.
+	if address, ok := expression.(*ast.UnaryExpr); ok && address.Op == token.AND && c.descriptorVariable(target) != nil {
+		return true
+	}
 	p := c.unapprovedOwner(target, ancestors)
 	if p == nil {
 		return true
@@ -283,12 +310,17 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 	case *ast.Ident:
 		if len(c.storageAliases) != 0 {
 			variable, _ := c.pass.TypesInfo.Uses[expr].(*types.Var)
-			if owner := c.storageAliases[variable]; owner != nil && !c.approved(owner, ancestors) {
+			if owner := c.storageAliases[variable].policy(c.storageAliases); owner != nil && !c.approved(owner, ancestors) {
 				return owner
 			}
 		}
 	case *ast.CallExpr:
 		if source := c.storageConversionSource(expr); source != nil {
+			if _, shallow := c.pass.TypesInfo.TypeOf(expr).Underlying().(*types.Struct); shallow {
+				if owner := c.policy(c.pass.TypesInfo.TypeOf(source)); owner != nil && !c.approved(owner, ancestors) {
+					return owner
+				}
+			}
 			return c.unapprovedOwner(source, ancestors)
 		}
 		if source := c.emptySpreadAppendSource(expr); source != nil {

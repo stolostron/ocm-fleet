@@ -522,6 +522,11 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 				if origin := c.exactStoredReference(location, instructionPoint(value)); origin != nil {
 					return c.collectionOfIn(origin, context)
 				}
+				if _, global := directGlobalSlot(value.X); global {
+					if slice, ok := value.Type().Underlying().(*types.Slice); ok {
+						return collectionView{storage: location, element: slice.Elem(), end: -1, capacity: capacityBounds{max: -1}, value: value}, true
+					}
+				}
 			}
 		}
 	case *ssa.FieldAddr:
@@ -727,6 +732,21 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 				if _, asynchronous := call.(*ssa.Go); asynchronous {
 					continue
 				}
+				if problem, replaces, affected := c.branchCollectionWrite(execution, view, use, values, covered, seen); len(affected) != 0 {
+					if problem != nil || replaces {
+						return problem
+					}
+					prior := c.collectionAtProblem(view, before, use, context, values, covered, seen)
+					if prior != nil {
+						index, _, known := splitElementPath(prior.path)
+						if !known || index < 0 || slices.ContainsFunc(affected, func(span elementRange) bool {
+							return int64(index) >= span.start && (span.end < 0 || int64(index) < span.end)
+						}) {
+							return prior.uncertain()
+						}
+					}
+					return prior
+				}
 				switch builtin.Name() {
 				case "clear":
 					if destination, ok := c.collectionOfIn(common.Args[0], context); ok && sameStorage(destination.storage, view.storage) {
@@ -746,10 +766,6 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 						}
 					}
 				case "copy":
-					// A destination selected by a branch can overlap this view
-					// even when collectionOf cannot resolve it. An extension can
-					// reuse the source's branch handling and preserve prior values
-					// on edges that leave the slots untouched.
 					if destination, ok := c.collectionOfIn(common.Args[0], context); ok && sameStorage(destination.storage, view.storage) {
 						destination = boundedView(destination, context)
 						if source, ok := c.collectionOfIn(common.Args[1], context); ok {
@@ -979,7 +995,7 @@ func (c *zeroChecker) collectionHandoffProblem(view collectionView, covered []el
 	}
 	for _, remaining := range uncoveredViews(view, covered) {
 		storage := mutationTarget{remaining.storage, &elementRange{remaining.start, remaining.end}}
-		if c.storageSharedBefore(storage, after) && !c.work.exhausted() {
+		if c.storageAffectedByHandoff(storage, after) && !c.work.exhausted() {
 			problem.path = fieldPath(elementLabel(remaining.start), problem.path)
 			return problem
 		}
@@ -1040,7 +1056,7 @@ func (c *zeroChecker) branchCopyProblem(value ssa.Value, destination, view colle
 		return nil, destination.start
 	}
 	end, feasible := destination.end, false
-	for source, edge := range c.branchCopySources(value, point, context) {
+	for source, edge := range c.branchCollectionViews(value, point, context) {
 		feasible = true
 		if source.dynamicStart || source.end < 0 {
 			end = destination.start
@@ -1059,10 +1075,10 @@ func (c *zeroChecker) branchCopyProblem(value ssa.Value, destination, view colle
 	return nil, end
 }
 
-func (c *zeroChecker) branchCopySources(value ssa.Value, point flowPoint, context flowContext) iter.Seq2[collectionView, flowContext] {
+func (c *zeroChecker) branchCollectionViews(value ssa.Value, point flowPoint, context flowContext) iter.Seq2[collectionView, flowContext] {
 	return func(yield func(collectionView, flowContext) bool) {
-		phi, ok := value.(*ssa.Phi)
-		if !ok || phi.Block() != point.block || len(phi.Edges) != 2 || slices.ContainsFunc(phi.Block().Preds, phi.Block().Dominates) {
+		phi := collectionChoice(value, point.block)
+		if phi == nil {
 			return
 		}
 		for index, incoming := range phi.Edges {
@@ -1084,6 +1100,82 @@ func (c *zeroChecker) branchCopySources(value ssa.Value, point flowPoint, contex
 			}
 		}
 	}
+}
+
+// A two-way merge can be observed on a later dominated path. Loop headers
+// require iteration-specific bindings, which this walk leaves unresolved.
+func collectionChoice(value ssa.Value, use *ssa.BasicBlock) *ssa.Phi {
+	if phi, ok := value.(*ssa.Phi); ok && len(phi.Edges) == 2 && phi.Block().Dominates(use) &&
+		!slices.ContainsFunc(phi.Block().Preds, phi.Block().Dominates) {
+		return phi
+	}
+	return nil
+}
+
+func (c *zeroChecker) branchCollectionWrite(execution executedCall, observed collectionView, use flowPoint,
+	values map[valueVisit]bool, covered []elementRange, seen map[collectionVisit]bool) (*zeroProblem, bool, []elementRange) {
+	call := execution.call.Common()
+	operation := call.Value.(*ssa.Builtin).Name()
+	switch operation {
+	case "clear":
+	case "copy", "append":
+		if len(call.Args) != 2 {
+			return nil, false, nil
+		}
+	default:
+		return nil, false, nil
+	}
+	if _, merged := call.Args[0].(*ssa.Phi); !merged || observed.dynamicStart {
+		return nil, false, nil
+	}
+	var affected []elementRange
+	var alternatives zeroAlternatives
+	replaces := !execution.conditional
+	for destination, edge := range c.branchCollectionViews(call.Args[0], execution.before, execution.context) {
+		if !sameStorage(destination.storage, observed.storage) || destination.dynamicStart {
+			alternatives.add(nil)
+			replaces = false
+			continue
+		}
+		var source collectionView
+		known := true
+		switch operation {
+		case "copy":
+			source, known = c.collectionOfIn(call.Args[1], edge)
+			if known {
+				destination = copyWriteView(destination, boundedView(source, edge))
+			}
+		case "append":
+			effect, ok := c.appendEffectForView(destination, call.Args[1], edge)
+			destination, source, known = effect.writes, effect.added, ok
+			if !ok {
+				alternatives.add(nil)
+				replaces = false
+				continue
+			}
+		}
+		written := intersectView(observed, destination.start, destination.possibleEnd())
+		var problem *zeroProblem
+		if written.size() != 0 && !rangeCovered(covered, written.start, written.end) {
+			affected = append(affected, elementRange{written.start, written.end})
+			if operation == "clear" {
+				problem = c.unfilledCollection(written, covered, reasonCleared, edge.use).
+					step("source", execution.call.Pos(), "clear sets collection elements to zero")
+			} else if known {
+				problem = c.copiedCollectionProblem(source, written, destination.start, execution.before, use, edge, values, covered, seen)
+			}
+			if destination.guaranteedEnd() < written.end || written.end < 0 {
+				problem = problem.uncertain()
+			}
+		}
+		alternatives.add(problem)
+		replaces = replaces && known && observed.end >= 0 && destination.start <= observed.start && destination.guaranteedEnd() >= observed.end
+	}
+	problem := alternatives.problem()
+	if execution.conditional || c.work.exhausted() {
+		problem = problem.uncertain()
+	}
+	return problem, replaces && !c.work.exhausted(), affected
 }
 
 // A definite zero write over a fixed array range can replace members of the
@@ -1154,19 +1246,48 @@ func (c *zeroChecker) collectionWriteProblem(execution executedCall, location ad
 	if !ok {
 		return nil, false, false
 	}
-	var destination, source collectionView
-	context := execution.context
 	switch builtin.Name() {
-	case "clear", "copy":
-		destination, ok = c.collectionOfIn(common.Args[0], context)
-	case "append":
-		effect, known := c.appendEffect(common, context)
-		destination, source, ok = effect.writes, effect.added, known
+	case "clear", "copy", "append":
 	default:
 		return nil, false, false
 	}
+	if destination, known := c.collectionOfIn(common.Args[0], execution.context); known {
+		return c.collectionWriteToView(destination, execution, location, t, use, values, seen)
+	}
+	var alternatives zeroAlternatives
+	definite = true
+	for destination, edge := range c.branchCollectionViews(common.Args[0], execution.before, execution.context) {
+		branch := execution
+		branch.context = edge
+		problem, written, possible := c.collectionWriteToView(destination, branch, location, t, use, values, seen)
+		alternatives.add(problem)
+		definite = definite && written
+		overlaps = overlaps || possible
+	}
+	return alternatives.problem(), definite && overlaps && !c.work.exhausted(), overlaps
+}
+
+func (c *zeroChecker) collectionWriteToView(destination collectionView, execution executedCall, location address, t types.Type, use flowPoint,
+	values map[valueVisit]bool, seen map[memoryVisit]bool) (problem *zeroProblem, definite, overlaps bool) {
+	if destination.storage.root == nil || destination.storage.root != location.root {
+		return nil, false, false
+	}
+	common := execution.call.Common()
+	operation := common.Value.(*ssa.Builtin).Name()
+	context := execution.context
+	var source collectionView
+	if operation == "append" {
+		if len(common.Args) != 2 {
+			return nil, false, false
+		}
+		effect, known := c.appendEffectForView(destination, common.Args[1], context)
+		if !known {
+			return nil, false, false
+		}
+		destination, source = effect.writes, effect.added
+	}
 	base := len(destination.storage.path)
-	if !ok || destination.storage.root != location.root || len(location.path) <= base || !pathPrefix(location.path, destination.storage.path) {
+	if len(location.path) <= base || !pathPrefix(location.path, destination.storage.path) {
 		return nil, false, false
 	}
 	destination = boundedView(destination, context)
@@ -1177,7 +1298,7 @@ func (c *zeroChecker) collectionWriteProblem(execution executedCall, location ad
 	}
 	_, asynchronous := execution.call.(*ssa.Go)
 	definite = !execution.conditional && !asynchronous && !destination.dynamicStart && index < destination.guaranteedEnd()
-	if builtin.Name() == "clear" {
+	if operation == "clear" {
 		problem := c.zeroType(t, "", context.use)
 		if problem != nil {
 			problem.reason = reasonCleared
@@ -1185,9 +1306,10 @@ func (c *zeroChecker) collectionWriteProblem(execution executedCall, location ad
 		return problem.step("source", execution.call.Pos(), "clear sets collection elements to zero"), definite, true
 	}
 
-	if builtin.Name() == "copy" {
-		source, ok = c.collectionOfIn(common.Args[1], context)
-		if !ok {
+	if operation == "copy" {
+		var known bool
+		source, known = c.collectionOfIn(common.Args[1], context)
+		if !known {
 			problem, covered, overlaps := c.branchCopyFieldProblem(common.Args[1], destination, location, t, execution, use, values, seen)
 			return problem, definite && covered, overlaps
 		}
@@ -1204,7 +1326,7 @@ func (c *zeroChecker) branchCopyFieldProblem(value ssa.Value, destination collec
 		return nil, false, false
 	}
 	covered = true
-	for source, edge := range c.branchCopySources(value, execution.before, execution.context) {
+	for source, edge := range c.branchCollectionViews(value, execution.before, execution.context) {
 		if source.dynamicStart || source.end < 0 {
 			covered = false
 			continue
@@ -1288,9 +1410,16 @@ func (c *zeroChecker) appendEffect(call *ssa.CallCommon, context flowContext) (a
 		return appendEffect{}, false
 	}
 	before, beforeKnown := c.collectionOfIn(call.Args[0], context)
-	added, addedKnown := c.collectionOfIn(call.Args[1], context)
+	if !beforeKnown {
+		return appendEffect{}, false
+	}
+	return c.appendEffectForView(before, call.Args[1], context)
+}
+
+func (c *zeroChecker) appendEffectForView(before collectionView, source ssa.Value, context flowContext) (appendEffect, bool) {
+	added, addedKnown := c.collectionOfIn(source, context)
 	before, added = boundedView(before, context), boundedView(added, context)
-	if !beforeKnown || !addedKnown || before.dynamicStart || added.dynamicStart ||
+	if !addedKnown || before.dynamicStart || added.dynamicStart ||
 		before.end < 0 || before.end != before.guaranteedEnd() || before.capacity.max >= 0 && before.end > before.capacity.max {
 		return appendEffect{}, false
 	}

@@ -80,11 +80,87 @@ non-nil error sentinels against reassignment and address-taking by other
 packages. `domainserialization` checks the shared `optional.Optional[T]` at
 codec boundaries, including when `T` is a plain type.
 
+### Domain flow analysis scope
+
+The audits check enrolled values from construction to use or handoff, in
+domain code, its callers, adapters, and tests. Track a value through ordinary
+typed operations while its relevant writes are locally visible. Across calls,
+use the type's contract, declared error or presence relationships, recognized
+codec boundaries, and bounded summaries of simple helpers. Domain-typed inputs
+and successful domain results can be used under those contracts. The domain's
+constructors, aggregate methods, and codec tests establish its business
+invariants. See [domain ownership](../../server/docs/domain.md#field-access-and-getters)
+and [boundary representations](../../server/docs/serialization.md).
+
+| Area | In scope | Outside the required analysis |
+| --- | --- | --- |
+| Ownership and transfer | Check direct writes, local aliases, shallow copies that expose mutable representation, and the value at a return, store, call, or channel send. This includes visible uses in deferred calls. Check a receive's presence when closing the channel can produce an invalid zero. | Reconstructing mutable storage after it has been shared through a global, queue, goroutine, pool, or unknown callback. This applies even in race-free or entirely sequential code. |
+| Collections and loops | Follow local fields and elements, common branches, map lookups, append-based construction, complete sequential fills, and visible partial fills, copies, and clears. | Establishing the exact overlap of several dynamically offset views or tracking a particular allocation across iterations through a changing alias. |
+| Callbacks and status | Check arguments and callback bodies, including constructor options and iterator bodies. Preserve a local value and `found` flag assigned together in a range loop when the use checks that flag. Follow ordinary error checks, wrapping and forwarding, declared presence results, and `Optional.Get`. | Proving when or how often an opaque callback ran, or that a sequence of conditional defers and recovery repaired a result. Inferring presence from a mutable cache's separate fields is also outside scope. |
+| Generics, interfaces, and serialization | Check known type arguments, direct construction and boxing, typed workflow ports, and concrete envelopes. A checked native decode can establish an identifiable destination. Local branches may agree on that destination or select disjoint additional outputs. | Following arbitrary generic transformations, indirect dispatch, or reflective mutations. Tracing serialized bytes through a framework or deciding which of several runtime-selected aliases a decoder initialized. |
+
+For example, the [inventory resolver](../../server/internal/application/inventory_report_service.go)
+ranges over aliases, assigns `target, found = name, true` on a successful
+lookup, and checks `found` before returning `target`. The loop may run zero
+times. The local guard establishes exactly the fact the return needs.
+
+At a cutoff, check the visible operation and drop any inference that depends
+on the hidden effect. For example, returning an aggregate's private map
+exposes it regardless of what a caller later does. Passing a zero local to an
+unknown output function leaves evidence for a **possible** zero at a later
+use. Passing an already-valid value to that function supplies no new zero
+evidence by itself. For a decoder, a visible alternative
+destination can invalidate a prior value even when success cannot prove
+which slot was initialized. Independent copies, typed writes, and direct
+uses still receive their ordinary checks. Exhausting a work budget also
+leaves an incomplete proof. Reserve **known** for violations the available
+evidence establishes.
+
+Publication records which storage was shared. Assigning `published = a[:0]`
+exposes the backing elements up to the slice's capacity. To weaken a fact
+about `a[i]` at a later operation, identify a possible write through an
+argument or receiver, a capture, or a bounded helper summary that reaches the
+overlapping range. A helper that writes through `published` qualifies even
+with no arguments. An opaque `f()` or a completion signal alone leaves the
+prior fact intact under this scope. A callback can access a global through a
+hidden path in Go. The proof excludes that effect.
+
+For a receive on a locally allocated channel, use the references its visible
+producers could have supplied before that receive. This includes the selected
+case of a `select`. Two separate local channels with exclusive, disjoint
+payloads keep their pointees distinct. Sending the same pointer on both channels
+preserves the alias. Account for a producer that can reach both the channel
+and the pointer. If several candidates can reach one receive, the analysis may
+stop before reconstructing queue order or producer scheduling.
+
 Go's `unsafe` memory operations are out of scope for the domain audits.
 `domainzero` treats unsafe builtins and conversions through `unsafe.Pointer`
 as opaque. The analyzer can miss reads and writes through pointer arithmetic
 or pointer round trips through `uintptr`. Ordinary typed operations still
 receive zero-value checks.
+
+For a review finding, identify the domain operation, the contract it relies
+on, and the evidence needed to establish or invalidate it. Losing the guard
+while forwarding a declared `(T, bool, error)` is a regression. Determining
+which of several pointers came out of one queue from its earlier receives is
+optional precision. The detailed cases below describe current capabilities.
+An existing recognizer or regression fixture for one such case does not
+commit the analyzer to every combination of those effects. Fix unsupported
+certainty at the point where the proof is lost. Expand the scope when a
+representative domain or adapter use justifies the extra inference.
+
+Run `npx nx run go-lint-tool:test-enrollment` when changing these boundaries.
+The tooling project's normal tests include this target. It enrolls a sample of
+actual server types in a temporary module copy and checks a typed client's
+expected findings and clean uses. For a proposed reduction in precision, also
+run `server:lint:domain` on the same enrolled server tree with each analyzer.
+Compare individual findings, including certainty, in production and test code.
+A new warning on a valid domain idiom matters as much as a lost catch. Include
+a case that exercises the inference being removed. Apply the
+[latency criteria](#analysis-performance) to each proposed cut.
+
+The [implementation plan](domain-flow-plan.md) records the regression cases
+and acceptance criteria for this scope.
 
 ### Enrolling domain types
 
@@ -99,8 +175,10 @@ for new types and work through related existing types one at a time.
    apply. Run the [focused audit](#domain-audits) to find affected uses.
 3. Fix producers, consumers, adapters, and
    [domain fixtures](../../server/docs/testing.md#domain-fixtures) in the
-   enrollment change. For a confirmed analyzer error, add a regression case
-   and fix the analyzer. Document narrow exceptions at the site that needs them.
+   enrollment change. For a confirmed analyzer error, apply the
+   [flow analysis scope](#domain-flow-analysis-scope) and add a regression
+   case for the affected guarantee. Document narrow exceptions at the site
+   that needs them.
 4. Run `npx nx run server:verify` before moving on to the next type.
 
 ### Construction checks
@@ -162,9 +240,15 @@ field, a pointer read from a protected collection, a map field, or a slice
 with accessible backing storage also exposes the representation.
 A copied array or struct can expose protected contents when it retains
 mutable references, including when the copy dereferences a protected pointer.
-Returns and explicit `append` elements are checked for exposed storage
-through interface conversions, `new(value)` initializers, and members of
-aggregate literals.
+Returns, stores into global or directly addressed caller storage, channel sends,
+and explicit `append` elements check exposed storage through interface
+conversions, `new(value)` initializers, and members of aggregate literals.
+A store into a field of a package variable uses the same root as a retaining
+helper. Replacing a field of an ordinary by-value parameter stays local.
+An opaque callback or a helper with a
+retention summary can expose storage through its arguments. A reference field
+selected through a shallow struct conversion retains its owner. Scalar field
+reads and detached copies of scalar elements preserve encapsulation.
 Straight-line local bindings retain the owner of a pointer, slice, or map
 through boxing, copies of protected interface fields or elements, pointer
 dereferences that copy another pointer, and conversions that keep the same
@@ -188,25 +272,24 @@ the guard operand's owner when a case type can carry a pointer, slice, map,
 or interface payload. Multi-type and default clauses can retain the owner
 through their interface bindings.
 A classic `for` initializer sees the incoming owners and can bind an alias
-for use inside the loop. A binding used repeatedly in the loop must remain
-unchanged in the body and post statement. A classic `for`, `switch`, or
-`select` can retain an incoming binding after the statement when it contains
-no direct assignment to that binding.
+for use inside the loop. The first body entry sees that binding before the
+post statement runs. A `switch` or `select` can retain an incoming binding
+after the statement when its clauses preserve it.
 Ranging over a protected slice, map, array, or array pointer can bind its owner
 to a pointer, slice, map, or interface iteration value inside the loop body.
 Pointer and interface keys from a protected map can also carry its owner. A
-range body can bind an outer variable to protected storage for later uses.
-Incoming owners remain possible after
-the range because the loop can execute zero iterations. Each specification
-in a local `var` group is bound before the next initializer is checked. A closure
-body sees the aliases present at the literal. Creating the closure preserves
-those bindings in the surrounding code. A direct call to a literal or a single-use local
-closure can rebind a captured descriptor when the body proves a straight-line
-replacement with fresh or protected storage.
+range body can bind an outer variable to protected storage for later uses,
+including through a `continue` on the final iteration. Incoming owners remain
+possible after the range because the loop can execute zero iterations. Each
+specification in a local `var` group is bound before the next initializer is
+checked. A single-use local closure invoked directly checks its captures at
+the call. A closure that can escape checks direct operations in its body at
+the literal. A direct call can also rebind a captured descriptor when the body
+proves a straight-line replacement with fresh or protected storage.
 Saving a pointer-receiver method value can implicitly take the address of a
-protected field and uses the same exposure check. Taking the address of a
-descriptor preserves its possible owner. Later assignments can establish new
-bindings. Pointer, slice, and map conversions preserve the owner when they
+protected field and uses the same exposure check. A pointer to a local slice
+or map descriptor follows the descriptor's binding at the dereference or
+handoff. Pointer, slice, and map conversions preserve the owner when they
 share the original storage. Converting between pointer types with the same
 pointee preserves that pointee's construction contract. Slice and map
 assertions also preserve ownership.
@@ -242,9 +325,12 @@ type or is boxed into an interface. Field reads through conversions between
 structs with the same layout and fixed reads from array literals retain their
 sources. Tuple call results keep their sources through assignments and `var`
 declarations. The call's argument expressions are checked independently.
-The checks include conversions returned on a known failure or absence path.
-Calls to approved constructors remain ordinary Go calls; the checker does not
-prove their validation logic correct.
+The checks include constructions evaluated for sends, callback arguments, or
+discarded literal fields, including through a bounded generic forwarding summary.
+They also include conversions returned on a known
+failure or absence path. Approved methods match the resolved method identity,
+including aliases of instantiated receivers. Constructors retain responsibility
+for validating their arguments.
 
 All equivalent zero storage forms are allowed by `domainconstruct`: `var value T`,
 `new(T)`, `T{}`, and scalar zero conversions. `domainzero` checks their consumption,
@@ -369,7 +455,11 @@ constant array indexes can retain boxed payloads when the stored value is known,
 including when selecting a field of an element from an array copy.
 This includes values assigned to slots in a recognized fresh slice result or
 written through a slice or pointer-to-array parameter.
-Conversion between interface types also preserves a known concrete payload.
+Conversion between interface types preserves a known concrete payload. At an
+encoder, a local merge can supply several payloads, including through a field
+selected from a merged envelope. An interface assertion filters each concrete
+candidate by its method set. A repeated check of an unchanged boolean can
+exclude an incoming payload at a guarded encoder call.
 
 Decoder destinations accept zero output storage. A parameter selected for both
 encoding and decoding must already be valid. Native SQL `Scan` into a pointer
@@ -390,9 +480,9 @@ pointer type. An overlapping write through a merged pointer or a
 helper can invalidate the supplying slot's earlier origin. This includes
 writes through pointer-slot addresses boxed in an interface, possible appends
 to the slot's backing array, writes through a possibly aliasing borrowed
-slice, and handoffs that can reassign a captured pointer slot. A call can reach a slot through a selected
-closure or through an address previously published to shared storage,
-including the address of a slice header or interface slot. For a
+slice, and handoffs that can reassign a captured pointer slot. A selected
+closure or a callee with a visible write through a published address can
+replace a slice header or interface slot. For a
 private slot, a helper that writes through
 a disjoint argument or only reads the supplying slot can leave its origin
 intact. The checker keeps tracking required fields in an ordinary envelope.
@@ -644,6 +734,17 @@ forwarding the value with its matching indicators. Valid-zero types retain
 their valid zeros. On an inactive path the analysis can preserve the payload
 through boxing or pointer storage.
 
+If dropping presence allows `zero, nil` to escape a concrete `(ID, error)`
+wrapper, report at its return. A caller that checks the wrapper's error can
+rely on its successful-result contract. Report the lost guard once. If the
+policy first becomes known at a generic call such as `drop[ID](...)`, report
+there. A direct generic relay carries that obligation to the first concrete
+instantiation. Copying a status to a local preserves its association with the
+payload until the copy is overwritten. A caller that independently ignores
+its own required status still gets a finding at use. A wrapper forwarding absence must declare
+`//domain:presence` on its own outward declaration and forward the matching
+payload, presence flag and error, when present.
+
 Facts follow the declaration across packages and statically resolved calls,
 including method values and expressions. Each interface method and concrete
 function or method supplies its own fact. Invalid signatures, duplicate markers,
@@ -672,8 +773,10 @@ not a blanket exemption for the payload or its constructors.
 before consuming a T whose zero is invalid, or forward the pair through another
 declared presence API. Get returns exactly zero T on absence, so payloads with
 valid zeros, such as nil pointers and empty slices, retain that validity. Error
-guards on other APIs remain independent. The analyzer trusts this small shared
-implementation's contract; tests exercise its actual source across packages.
+guards on other APIs remain independent. When a helper's summary establishes
+absence on every error return, a wrapper can forward the Optional after
+discarding that error. `Get` still requires its presence check. Tests exercise
+the shared implementation across packages.
 
 The analyzer has limited visibility into later writes through pointers and
 slice backing storage in generic wrappers. See
@@ -761,17 +864,23 @@ edge; a `continue` that skips an assignment or a `break` does not establish that
 contract. A complete fill also requires stable backing storage. Channels and
 recognized synchronization operations, including `sync.Once.Do`, `sync.Map`
 reads, `sync.Locker.Lock`, `sync.Pool.Get`, successful mutex lock attempts,
-atomic loads, and atomic read-modify-write operations, can hand control to
-another owner after a view has been published.
+atomic loads, and atomic read-modify-write operations, can expose a write from
+another owner when a visible launch or handoff can reach that storage.
+Borrowed storage and private queues used only for local sends and receives
+need independent evidence of a writer.
 Publication includes a helper that stores the view in a global or an insertion
 as a key or value into a map that can be global or borrowed. Copying a
 caller-owned struct can retain a borrowed map field. Stores through
 global slice headers and borrowed pointers can also publish a view, including
-when an interface assertion supplies the borrowed pointer. The same
-sharing evidence can invalidate earlier writes to collection slots, a guarded read,
-pre-handoff `errors.Join` contents, and an iterator flag's earlier
-initialization. A previously stored invalid boxed value can still reach a use
-after synchronization, with possible certainty if the storage could change.
+when an interface assertion supplies the borrowed pointer. A later write
+through a named global view is limited to the overlap of the callee's indexes
+and the published view's capacity. The global slot can be a field, and a
+definite replacement of that slot cuts the route to the old backing storage.
+A visible writer can invalidate earlier
+writes to collection slots, a guarded read, pre-handoff `errors.Join` contents,
+or an iterator flag's earlier initialization. A previously stored invalid
+boxed value can still reach a use after synchronization with possible certainty
+when the storage could change.
 Later writes can reestablish validity in slots they
 replace. Guarded lengths and exact offsets narrow the backing range affected
 by a copy or clear. A guard that establishes a nil or zero-length destination
@@ -782,7 +891,10 @@ replaces the prior values in slots it definitely covers, including boxed
 payloads replaced with nil interfaces. A definite clear or a transfer of
 proven zero scalar elements into a fixed array range can invalidate evidence
 that the containing value is nonzero. Transfers include a `copy` or an append
-that reuses the backing array.
+that reuses the backing array. A local branch can select the destination of
+these writes, including on a path that continues past an unrelated early return.
+A zero written on one feasible branch is possible at a later
+use, and an independent disjoint slot keeps its prior evidence.
 A reslice with a variable low bound and a known high bound can expose
 unfilled slots past the original length, up to that high bound.
 A slice-to-array pointer exposes the converted prefix. An array value records
@@ -924,8 +1036,8 @@ Compiler-generated iterator yields have a bounded local summary for paired
 returns and initialization proved by a checked flag. The flag must describe the
 current invocation when the iterator runs in a loop. The proof requires the
 yield to control the flag. The iterator and the yield's other captures must
-leave the paired storage outside their reach. Publishing the flag before the
-call can invalidate the proof even after a local reset. Ordinary callbacks use
+leave the paired storage outside their reach. A visible route from the iterator
+to a previously published flag can invalidate a later reset. Ordinary callbacks use
 the general mutation rules. Copies made before mutation retain their state, and
 a later explicit zero assignment remains invalid. Length relationships beyond the
 simple helper contracts above are not inferred. Error factories whose non-nil
@@ -948,7 +1060,8 @@ facts before export. Independent facts can settle while unresolved contracts
 continue to converge. SSA queries share a work budget across paths, field
 traversals, and related lookups. Slice view lookups through alternative helper
 results share that budget. Collection reference scans charge each instruction
-they inspect, and a scan stopped by the budget retains possible reachability.
+they inspect. An incomplete reachability scan limits what the analyzer can
+prove and supplies no new zero evidence.
 A boxed serialization walk stops visiting fields at its limit.
 Sparse `errors.Join` writes also charge for
 the ranges that must be merged. A return gets a fresh proof budget for its
@@ -988,6 +1101,17 @@ mutation queries. Compare fresh golangci-lint caches with a warm compiler cache
 when measuring analyzer changes. Check both findings and provenance against a
 baseline; an unchanged lint run mostly measures upstream cache and package
 loading costs.
+
+Accept a simpler implementation with flat timings when it preserves in-scope
+findings and clean uses and adds no warnings to the real enrolled corpus.
+Reject regressions on in-scope code regardless of speed. If a cut adds
+**possible** findings on real code solely because out-of-scope precision was
+lost, identify the affected uses and require a repeatable end-to-end latency
+gain worth that diagnostic cost. Pair baseline and candidate runs on the same
+corpus and toolchain with Nx caching bypassed, fresh linter caches and a warm
+compiler cache. Alternate run order and compare the median and spread. Use
+microbenchmarks to explain a change and the representative audit to measure
+the trade-off.
 
 ## Why a dedicated module
 

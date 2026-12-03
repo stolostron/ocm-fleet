@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/constant"
 	"go/types"
+
+	"golang.org/x/tools/go/types/objectpath"
 )
 
 func (c *checker) checkGenericConstruction(call *ast.CallExpr, ancestors []ast.Node) {
@@ -22,6 +24,13 @@ func (c *checker) checkGenericConstruction(call *ast.CallExpr, ancestors []ast.N
 				target = tuple.At(result.Result).Type()
 			}
 			if !c.checkGenericSource(result.Value, target, call, function, ancestors) {
+				return
+			}
+		}
+	}
+	for _, construction := range fact.Constructions {
+		if target := calledTypeArgument(c.pass.TypesInfo, call, construction.ConstructionType); target != nil {
+			if !c.checkGenericSource(construction, target, call, function, ancestors) {
 				return
 			}
 		}
@@ -101,20 +110,12 @@ func constructorCall(p *policy, target types.Type, function *types.Func) bool {
 	if named == nil || function.Pkg() != named.Obj().Pkg() {
 		return false
 	}
-	// A constructor directive can spell a receiver through an alias. Matching
-	// its resolved method identity would avoid comparing different spellings.
-	name := function.Name()
-	if receiver := function.Type().(*types.Signature).Recv(); receiver != nil {
-		typeName := receiver.Type()
-		if pointer, ok := typeName.(*types.Pointer); ok {
-			typeName = pointer.Elem()
-		}
-		if named, ok := typeName.(*types.Named); ok {
-			name = named.Obj().Name() + "." + name
-		}
+	if p.functions != nil {
+		return p.functions[function.Origin()]
 	}
-	for _, constructor := range p.fact.Constructors {
-		if name == constructor {
+	for _, path := range p.fact.ConstructorPaths {
+		object, err := objectpath.Object(function.Pkg(), path)
+		if resolved, ok := object.(*types.Func); err == nil && ok && resolved.Origin() == function.Origin() {
 			return true
 		}
 	}

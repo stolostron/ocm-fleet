@@ -96,7 +96,7 @@ func (c *zeroChecker) filledByLoop(view collectionView, header, exit *ssa.BasicB
 	storage := mutationTarget{view.storage, &elementRange{view.start, view.end}}
 	for _, handoff := range handoffs {
 		if c.blockReachedFromPredecessors(handoff.block, backEdges) == notZero &&
-			c.storageSharedBefore(storage, flowPoint{handoff.block, handoff.index + 1}) {
+			c.storageAffectedByHandoff(storage, flowPoint{handoff.block, handoff.index + 1}) {
 			if !c.work.exhausted() && !borrowedRoot(view.storage.root) {
 				return false, handoff.block.Instrs[handoff.index]
 			}
@@ -107,7 +107,15 @@ func (c *zeroChecker) filledByLoop(view collectionView, header, exit *ssa.BasicB
 }
 
 func (c *zeroChecker) storageSharedBefore(storage mutationTarget, point flowPoint) bool {
-	if borrowedRoot(storage.root) {
+	return c.storageReachableBefore(storage, point, false)
+}
+
+func (c *zeroChecker) storageAffectedByHandoff(storage mutationTarget, point flowPoint) bool {
+	return c.storageReachableBefore(storage, point, true)
+}
+
+func (c *zeroChecker) storageReachableBefore(storage mutationTarget, point flowPoint, requireHandoff bool) bool {
+	if !requireHandoff && borrowedRoot(storage.root) {
 		return true
 	}
 	pending := []flowPoint{point}
@@ -127,7 +135,11 @@ func (c *zeroChecker) storageSharedBefore(storage mutationTarget, point flowPoin
 			if launch, ok := instruction.(*ssa.Go); ok && c.mutationIn(launch.Common(), storage, before) != mutationReadOnly {
 				return true
 			}
-			for value := range c.publishedValues(instruction) {
+			values := c.publishedValues(instruction)
+			if requireHandoff {
+				values = c.handoffValues(instruction)
+			}
+			for value := range values {
 				if c.mayReferenceStorage(value, storage, before, make(map[ssa.Value]bool)) {
 					return true
 				}
@@ -136,6 +148,80 @@ func (c *zeroChecker) storageSharedBefore(storage mutationTarget, point flowPoin
 		for _, predecessor := range point.block.Preds {
 			pending = append(pending, flowPoint{predecessor, len(predecessor.Instrs)})
 		}
+	}
+	return false
+}
+
+// A handoff can involve a writer through a channel visible outside these
+// local operations or through a launched callback's capture.
+func (c *zeroChecker) handoffValues(instruction ssa.Instruction) iter.Seq[ssa.Value] {
+	return func(yield func(ssa.Value) bool) {
+		switch i := instruction.(type) {
+		case *ssa.Send:
+			if c.channelMayBeShared(i.Chan) {
+				yield(i.X)
+			}
+		case *ssa.Select:
+			for _, state := range i.States {
+				if state.Send != nil && c.channelMayBeShared(state.Chan) && !yield(state.Send) {
+					return
+				}
+			}
+		case *ssa.Call:
+			common := i.Common()
+			if receiver, method := synchronizationMethod(common); receiver == "WaitGroup" && method == "Go" {
+				if callback := contractArgument(common, 0); callback != nil {
+					yield(callback)
+				}
+			}
+		}
+	}
+}
+
+func (c *zeroChecker) channelMayBeShared(channel ssa.Value) bool {
+	for {
+		alias, ok := channel.(*ssa.ChangeType)
+		if !ok {
+			break
+		}
+		if !c.work.take() {
+			return true
+		}
+		channel = alias.X
+	}
+	if _, local := channel.(*ssa.MakeChan); !local {
+		return true
+	}
+	return c.channelHasExternalUse(channel)
+}
+
+// Sends, receives, and directional aliases of a private queue are local
+// operations. Other uses can expose it without any proof of queue order.
+func (c *zeroChecker) channelHasExternalUse(channel ssa.Value) bool {
+	for _, reference := range *channel.Referrers() {
+		if !c.work.take() {
+			return true
+		}
+		switch use := reference.(type) {
+		case *ssa.Send, *ssa.Select, *ssa.DebugRef:
+			continue
+		case *ssa.UnOp:
+			if use.Op == token.ARROW {
+				continue
+			}
+		case *ssa.ChangeType:
+			if use.X == channel && !c.channelHasExternalUse(use) {
+				continue
+			}
+		case *ssa.Call:
+			if builtin, ok := use.Common().Value.(*ssa.Builtin); ok {
+				switch builtin.Name() {
+				case "close", "len", "cap":
+					continue
+				}
+			}
+		}
+		return true
 	}
 	return false
 }
