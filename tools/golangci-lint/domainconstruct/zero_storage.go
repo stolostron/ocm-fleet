@@ -30,6 +30,9 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function, includeBorrowedBuff
 				// Once a local address is published, an ordinary call can reach it
 				// without receiving it as an argument. Index direct publications
 				// by root so unpublished slots need no additional path search.
+				// Publishing a slice view can leave the old origin of a slot
+				// visible to the backward search. Index the reachable backing
+				// range, including capacity, to invalidate overlapping slots.
 				for value := range c.publishedValues(instruction) {
 					location, known := addressOf(unboxSlotArgument(value))
 					if known && localStorageRoot(location.root) {
@@ -61,6 +64,9 @@ func (c *zeroChecker) indexStores(functions []*ssa.Function, includeBorrowedBuff
 		}
 		for _, call := range collectionWrites {
 			c.resetWork()
+			// A branch-selected destination may leave a possible write
+			// unindexed. Covering it requires both indexing the incoming
+			// ranges and following the copied value on overlapping paths.
 			if view, known := c.builtinWriteView(call); known && view.size() != 0 && localStorageRoot(view.storage.root) {
 				if c.collectionWrites == nil {
 					c.collectionWrites = make(map[ssa.Value][]mutationTarget)

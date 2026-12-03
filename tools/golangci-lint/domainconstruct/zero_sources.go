@@ -211,6 +211,9 @@ func (c *zeroChecker) sourceSliceView(call *ssa.Call, result int, value ssa.Valu
 	}
 	// A successful result's allocation may have a different length and
 	// capacity from a failed or absent result. Header facts cover every return.
+	// The view still uses the call result as its backing root. If failure
+	// can return fallback storage, the contents walk also needs those
+	// possible roots.
 	view.capacity, view.length, view.lengthBase = capacityBounds{max: -1}, nil, 0
 	view.setLengthBounds(0, -1)
 	if length, known := c.callResultLength(call, result); known {

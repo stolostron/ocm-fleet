@@ -26,6 +26,9 @@ func (c *zeroChecker) argumentUse(call *ssa.CallCommon, index int) valueUse {
 	for _, boundary := range c.contracts.boundariesFor(function, c.policies) {
 		for _, input := range boundary.Encode {
 			if callArgumentIndex(call, input) == index {
+				// The first matching encoder supplies the use. A later
+				// custom encoder can read fields omitted by default JSON.
+				// Combine the matching uses before limiting field selection.
 				if boundary.DefaultJSONEncode {
 					return jsonFields
 				}

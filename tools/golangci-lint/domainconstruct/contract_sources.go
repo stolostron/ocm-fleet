@@ -320,6 +320,9 @@ func (e *sourceEvaluator) assignedSource(expressions []ast.Expr, count, index in
 
 // Bind the error of a tuple call when it is discarded or stored alongside a
 // single value with a known failure source.
+// A wrapper around (T, bool, error) can lose an absent zero while forwarding a
+// nil error. Preserve the presence and error associations independently to
+// cover that case.
 func (e *sourceEvaluator) callWithBoundError(values []ast.Expr, bindings int, target func(int) ast.Expr, state sourceState) (*ast.CallExpr, failedBinding) {
 	if len(values) != 1 || bindings < 2 {
 		return nil, failedBinding{}
@@ -461,6 +464,9 @@ func (e *sourceEvaluator) recordReturn(statement *ast.ReturnStmt, state sourceSt
 		}
 		var failureSource valueSource
 		if call != nil {
+			// Forwarding an error as data, such as any, can hide the failure
+			// payload from the outward summary. That summary needs both
+			// sources when its results no longer distinguish success.
 			failureSource = e.inferredSource(call, callResult, state, true)
 		} else if binding, tracked := state.failures[variable]; tracked && state.errors[binding.status] == unknown {
 			if e.forwardsError(statement, binding.status) {
@@ -515,6 +521,9 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		}
 	case *ast.SelectorExpr:
 		if selection := e.builder.pass.TypesInfo.Selections[expression]; selection != nil && selection.Kind() == types.FieldVal {
+			// Projection keeps the selected field's source. Checking
+			// constructions in discarded fields requires separate evidence
+			// for expressions evaluated before the selection.
 			return projectSource(e.expression(expression.X, state), selection.Index())
 		}
 	case *ast.IndexExpr:

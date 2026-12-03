@@ -140,6 +140,9 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 	}
 	seen[value] = true
 	defer delete(seen, value)
+	// SSA uses Convert for conversions through unsafe.Pointer. A write
+	// through such a conversion can escape this walk. Track its operand
+	// to recover the original typed address.
 	switch value := value.(type) {
 	case *ssa.MakeClosure:
 		for _, binding := range value.Bindings {

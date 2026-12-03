@@ -52,6 +52,10 @@ func (result *referenceResult) addAlternative(value ssa.Value) {
 	result.alternatives = append(result.alternatives, value)
 }
 
+// projectedReference recovers one origin. A codec check can miss a payload
+// when an aggregate merges distinct field values. A bounded walk of the
+// incoming fields could check each candidate and still require agreement
+// for an exact write destination.
 func (c *zeroChecker) projectedReference(value ssa.Value, path []int, seen map[valueVisit]bool, search *referenceSearch) ssa.Value {
 	visit := valueVisit{value, pathKey(path), value.Type()}
 	if seen[visit] {

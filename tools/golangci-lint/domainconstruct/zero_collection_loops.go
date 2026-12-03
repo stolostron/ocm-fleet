@@ -247,6 +247,10 @@ func (c *zeroChecker) filledOnPaths(view collectionView, header, block *ssa.Basi
 	defer delete(seen, block)
 	for _, instruction := range slices.Backward(block.Instrs) {
 		if store, ok := instruction.(*ssa.Store); ok && assignments[store] {
+			// One SSA allocation site can create a different pointee on each
+			// iteration. A later iteration can clear an older pointee through
+			// a carried alias. Detecting that write needs iteration-specific
+			// history. A deferred consumer also needs its cleanup position.
 			return c.problem(store.Val, nil, view.element, use, context, values) == nil && !c.work.exhausted()
 		}
 	}

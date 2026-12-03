@@ -164,6 +164,8 @@ func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
 	}
 	// The initializer runs once. The repeated statements can carry only
 	// unchanged bindings without a loop join.
+	// A post statement can obscure an owner that still exists on first entry.
+	// A loop join would need to keep the first-entry and back-edge states.
 	c.forgetStorageRebindings(statement.Body)
 	if statement.Post != nil {
 		c.forgetStorageRebindings(statement.Post)
@@ -224,6 +226,8 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 	c.storageAliases = incoming
 	if !c.blockTerminates(statement.Body) {
 		// The incoming owners can still reach later uses if the range is empty.
+		// A continue can carry a new owner to the next iteration or to the
+		// exit. Preserving it requires recording bindings on that edge.
 		c.mergeStorageAliases(bodyAliases, ancestors)
 	}
 }
@@ -274,6 +278,8 @@ func (c *checker) mergeStorageAliases(aliases map[*types.Var]*policy, ancestors 
 
 // Check the body using bindings at the literal, including writes before a
 // rebind. Creating the closure leaves the surrounding bindings in place.
+// A captured descriptor can change before invocation. For a resolved call,
+// checking at the call site could use the current binding.
 func (c *checker) checkClosure(literal *ast.FuncLit, ancestors []ast.Node) {
 	outer := c.storageAliases
 	c.storageAliases = maps.Clone(outer)
@@ -421,6 +427,9 @@ func (c *checker) singleFunctionUse(variable *types.Var) bool {
 	return c.functionUses[variable] == 1
 }
 
+// Bindings retain an owner at assignment time. A pointer to a local slice or
+// map descriptor can observe a later rebind. Resolving the descriptor at the
+// dereference would recover any protected owner introduced by that rebind.
 func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources []ast.Expr, ancestors []ast.Node) {
 	type binding struct {
 		variable *types.Var

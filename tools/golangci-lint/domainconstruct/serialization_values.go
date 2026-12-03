@@ -193,6 +193,9 @@ func (c *serializationChecker) checkBoxedAssertion(assertion *ssa.TypeAssert, op
 		return
 	}
 	asserted := assertion.AssertedType.Underlying().(*types.Interface)
+	// A merged interface can fail this static type check even when one of
+	// its concrete payloads satisfies the assertion. Filter each incoming
+	// value before walking its payload to cover that case.
 	if origin := unboxSlotArgument(assertion.X); types.Implements(origin.Type(), asserted) {
 		c.checkBoxedValue(assertion.X, operand, point, walk)
 	}

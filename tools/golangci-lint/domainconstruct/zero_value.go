@@ -568,6 +568,8 @@ func (c *zeroChecker) uncheckedCallResult(call *ssa.Call, result int, t types.Ty
 
 // Inert failure or absence payloads may contain a non-nil pointer to an invalid
 // value. Optional absence does not make an unchecked payload valid.
+// The walk can flag an absent Optional that is merely forwarded. A narrower
+// check needs to preserve the unchecked-error warning when Get consumes it.
 func (c *zeroChecker) failedResultProblem(t types.Type, reason zeroReason, use valueUse, seen map[types.Type]valueUse) *zeroProblem {
 	use = c.useForType(t, use)
 	// A custom marshaler can require a whole-value check of a type whose
@@ -1047,6 +1049,9 @@ func addressOf(value ssa.Value) (address, bool) {
 	return address{}, false
 }
 
+// instructionPoint finds the index by scanning the block. Repeated lookups
+// can be quadratic in large blocks. A per-block index could amortize those
+// scans if they become significant in profiles.
 func instructionPoint(instruction ssa.Instruction) flowPoint {
 	block := instruction.Block()
 	for index, candidate := range block.Instrs {

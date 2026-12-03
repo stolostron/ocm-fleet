@@ -220,6 +220,9 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 		return false
 	}
 	var owner *policy
+	// A shallow struct conversion can drop the source's domain identity and
+	// retain its mutable fields. Checking that case requires following those
+	// fields through the conversion.
 	if _, pointer := types.Unalias(source).(*types.Pointer); pointer && !interfaceValueType(target) {
 		if p := c.policy(source); p != nil && !c.approved(p, ancestors) {
 			owner = p

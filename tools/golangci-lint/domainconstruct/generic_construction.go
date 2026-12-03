@@ -101,6 +101,8 @@ func constructorCall(p *policy, target types.Type, function *types.Func) bool {
 	if named == nil || function.Pkg() != named.Obj().Pkg() {
 		return false
 	}
+	// A constructor directive can spell a receiver through an alias. Matching
+	// its resolved method identity would avoid comparing different spellings.
 	name := function.Name()
 	if receiver := function.Type().(*types.Signature).Recv(); receiver != nil {
 		typeName := receiver.Type()

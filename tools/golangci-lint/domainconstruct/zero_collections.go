@@ -1225,6 +1225,9 @@ func (c *zeroChecker) branchCopyFieldProblem(value ssa.Value, destination collec
 func (c *zeroChecker) copiedFieldProblem(source, destination collectionView, location address, t types.Type, execution executedCall,
 	use flowPoint, values map[valueVisit]bool, seen map[memoryVisit]bool) (*zeroProblem, bool) {
 	if destination.dynamicStart || source.dynamicStart {
+		// A dynamic offset can still overwrite this field. Extending the
+		// check requires finding which source slots can reach it and which
+		// writes are guaranteed.
 		return nil, false
 	}
 	base := len(destination.storage.path)
