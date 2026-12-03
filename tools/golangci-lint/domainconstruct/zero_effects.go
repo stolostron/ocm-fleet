@@ -129,7 +129,8 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 	if value == nil {
 		return false
 	}
-	if basic, scalar := value.Type().Underlying().(*types.Basic); scalar && basic.Kind() != types.UnsafePointer {
+	// Treat unsafe.Pointer as opaque, including when a call returns it.
+	if _, scalar := value.Type().Underlying().(*types.Basic); scalar {
 		return false
 	}
 	if target, ok := c.collectionAddress(value); ok && storage.overlaps(target) {
@@ -140,9 +141,8 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 	}
 	seen[value] = true
 	defer delete(seen, value)
-	// SSA uses Convert for conversions through unsafe.Pointer. A write
-	// through such a conversion can escape this walk. Track its operand
-	// to recover the original typed address.
+	// SSA represents unsafe pointer casts with Convert. Writes through these
+	// casts are outside the scope of this walk.
 	switch value := value.(type) {
 	case *ssa.MakeClosure:
 		for _, binding := range value.Bindings {
@@ -238,6 +238,9 @@ func (c *zeroChecker) mayReferenceStorage(value ssa.Value, storage mutationTarge
 			}
 		}
 	case *ssa.Call:
+		if unsafeBuiltin(&value.Call) {
+			return false
+		}
 		if builtin, ok := value.Call.Value.(*ssa.Builtin); ok && builtin.Name() == "append" {
 			if view, known := c.collectionOf(value); known && view.storage.root == value {
 				view.end = view.capacity.max

@@ -264,14 +264,14 @@ func (c *zeroChecker) checkInstruction(instruction ssa.Instruction, point flowPo
 			}
 		}
 	case *ssa.Convert:
-		if !c.representationConversion(instruction.X.Type(), instruction.Type(), point) {
+		if c.checksConversionOperand(instruction.X.Type(), instruction.Type(), point) {
 			check(instruction.X, "conversion", wholeValue, 0)
 		}
 	case *ssa.ChangeType:
 		if interfaceValueType(instruction.Type()) && interfaceValueType(instruction.X.Type()) {
 			break // Interface conversion preserves the payload until it is used.
 		}
-		if !types.Identical(instruction.Type(), instruction.X.Type()) && !c.representationConversion(instruction.X.Type(), instruction.Type(), point) {
+		if !types.Identical(instruction.Type(), instruction.X.Type()) && c.checksConversionOperand(instruction.X.Type(), instruction.Type(), point) {
 			check(instruction.X, "conversion", wholeValue, 0)
 		}
 	case *ssa.Store:
@@ -317,7 +317,7 @@ func processExitBefore(panicValue *ssa.Panic, point flowPoint) bool {
 
 func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint, context flowContext, executingDefer bool) {
 	call := instruction.Common()
-	if typeOnlyCall(call) {
+	if unsafeBuiltin(call) || typeOnlyCall(call) {
 		return
 	}
 	_, deferred := instruction.(*ssa.Defer)
@@ -398,9 +398,29 @@ func (c *zeroChecker) ownRepresentation(t types.Type, point flowPoint) bool {
 	return p != nil && declared && p.functions[function.Origin()]
 }
 
-func (c *zeroChecker) representationConversion(source, target types.Type, point flowPoint) bool {
+func (c *zeroChecker) checksConversionOperand(source, target types.Type, point flowPoint) bool {
+	if unsafePointerConversion(source, target) {
+		return false
+	}
 	_, scalar := target.Underlying().(*types.Basic)
-	return scalar && c.policies.lookup(target) == nil && types.Identical(source.Underlying(), target.Underlying()) && c.ownRepresentation(source, point)
+	if scalar && c.policies.lookup(target) == nil && types.Identical(source.Underlying(), target.Underlying()) {
+		return !c.ownRepresentation(source, point)
+	}
+	return true
+}
+
+func unsafePointerConversion(source, target types.Type) bool {
+	pointer := types.Typ[types.UnsafePointer]
+	return collectionOperandShape(target) == pointer || collectionOperandShape(source) == pointer && !interfaceValueType(target)
+}
+
+func unsafeBuiltin(call *ssa.CallCommon) bool {
+	if builtin, ok := call.Value.(*ssa.Builtin); ok {
+		// SSA stores the unqualified name of an unsafe builtin.
+		_, unsafe := types.Unsafe.Scope().Lookup(builtin.Name()).(*types.Builtin)
+		return unsafe
+	}
+	return false
 }
 
 func typeOnlyCall(call *ssa.CallCommon) bool {

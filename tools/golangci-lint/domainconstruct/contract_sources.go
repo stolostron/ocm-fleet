@@ -629,10 +629,16 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 		if interfaceValueType(target) || types.Identical(target, operand) {
 			return e.expression(call.Args[0], state)
 		}
+		// Keep the generic constructor check with an unknown operand for an
+		// unsafe pointer conversion.
+		var source valueSource
+		if !unsafePointerConversion(operand, target) {
+			source = e.expression(call.Args[0], state)
+		}
 		structure, structTarget := target.Underlying().(*types.Struct)
 		return valueSource{
 			Kind:             sourceConversion,
-			Values:           []valueSource{e.expression(call.Args[0], state)},
+			Values:           []valueSource{source},
 			ConstructionType: declaredTypeParameter(target, e.signature),
 			PreservesFields:  structTarget && types.IdenticalIgnoreTags(structure, operand.Underlying()),
 		}

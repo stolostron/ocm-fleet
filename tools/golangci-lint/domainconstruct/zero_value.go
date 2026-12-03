@@ -108,6 +108,9 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 	case *ssa.SliceToArrayPointer:
 		return c.collectionProblem(value, point, context, seen)
 	case *ssa.Call:
+		if unsafeBuiltin(&value.Call) {
+			return nil
+		}
 		if problem := c.callResultProblem(value, 0, path, t, point, context, seen); problem != nil {
 			return problem
 		}
@@ -143,8 +146,14 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 		}
 		return alternatives.problem().step("branch", value.Pos(), "merge values from incoming branches")
 	case *ssa.ChangeType:
+		if unsafePointerConversion(value.X.Type(), value.Type()) {
+			return nil
+		}
 		return c.problem(value.X, path, t, point, context, seen)
 	case *ssa.Convert:
+		if unsafePointerConversion(value.X.Type(), value.Type()) {
+			return nil
+		}
 		if target, ok := exactOperandType(value.Type()).Underlying().(*types.Basic); ok && target.Kind() == types.String {
 			// A conversion from an integer always produces one rune.
 			if source, ok := exactOperandType(value.X.Type()).Underlying().(*types.Basic); ok && source.Info()&types.IsInteger != 0 {

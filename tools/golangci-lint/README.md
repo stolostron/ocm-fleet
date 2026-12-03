@@ -80,6 +80,12 @@ non-nil error sentinels against reassignment and address-taking by other
 packages. `domainserialization` checks the shared `optional.Optional[T]` at
 codec boundaries, including when `T` is a plain type.
 
+Go's `unsafe` memory operations are out of scope for the domain audits.
+`domainzero` treats unsafe builtins and conversions through `unsafe.Pointer`
+as opaque. The analyzer can miss reads and writes through pointer arithmetic
+or pointer round trips through `uintptr`. Ordinary typed operations still
+receive zero-value checks.
+
 ### Enrolling domain types
 
 Keep the linters enabled in normal verification. Declare applicable contracts
@@ -881,8 +887,8 @@ Supported helper summaries retain the known origins described above. Taking a
 value's address can invalidate its inferred origin, including when calling a
 promoted pointer method implicitly takes the address. The checker does not
 prove arbitrary callee effects, global mutable storage, concurrent mutation,
-arbitrary callback execution, complex loop correlations or generic transformations,
-or reflection and unsafe writes. Dynamic slice offsets can require checking a
+arbitrary callback execution, complex loop correlations, generic transformations,
+or writes through reflection. Dynamic slice offsets can require checking a
 broader backing range than the program uses. Unknown interface payloads and
 unsupported helper bodies can lose provenance; absence of a finding is not a
 validity proof. A call that can reach a local through an output pointer, boxed
