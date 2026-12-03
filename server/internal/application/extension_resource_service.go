@@ -24,6 +24,8 @@ type ExtensionResourceService struct {
 	resumeWF      domain.ResumeManagedResourceWorkflow
 	provenanceSvc *domain.ProvenanceService
 	now           func() time.Time
+	durableType   domain.ResourceType
+	durable       *DurableExecutor
 }
 
 // ExtensionResourceServiceOption configures an
@@ -37,6 +39,15 @@ func WithExtensionResourceClock(fn func() time.Time) ExtensionResourceServiceOpt
 		if fn != nil {
 			s.now = fn
 		}
+	}
+}
+
+// WithDurableManagedResource enables the prototype for a registered type
+// whose target uses platform authorization and returns no managed outputs.
+func WithDurableManagedResource(rt domain.ResourceType, executor *DurableExecutor) ExtensionResourceServiceOption {
+	return func(s *ExtensionResourceService) {
+		s.durableType = rt
+		s.durable = executor
 	}
 }
 
@@ -78,11 +89,15 @@ type CreateExtensionResourceInput struct {
 
 // Create persists a pre-validated extension resource, derives
 // fulfillment strategies from the type's management relation, and
-// starts the create workflow. Spec validation is handled at the
+// starts durable advancement. Spec validation is handled at the
 // transport layer via protovalidate before reaching this method.
 func (s *ExtensionResourceService) Create(ctx context.Context, in CreateExtensionResourceInput) (domain.ExtensionResourceView, error) {
 	if len(in.Spec) == 0 {
 		return domain.ExtensionResourceView{}, fmt.Errorf("%w: spec is required", domain.ErrInvalidArgument)
+	}
+
+	if s.durable != nil && in.ResourceType == s.durableType {
+		return s.createDurable(ctx, in)
 	}
 
 	tx, err := s.store.BeginReadOnly(ctx)
@@ -90,74 +105,81 @@ func (s *ExtensionResourceService) Create(ctx context.Context, in CreateExtensio
 		return domain.ExtensionResourceView{}, fmt.Errorf("begin tx: %w", err)
 	}
 	defer tx.RollbackOnExit()
-
-	typeDef, err := tx.ExtensionResources().GetType(ctx, in.ResourceType)
+	prepared, err := s.prepareCreate(ctx, tx, in)
 	if err != nil {
-		return domain.ExtensionResourceView{}, fmt.Errorf("lookup type %q: %w", in.ResourceType, err)
+		return domain.ExtensionResourceView{}, err
 	}
-
-	mgmt := typeDef.Management()
-	if mgmt == nil {
-		return domain.ExtensionResourceView{}, fmt.Errorf(
-			"%w: type %q has no management metadata; cannot create managed instance",
-			domain.ErrInvalidArgument, in.ResourceType)
-	}
-
-	var prov *domain.Provenance
-	if len(in.UserSignature) > 0 {
-		ac := AuthFromContext(ctx)
-		if ac == nil || ac.Subject == nil {
-			return domain.ExtensionResourceView{}, fmt.Errorf(
-				"%w: signing a resource requires an authenticated caller",
-				domain.ErrInvalidArgument,
-			)
-		}
-		prov, err = s.provenanceSvc.BuildManagedResourceProvenance(
-			ctx,
-			tx.SignerEnrollments(),
-			ac.Subject,
-			in.ResourceType,
-			in.Name,
-			in.Spec,
-			1,
-			in.UserSignature,
-			in.ValidUntil,
-		)
-		if err != nil {
-			return domain.ExtensionResourceView{}, fmt.Errorf("build provenance: %w", err)
-		}
-	} else if in.Provenance != nil {
-		prov = in.Provenance
-	}
-
 	if err := tx.Commit(); err != nil {
 		return domain.ExtensionResourceView{}, fmt.Errorf("commit read tx: %w", err)
 	}
-
-	var auth domain.DeliveryAuth
-	ac := AuthFromContext(ctx)
-	if ac != nil && ac.Subject != nil {
-		auth = domain.DeliveryAuth{
-			Caller:   ac.Subject,
-			Audience: ac.Audience,
-			Token:    ac.Token,
-		}
-	}
-
-	exec, err := s.createWF.Start(ctx, domain.CreateManagedResourceInput{
-		ResourceType: in.ResourceType,
-		Name:         in.Name,
-		Spec:         in.Spec,
-		Labels:       in.Labels,
-		TypeDef:      typeDef,
-		Provenance:   prov,
-		Auth:         auth,
-	})
+	exec, err := s.createWF.Start(ctx, prepared)
 	if err != nil {
 		return domain.ExtensionResourceView{}, fmt.Errorf("start create workflow: %w", err)
 	}
-
 	return exec.AwaitResult(ctx)
+}
+
+func (s *ExtensionResourceService) createDurable(ctx context.Context, in CreateExtensionResourceInput) (domain.ExtensionResourceView, error) {
+	if in.Provenance != nil || len(in.UserSignature) != 0 {
+		return domain.ExtensionResourceView{}, fmt.Errorf("%w: durable prototype requires unsigned intent", domain.ErrInvalidArgument)
+	}
+
+	tx, err := s.store.Begin(ctx)
+	if err != nil {
+		return domain.ExtensionResourceView{}, err
+	}
+	defer tx.RollbackOnExit()
+	prepared, err := s.prepareCreate(ctx, tx, in)
+	if err != nil {
+		return domain.ExtensionResourceView{}, err
+	}
+	// The selected target acts with platform authorization.
+	prepared.Auth.Token = ""
+	prepared.Durable = true
+	view, err := domain.PersistManagedResource(ctx, tx, prepared, s.now())
+	if err != nil {
+		return domain.ExtensionResourceView{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.ExtensionResourceView{}, err
+	}
+	s.durable.Notify()
+	return view, nil
+}
+
+func (s *ExtensionResourceService) prepareCreate(ctx context.Context, tx domain.Tx, in CreateExtensionResourceInput) (domain.CreateManagedResourceInput, error) {
+	typeDef, err := tx.ExtensionResources().GetType(ctx, in.ResourceType)
+	if err != nil {
+		return domain.CreateManagedResourceInput{}, fmt.Errorf("lookup type %q: %w", in.ResourceType, err)
+	}
+	if typeDef.Management() == nil {
+		return domain.CreateManagedResourceInput{}, fmt.Errorf(
+			"%w: type %q has no management metadata; cannot create managed instance",
+			domain.ErrInvalidArgument, in.ResourceType)
+	}
+	ac := AuthFromContext(ctx)
+	var auth domain.DeliveryAuth
+	if ac != nil && ac.Subject != nil {
+		auth = domain.DeliveryAuth{Caller: ac.Subject, Audience: ac.Audience, Token: ac.Token}
+	}
+	provenance := in.Provenance
+	if len(in.UserSignature) > 0 {
+		if auth.Caller == nil {
+			return domain.CreateManagedResourceInput{}, fmt.Errorf(
+				"%w: signing a resource requires an authenticated caller", domain.ErrInvalidArgument)
+		}
+		provenance, err = s.provenanceSvc.BuildManagedResourceProvenance(
+			ctx, tx.SignerEnrollments(), auth.Caller, in.ResourceType, in.Name,
+			in.Spec, 1, in.UserSignature, in.ValidUntil,
+		)
+		if err != nil {
+			return domain.CreateManagedResourceInput{}, fmt.Errorf("build provenance: %w", err)
+		}
+	}
+	return domain.CreateManagedResourceInput{
+		ResourceType: in.ResourceType, Name: in.Name, Spec: in.Spec, Labels: in.Labels,
+		TypeDef: typeDef, Provenance: provenance, Auth: auth,
+	}, nil
 }
 
 // Get retrieves an extension resource view by type and name.
@@ -234,6 +256,9 @@ func (s *ExtensionResourceService) Delete(ctx context.Context, rt domain.Resourc
 			"%w: extension resource %s has no managed state",
 			domain.ErrInvalidArgument, fullName)
 	}
+	if err := requireWorkflowOwner(ctx, tx, er.Managed().FulfillmentID()); err != nil {
+		return domain.ExtensionResourceView{}, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return domain.ExtensionResourceView{}, fmt.Errorf("commit read tx: %w", err)
@@ -292,6 +317,9 @@ func (s *ExtensionResourceService) Resume(ctx context.Context, in ResumeExtensio
 			"%w: extension resource %s has no managed state",
 			domain.ErrInvalidArgument, fullName)
 	}
+	if err := requireWorkflowOwner(ctx, tx, managed.FulfillmentID()); err != nil {
+		return domain.ExtensionResourceView{}, err
+	}
 	f, err := tx.Fulfillments().Get(ctx, managed.FulfillmentID())
 	if err != nil {
 		return domain.ExtensionResourceView{}, err
@@ -319,4 +347,15 @@ func (s *ExtensionResourceService) Resume(ctx context.Context, in ResumeExtensio
 	}
 
 	return exec.AwaitResult(ctx)
+}
+
+func requireWorkflowOwner(ctx context.Context, tx domain.Tx, id domain.FulfillmentID) error {
+	durable, err := tx.Rollouts().Owns(ctx, domain.RolloutID(id))
+	if err != nil {
+		return err
+	}
+	if durable {
+		return fmt.Errorf("%w: this operation requires a workflow-owned managed resource", domain.ErrUnimplemented)
+	}
+	return nil
 }

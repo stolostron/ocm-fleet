@@ -50,6 +50,77 @@
       ],
       "outputs": []
     },
+    "test-durable-fulfillment": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "server",
+        "command": "go test -count=1 -run 'Test(RolloutRepository|DurableFulfillment)' ./internal/infrastructure/sqlite ./internal/infrastructure/postgres ./internal/bootstrap"
+      },
+      "cache": false
+    },
+    "bench-durable-fulfillment": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "server",
+        "command": "OCM_RM_DURABLE_BENCH=${OCM_RM_DURABLE_BENCH:-timings} go test -count=1 -run '^TestMeasureDurableFulfillment$' -v -timeout 12m ./internal/bootstrap"
+      },
+      "cache": false
+    },
+    "bench-durable-fulfillment-traffic": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "server",
+        "command": "node ../tools/measure-durable-traffic.mjs"
+      },
+      "cache": false
+    },
+    "test-scheduler-model": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "server/models/scheduler",
+        "parallel": false,
+        "commands": [
+          "quint test scheduler_test.qnt --backend=typescript --max-samples=1",
+          "quint test scheduler_checks.qnt --main=lost_concurrent_wake --backend=typescript --max-samples=1",
+          "quint test dispatch_capacity.qnt --backend=typescript --max-samples=1",
+          "quint verify dispatch_capacity.qnt --step=isolatedStep --backend=tlc --apalache-version=0.62.1 --invariant=isolatedSafety --temporal=isolatedProgress",
+          "quint verify scheduler_checks.qnt --main=shared_worker --backend=tlc --apalache-version=0.62.1 --invariant=safety --temporal=progress",
+          "quint verify scheduler_checks.qnt --main=shared_scheduler --backend=tlc --apalache-version=0.62.1 --invariant=safety --temporal=progress",
+          "quint verify scheduler_checks.qnt --main=superseding_scheduler --backend=tlc --apalache-version=0.62.1 --invariant=safety"
+        ]
+      },
+      "cache": false
+    },
+    "test-fulfillment-delivery-model": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "server/models/fulfillment-delivery",
+        "parallel": false,
+        "commands": [
+          "quint test delivery_checks.qnt --main=recoverable_delivery --backend=typescript --max-samples=1",
+          "quint test delivery_checks.qnt --main=retire_on_ack_failure --backend=typescript --max-samples=1",
+          "quint test delivery_checks.qnt --main=skip_accepted_on_startup --backend=typescript --max-samples=1",
+          "quint verify delivery_checks.qnt --main=recoverable_delivery --backend=tlc --apalache-version=0.62.1 --server-endpoint=localhost:8823 --invariant=safety --temporal=progress"
+        ]
+      },
+      "cache": false
+    },
+    "test-rollout-admission-model": {
+      "executor": "nx:run-commands",
+      "options": {
+        "cwd": "server/models/rollout-admission",
+        "parallel": false,
+        "commands": [
+          "quint test admission_checks.qnt --main=complete_all --backend=typescript --max-samples=1",
+          "quint test admission_checks.qnt --main=restart_at_boundary --backend=typescript --max-samples=1",
+          "quint test admission_checks.qnt --main=any_placement_opens_gate --backend=typescript --max-samples=1",
+          "quint test admission_checks.qnt --main=lost_admission_wake --backend=typescript --max-samples=1",
+          "quint verify admission_checks.qnt --main=complete_all --backend=tlc --apalache-version=0.62.1 --server-endpoint=localhost:8824 --invariant=safety --temporal=progress",
+          "quint verify admission_checks.qnt --main=restart_at_boundary --backend=tlc --apalache-version=0.62.1 --server-endpoint=localhost:8824 --invariant=safety --temporal=progress"
+        ]
+      },
+      "cache": false
+    },
     "test-stress": {
       "executor": "nx:run-commands",
       "options": {

@@ -22,24 +22,30 @@ func (s *ManagedResourceManifestStrategy) Generate(ctx context.Context, _ Genera
 	}
 	defer tx.RollbackOnExit()
 
-	intent, err := tx.ExtensionResources().GetIntent(ctx, s.Ref.ExtensionResourceUID, s.Ref.Version)
+	return GenerateManagedResourceManifests(ctx, tx.ExtensionResources(), s.Ref)
+}
+
+// GenerateManagedResourceManifests resolves the manifest in the caller's
+// transaction so a scheduler turn can read it with the rest of the plan.
+func GenerateManagedResourceManifests(ctx context.Context, repo ExtensionResourceRepository, ref IntentRef) ([]Manifest, error) {
+	intent, err := repo.GetIntent(ctx, ref.ExtensionResourceUID, ref.Version)
 	if err != nil {
 		return nil, err
 	}
 
-	resource, err := tx.ExtensionResources().GetByUID(ctx, s.Ref.ExtensionResourceUID)
+	resource, err := repo.GetByUID(ctx, ref.ExtensionResourceUID)
 	if err != nil {
 		return nil, err
 	}
 
-	raw, err := WrapManagedResourceSpec(resource.Name(), s.Ref.ExtensionResourceUID, intent.Spec)
+	raw, err := WrapManagedResourceSpec(resource.Name(), ref.ExtensionResourceUID, intent.Spec)
 	if err != nil {
 		return nil, fmt.Errorf("wrap managed resource spec: %w", err)
 	}
 
 	return []Manifest{{
-		ManifestType: s.Ref.ManifestType,
-		ManifestID:   ManifestID(s.Ref.ExtensionResourceUID.String()),
+		ManifestType: ref.ManifestType,
+		ManifestID:   ManifestID(ref.ExtensionResourceUID.String()),
 		Raw:          raw,
 	}}, nil
 }

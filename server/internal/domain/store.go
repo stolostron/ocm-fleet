@@ -32,6 +32,7 @@ type Store interface {
 type Tx interface {
 	Targets() TargetRepository
 	Fulfillments() FulfillmentRepository
+	Rollouts() RolloutRepository
 	Deployments() DeploymentRepository
 	Deliveries() DeliveryRepository
 	Inventory() InventoryRepository

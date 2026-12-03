@@ -227,6 +227,7 @@ func TestDeliveryReportService_ReportResult_UpdatesStateAndSignals(t *testing.T)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 
+	seedFulfillment(t, store, domain.NewFulfillment("f1", domain.DeliveryAuth{}, nil, nil, now))
 	seedTarget(t, store, domain.TargetInfoFromSnapshot(domain.TargetInfoSnapshot{ID: "t1", Type: "test"}))
 	seedDeliveryRecord(t, store, domain.DeliveryFromSnapshot(domain.DeliverySnapshot{
 		ID: "del-1", FulfillmentID: "f1", TargetID: "t1",
