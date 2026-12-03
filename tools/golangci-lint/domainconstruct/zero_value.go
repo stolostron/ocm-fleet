@@ -413,16 +413,23 @@ func (c *zeroChecker) rawValueProblem(value ssa.Value, path []int, target types.
 
 func projectedType(source types.Type, path []int) types.Type {
 	for _, index := range path {
-		if pointer, ok := source.Underlying().(*types.Pointer); ok {
-			source = pointer.Elem()
-		}
-		structure, ok := source.Underlying().(*types.Struct)
-		if !ok || index < 0 || index >= structure.NumFields() {
+		field := projectedField(source, index)
+		if field == nil {
 			return nil
 		}
-		source = structure.Field(index).Type()
+		source = field.Type()
 	}
 	return source
+}
+
+func projectedField(source types.Type, index int) *types.Var {
+	if pointer, ok := source.Underlying().(*types.Pointer); ok {
+		source = pointer.Elem()
+	}
+	if structure, ok := source.Underlying().(*types.Struct); ok && index >= 0 && index < structure.NumFields() {
+		return structure.Field(index)
+	}
+	return nil
 }
 
 func stringSliceTruth(value *ssa.Slice, start int64, startKnown bool, context flowContext) truth {

@@ -357,14 +357,37 @@ func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint
 
 func (c *zeroChecker) checkDroppedGuards(call *ssa.Call, point flowPoint) {
 	if fact := c.callContract(&call.Call); fact != nil {
+		var reported []int
 		for _, guard := range fact.DroppedGuards {
-			result := call.Call.Signature().Results().At(guard.Result)
-			if problem := c.failedResultProblem(result.Type(), guard.Reason, wholeValue, make(map[types.Type]valueUse)); problem != nil {
+			if slices.Contains(reported, guard.Result) {
+				continue
+			}
+			result := call.Call.Signature().Results().At(guard.Result).Type()
+			payload, path := guard.project(result)
+			if payload == nil {
+				continue
+			}
+			if problem := c.failedResultProblem(payload, guard.Reason, wholeValue, make(map[types.Type]valueUse)); problem != nil {
+				problem.path = fieldPath(path, problem.path)
 				use := zeroUse{pos: instructionPosition(call, point), argument: guard.Result}
 				c.report(use, problem, "call", call)
+				reported = append(reported, guard.Result)
 			}
 		}
 	}
+}
+
+func (guard resultGuard) project(result types.Type) (types.Type, string) {
+	path := ""
+	for _, index := range guard.Path {
+		field := projectedField(result, index)
+		if field == nil {
+			return nil, ""
+		}
+		result = field.Type()
+		path = fieldPath(path, field.Name())
+	}
+	return result, path
 }
 
 // Later operands share a small reserve for checks that finish quickly.

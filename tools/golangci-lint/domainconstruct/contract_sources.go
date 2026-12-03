@@ -53,7 +53,7 @@ type sourceState struct {
 	values     map[*types.Var]valueSource
 	errors     nilnessEnv
 	failures   map[*types.Var]failedBinding
-	guards     map[*types.Var]sourceGuards
+	guards     map[*types.Var][]guardedPayload
 	statuses   map[*types.Var]sourceGuard
 	guardFacts map[sourceGuard]truth
 }
@@ -628,19 +628,12 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 				fields[index] = implicitZeroSource(structure.Field(index).Type())
 			}
 			for index, element := range expression.Elts {
-				if keyed, ok := element.(*ast.KeyValueExpr); ok {
-					field := expressionObject(info, keyed.Key)
-					for position := range structure.NumFields() {
-						if !e.work.take() {
-							e.complete = false
-							return valueSource{}
-						}
-						if structure.Field(position) == field {
-							fields[position] = e.expression(keyed.Value, state)
-						}
-					}
-				} else if index < len(fields) {
-					fields[index] = e.expression(element, state)
+				field, value := e.structLiteralField(structure, index, element)
+				if field >= 0 {
+					fields[field] = e.expression(value, state)
+				}
+				if !e.complete {
+					return valueSource{}
 				}
 			}
 			source := valueSource{Kind: sourceFields, Values: fields}
@@ -657,6 +650,24 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		return e.call(expression, 0, state)
 	}
 	return valueSource{}
+}
+
+func (e *sourceEvaluator) structLiteralField(structure *types.Struct, index int, element ast.Expr) (int, ast.Expr) {
+	if keyed, ok := element.(*ast.KeyValueExpr); ok {
+		field := expressionObject(e.builder.pass.TypesInfo, keyed.Key)
+		for position := range structure.NumFields() {
+			if !e.work.take() {
+				e.complete = false
+				break
+			}
+			if structure.Field(position) == field {
+				return position, keyed.Value
+			}
+		}
+	} else if index < structure.NumFields() {
+		return index, element
+	}
+	return -1, nil
 }
 
 func (e *sourceEvaluator) indexedArrayLiteral(expression *ast.IndexExpr, state sourceState) valueSource {

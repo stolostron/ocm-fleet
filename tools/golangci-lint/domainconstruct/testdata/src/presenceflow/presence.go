@@ -103,6 +103,46 @@ func RelayGenericDrop[T any](value T, found bool, err error) (T, error) {
 	return DropGenericPresence(value, found, err)
 }
 
+type ResultBox[T any] struct {
+	Context ID
+	Value   T
+}
+
+func DropIntoConcreteBox(found bool, err error, context ID) (ResultBox[ID], error) {
+	v, _, err := LookupError(found, err)
+	return ResultBox[ID]{Context: context, Value: v}, err // want "(?s)reason: unchecked-presence.*operation: return.*path: \"Value\""
+}
+
+func DropIntoResultBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
+	v, _, err := LookupGenericError(value, found, err)
+	return ResultBox[T]{Context: context, Value: v}, err
+}
+
+func RelayResultBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
+	return DropIntoResultBox(value, found, err, context)
+}
+
+func DropIntoLocalBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
+	v, _, err := LookupGenericError(value, found, err)
+	box := ResultBox[T]{context, v}
+	forwarded := box
+	return forwarded, err
+}
+
+func DefaultMissingInBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
+	v, present, err := LookupGenericError(value, found, err)
+	if !present {
+		v = value
+	}
+	return ResultBox[T]{Context: context, Value: v}, err
+}
+
+//domain:presence
+func ForwardBoxStatuses[T any](value T, found bool, err error, context ID) (ResultBox[T], bool, error) {
+	v, present, err := LookupGenericError(value, found, err)
+	return ResultBox[T]{Context: context, Value: v}, present, err
+}
+
 //domain:presence
 func DropGenericError[T any](value T, found bool, err error) (T, bool) {
 	v, present, _ := LookupGenericError(value, found, err)

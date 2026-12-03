@@ -292,7 +292,7 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 	results := c.enclosingResults(ancestors)
 	if len(statement.Results) == 0 {
 		for result := range results.Variables() {
-			if owner := c.storageAliases[result].policy(c.storageAliases); owner != nil && !c.approved(owner, ancestors) {
+			if owner := c.bindingOwner(c.storageAliases[result], ancestors); owner != nil {
 				c.reportProtected(statement, owner, "domainconstruct.mutable-exposure", "return", "mutable-contents",
 					"do not expose mutable contents of "+owner.name+" through result "+result.Name())
 			}

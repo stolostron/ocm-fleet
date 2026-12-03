@@ -23,6 +23,49 @@ func CheckedGenericRelay(value presenceflow.ID, found bool, err error) {
 	}
 }
 
+func CheckedGenericBoxes(value presenceflow.ID, found bool, err error) {
+	box, err := presenceflow.DropIntoResultBox(value, found, err, value) // want "(?s)reason: unchecked-presence.*operation: call.*path: \"Value\""
+	if err == nil {
+		presenceflow.Use(box.Value)
+	}
+	box, err = presenceflow.RelayResultBox(value, found, err, value) // want "(?s)reason: unchecked-presence.*operation: call.*path: \"Value\""
+	if err == nil {
+		presenceflow.Use(box.Value)
+	}
+	box, err = presenceflow.DropIntoLocalBox(value, found, err, value) // want "(?s)reason: unchecked-presence.*operation: call.*path: \"Value\""
+	if err == nil {
+		presenceflow.Use(box.Value)
+	}
+}
+
+func CheckedSafeBoxes(value presenceflow.ID, found bool, err error) {
+	box, err := presenceflow.DefaultMissingInBox(value, found, err, value)
+	if err == nil {
+		presenceflow.Use(box.Value)
+	}
+	box, present, err := presenceflow.ForwardBoxStatuses(value, found, err, value)
+	if err == nil && present {
+		presenceflow.Use(box.Value)
+	}
+	box, err = presenceflow.DropIntoConcreteBox(found, err, value)
+	if err == nil {
+		presenceflow.Use(box.Value)
+	}
+}
+
+func UncheckedErrorInBox(value presenceflow.ID, found bool, err error) {
+	box, _ := presenceflow.DropIntoResultBox(value, found, err, value) // want "(?s)reason: unchecked-presence.*operation: call.*path: \"Value\""
+	presenceflow.Use(box.Value)                                       // want "reason: unchecked-error"
+}
+
+func CheckedBoxWithValidZero(value presenceflow.Total, context presenceflow.ID, found bool, err error) {
+	box, err := presenceflow.DropIntoResultBox(value, found, err, context)
+	if err == nil {
+		presenceflow.UseTotal(box.Value)
+		presenceflow.Use(box.Context)
+	}
+}
+
 func CheckedCopiedStatuses(value presenceflow.ID, found bool, err error) {
 	id, present, err := presenceflow.ForwardCopiedFlag(value, found, err)
 	if err == nil && present {

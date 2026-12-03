@@ -273,26 +273,32 @@ or interface payload. Multi-type and default clauses can retain the owner
 through their interface bindings.
 A classic `for` initializer sees the incoming owners and can bind an alias
 for use inside the loop. The first body entry sees that binding before the
-post statement runs. A `switch` or `select` can retain an incoming binding
-after the statement when its clauses preserve it.
+post statement runs. A `break` contributes the bindings at the exit and
+bypasses the post statement. An unconditional `for` reaches the following code
+through its breaks. A `switch` or `select` can retain an incoming binding after
+the statement when its clauses preserve it.
 Ranging over a protected slice, map, array, or array pointer can bind its owner
 to a pointer, slice, map, or interface iteration value inside the loop body.
 Pointer and interface keys from a protected map can also carry its owner. A
 range body can bind an outer variable to protected storage for later uses,
-including through a `continue` on the final iteration. Incoming owners remain
-possible after the range because the loop can execute zero iterations. Each
-specification in a local `var` group is bound before the next initializer is
-checked. A single-use local closure invoked directly checks its captures at
+including through a `break` or a `continue` on the final iteration. Incoming
+owners remain possible after the range because the loop can execute zero
+iterations. Each specification in a local `var` group is bound before the
+next initializer is checked. A single-use local closure invoked directly checks its captures at
 the call. A closure that can escape checks direct operations in its body at
 the literal. A direct call can also rebind a captured descriptor when the body
 proves a straight-line replacement with fresh or protected storage.
 Saving a pointer-receiver method value can implicitly take the address of a
 protected field and uses the same exposure check. A pointer to a local slice
 or map descriptor follows the descriptor's binding at the dereference or
-handoff. Pointer, slice, and map conversions preserve the owner when they
-share the original storage. Converting between pointer types with the same
-pointee preserves that pointee's construction contract. Slice and map
-assertions also preserve ownership.
+handoff. If branches select different local descriptors, each retains its
+own binding at the later dereference. Rebinding through a pointer with multiple
+possible targets can introduce an owner at any target. A definite rebind is
+visible through that same pointer and its direct copies until another write
+can reach a candidate. Pointer, slice, and map conversions preserve the owner
+when they share the original storage. Converting between pointer types with
+the same pointee preserves that pointee's construction contract. Slice and
+map assertions also preserve ownership.
 Pointer assertions preserve ownership when
 the boxed source identifies it. The owner check covers constrained slice
 views and exact generic pointers to protected arrays. A zero-capacity array
@@ -739,9 +745,12 @@ wrapper, report at its return. A caller that checks the wrapper's error can
 rely on its successful-result contract. Report the lost guard once. If the
 policy first becomes known at a generic call such as `drop[ID](...)`, report
 there. A direct generic relay carries that obligation to the first concrete
-instantiation. Copying a status to a local preserves its association with the
-payload until the copy is overwritten. A caller that independently ignores
-its own required status still gets a finding at use. A wrapper forwarding absence must declare
+instantiation. When a wrapper puts the payload into a struct literal, the
+finding identifies the affected result field. Passing the struct through a
+local copy preserves that association. Copying a status to a local preserves
+its association with the payload until the copy is overwritten. A caller that
+independently ignores its own required status still gets a finding at use.
+A wrapper forwarding absence must declare
 `//domain:presence` on its own outward declaration and forward the matching
 payload, presence flag and error, when present.
 

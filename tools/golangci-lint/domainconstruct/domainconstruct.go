@@ -29,7 +29,7 @@ type checker struct {
 	policies       policySet
 	contracts      *contractSet
 	storageAliases map[*types.Var]storageBinding
-	loopContinues  *map[*types.Var]storageBinding
+	loopEdges      *loopStorageEdges
 	closureDefs    map[*types.Var]*ast.FuncLit
 	functionUses   map[*types.Var]int
 	directCalls    map[*types.Var]*ast.CallExpr
@@ -268,7 +268,8 @@ func (c *checker) checkAssignment(target ast.Expr, ancestors []ast.Node) bool {
 	case *ast.Ident:
 		return true
 	case *ast.StarExpr:
-		if c.storageDescriptor(target.X) != nil {
+		if binding := c.descriptorBinding(target.X); binding.descriptors != nil &&
+			(binding.owner == nil || c.approved(binding.owner, ancestors)) {
 			return true // This rebinds the local descriptor.
 		}
 	}
@@ -310,7 +311,7 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 	case *ast.Ident:
 		if len(c.storageAliases) != 0 {
 			variable, _ := c.pass.TypesInfo.Uses[expr].(*types.Var)
-			if owner := c.storageAliases[variable].policy(c.storageAliases); owner != nil && !c.approved(owner, ancestors) {
+			if owner := c.bindingOwner(c.storageAliases[variable], ancestors); owner != nil {
 				return owner
 			}
 		}

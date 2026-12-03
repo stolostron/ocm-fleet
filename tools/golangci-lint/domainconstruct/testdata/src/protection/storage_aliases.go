@@ -19,6 +19,71 @@ func WriteThroughDetachedDescriptor(record Record) {
 	(*pointer)[0] = 2
 }
 
+func WriteThroughSelectedDescriptor(record Record, chooseSecond bool) {
+	first, second := []int{1}, []int{1}
+	pointer := &first
+	if chooseSecond {
+		pointer = &second
+	}
+	second = record.items
+	(*pointer)[0] = 2 // want "modify protection.Record through NewRecord"
+}
+
+func WriteThroughCopiedSelectedDescriptor(record Record, chooseSecond bool) {
+	first, second := []int{1}, []int{1}
+	pointer := &first
+	if chooseSecond {
+		pointer = &second
+	}
+	copyOfPointer := pointer
+	first = record.items
+	(*copyOfPointer)[0] = 2 // want "modify protection.Record through NewRecord"
+}
+
+func WriteThroughDetachedSelectedDescriptor(record Record, chooseSecond bool) {
+	first, second := record.items, record.items
+	pointer := &first
+	if chooseSecond {
+		pointer = &second
+	}
+	first, second = []int{1}, []int{1}
+	(*pointer)[0] = 2
+}
+
+func RebindThroughSelectedDescriptor(record Record, chooseSecond bool) {
+	first, second := []int{1}, []int{1}
+	pointer := &first
+	if chooseSecond {
+		pointer = &second
+	}
+	*pointer = record.items
+	(*pointer)[0] = 2 // want "modify protection.Record through NewRecord"
+	second[0] = 3     // want "modify protection.Record through NewRecord"
+}
+
+func DetachThroughSelectedDescriptor(record Record, chooseSecond bool) {
+	first, second := record.items, record.items
+	pointer := &first
+	if chooseSecond {
+		pointer = &second
+	}
+	copyOfPointer := pointer
+	*pointer = []int{1}
+	(*copyOfPointer)[0] = 2
+	first[0] = 3 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterSelectedDescriptorReplacedAgain(record Record, chooseSecond bool) {
+	first, second := record.items, record.items
+	pointer := &first
+	if chooseSecond {
+		pointer = &second
+	}
+	*pointer = []int{1}
+	second = record.items
+	(*pointer)[0] = 2 // want "modify protection.Record through NewRecord"
+}
+
 func WriteThroughReboundCapture(record Record) {
 	items := []int{1}
 	write := func() { items[0] = 2 } // want "modify protection.Record through NewRecord"
@@ -72,6 +137,67 @@ func DetachAfterRangeContinue(record Record, choices []bool) {
 		items = []int{1}
 	}
 	items = []int{1}
+	items[0] = 2
+}
+
+func WriteAfterLoopBreak(record Record, enter bool) {
+	items := []int{1}
+	for enter {
+		items = record.items
+		break
+	}
+	items[0] = 2 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterRangeBreak(record Record, values []int) {
+	items := []int{1}
+	for range values {
+		items = record.items
+		break
+	}
+	items[0] = 2 // want "modify protection.Record through NewRecord"
+}
+
+func DetachBeforeLoopBreak(record Record) {
+	items := record.items
+	for {
+		items = []int{1}
+		break
+	}
+	items[0] = 2
+}
+
+func BreakSkipsLoopPost(record Record, enter bool) {
+	items := []int{1}
+	for ; enter; items = record.items {
+		break
+	}
+	items[0] = 2
+}
+
+func UnreachableBreakLeavesBindingClean(record Record, enter bool) {
+	items := []int{1}
+	for enter {
+		if false {
+			items = record.items
+			break
+		}
+		break
+	}
+	items[0] = 2
+}
+
+func BreakInsideSwitchDoesNotExitLoop(record Record, enter, selectCase bool) {
+	items := []int{1}
+	for enter {
+		switch {
+		case selectCase:
+			items = record.items
+			break
+		}
+		items = []int{1}
+		break
+	}
 	items[0] = 2
 }
 
