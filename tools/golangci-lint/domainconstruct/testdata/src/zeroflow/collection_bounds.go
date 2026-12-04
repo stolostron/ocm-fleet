@@ -229,6 +229,39 @@ func ReadMixedAtFixedIndexes(valid ID, readFirst bool) ID {
 	return values[1]
 }
 
+type indexedRow struct{ Sibling, Value ID }
+
+func ReadFieldAtUnknownIndex(valid ID, index int) ID {
+	rows := []indexedRow{{Value: valid}, {Value: valid}}
+	return rows[index].Value
+}
+
+func ReadOnlyFieldAtUnknownIndex(valid ID, index int) ID {
+	rows := []projectedRow{{ID: valid}, {ID: valid}}
+	return rows[index].ID
+}
+
+func ReadFieldAtGuardedIndex(valid ID, index int) ID {
+	rows := []indexedRow{{Value: valid}, {}}
+	if index == 0 {
+		return rows[index].Value
+	}
+	if index == 1 {
+		return rows[index].Value // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;.*path: \"\""
+	}
+	return valid
+}
+
+func ReadFieldAtFixedIndex(valid ID) ID {
+	rows := []indexedRow{{Value: valid}, {}}
+	return rows[0].Value
+}
+
+func ReadMixedFieldAtUnknownIndex(valid ID, index int) ID {
+	rows := []indexedRow{{Sibling: valid, Value: valid}, {Sibling: valid}}
+	return rows[index].Value // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: return;.*path: \"\""
+}
+
 func clearToCapacity(values []string) { clear(values[:cap(values)]) }
 
 func CallWithNoAccessibleCapacity(raw string, index int, use func(ID)) {

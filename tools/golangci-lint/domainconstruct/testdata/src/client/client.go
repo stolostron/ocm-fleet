@@ -26,6 +26,12 @@ func GenericConstructionInArguments(id renamed.ID, consume func(renamed.ID)) {
 	renamed.ConsumeConstructed(id, consume)
 }
 
+func GenericConstructionInSlice(id renamed.ID, consume func([]renamed.ID)) {
+	renamed.ConsumeSliceOfConversion("nonempty", consume) // want "(?s)rule: domainconstruct[.]constructor-bypass;.*operation: construction;.*type: \"values[.]ID\""
+	renamed.ConsumeSliceOfLocal("nonempty", consume)      // want "(?s)rule: domainconstruct[.]constructor-bypass;.*operation: construction;.*type: \"values[.]ID\""
+	renamed.ConsumeSliceOfExisting(id, consume)
+}
+
 func GenericConstructionInPanic() {
 	renamed.PanicAs[renamed.ID]("nonempty") // want "(?s)rule: domainconstruct[.]constructor-bypass;.*operation: construction;.*type: \"values[.]ID\""
 }

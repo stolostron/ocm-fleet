@@ -468,11 +468,104 @@ func WriteThroughArrayCopiedInTypeSwitch(record boxedRecord) {
 	}
 }
 
+func ReturnArrayCaseAfterSlotReplacement(record boxedRecord, detach bool) [1]*int {
+	switch contents := record.value.(type) {
+	case [1]*int:
+		if detach {
+			contents[0] = nil
+			return contents
+		}
+		return contents // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return; value: \"contents\""
+	}
+	return [1]*int{}
+}
+
 func WriteThroughStructCopiedInTypeSwitch(record boxedRecord) {
 	switch contents := record.value.(type) {
 	case struct{ Items []int }:
 		contents.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"contents[.]Items\\[0\\]\""
 		contents.Items = []int{1}
+	}
+}
+
+type boxedFields struct{ Items, Other []int }
+
+func WriteThroughSecondCaseCopy(record boxedRecord, independent any) {
+	switch view := record.value.(type) {
+	case boxedFields:
+		local := view
+		local.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write; certainty: known;.*operation: assignment; value: \"local[.]Items\\[0\\]\""
+		local.Items = []int{1}
+	}
+	switch view := independent.(type) {
+	case boxedFields:
+		local := view
+		local.Items[0] = 7
+	}
+}
+
+func WriteThroughAssertedCopy(record boxedRecord) {
+	if view, ok := record.value.(boxedFields); ok {
+		view.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write; certainty: known;.*operation: assignment; value: \"view[.]Items\\[0\\]\""
+	}
+}
+
+func ReturnCaseCopy(record boxedRecord) boxedFields {
+	switch view := record.value.(type) {
+	case boxedFields:
+		return view // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return; value: \"view\""
+	}
+	return boxedFields{}
+}
+
+func ReturnCaseSlice(record boxedRecord) []int {
+	switch view := record.value.(type) {
+	case boxedFields:
+		return view.Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return; value: \"view[.]Items\""
+	}
+	return nil
+}
+
+func WriteAfterReplacingCaseField(record boxedRecord) {
+	switch view := record.value.(type) {
+	case boxedFields:
+		earlier := view
+		view.Items = []int{1}
+		view.Items[0] = 7
+		view.Other[0] = 9    // want "(?s)rule: domainconstruct[.]field-write; certainty: known;.*operation: assignment; value: \"view[.]Other\\[0\\]\""
+		earlier.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write; certainty: known;.*operation: assignment; value: \"earlier[.]Items\\[0\\]\""
+		copyAfter := view
+		copyAfter.Items[0] = 7
+		copyAfter.Other[0] = 9 // want "(?s)rule: domainconstruct[.]field-write; certainty: known;.*operation: assignment; value: \"copyAfter[.]Other\\[0\\]\""
+	}
+}
+
+func ReturnCaseCopyWithReplacedFields(record boxedRecord, detach bool) boxedFields {
+	switch view := record.value.(type) {
+	case boxedFields:
+		view.Other = nil
+		if detach {
+			view.Items = []int{1}
+			return view
+		}
+		return view // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return; value: \"view\""
+	}
+	return boxedFields{}
+}
+
+func WriteAfterConditionalCaseFieldReplacement(record boxedRecord, detach bool) {
+	switch view := record.value.(type) {
+	case boxedFields:
+		if detach {
+			view.Items = []int{1}
+		}
+		view.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write; certainty: known;.*operation: assignment; value: \"view[.]Items\\[0\\]\""
+		if detach {
+			view.Other = []int{1}
+		} else {
+			view.Other = make([]int, 1)
+		}
+		view.Other[0] = 9
 	}
 }
 
@@ -619,6 +712,68 @@ func WriteAfterSwitchWithoutMatch(record Record, detach bool) {
 	switch {
 	case detach:
 		items = []int{1}
+	}
+	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
+}
+
+func WriteAfterExhaustiveBooleanSwitch(record Record, flag bool) {
+	items := record.items
+	switch flag {
+	case true:
+		items = []int{1}
+	case false:
+		items = []int{2}
+	}
+	items[0] = 7
+}
+
+func WriteAfterExhaustiveIf(record Record, flag bool) {
+	items := record.items
+	if flag {
+		items = []int{1}
+	} else {
+		items = []int{2}
+	}
+	items[0] = 7
+}
+
+func WriteAfterBooleanSwitchCanRetain(record Record, flag bool) {
+	items := record.items
+	switch flag {
+	case true:
+		items = []int{1}
+	}
+	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
+}
+
+func WriteAfterImpossibleSwitchCase(record Record) {
+	items := []int{1}
+	const enabled = false
+	switch {
+	case enabled:
+		items = record.items
+	}
+	items[0] = 7
+}
+
+func WriteAfterConstantSwitchWithDefaultFirst(record Record) {
+	items := record.items
+	switch 1 {
+	default:
+		items = record.items
+	case 1:
+		items = []int{1}
+	}
+	items[0] = 7
+}
+
+func WriteAfterFallthroughToImpossibleCase(record Record) {
+	items := []int{1}
+	switch {
+	case true:
+		fallthrough
+	case false:
+		items = record.items
 	}
 	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
 }

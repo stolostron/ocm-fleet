@@ -29,6 +29,15 @@ func ConsumeAs[T ~string](raw string, consume func(T)) { consume(T(raw)) }
 
 func ConsumeBuilt[T ~string](raw string, consume func(T)) { consume(RawCast[T](raw)) }
 
+func ConsumeSliceOfConversion[T ~string](raw string, consume func([]T)) { consume([]T{T(raw)}) }
+
+func ConsumeSliceOfLocal[T ~string](raw string, consume func([]T)) {
+	value := T(raw)
+	consume([]T{value})
+}
+
+func ConsumeSliceOfExisting[T any](value T, consume func([]T)) { consume([]T{value}) }
+
 func ConsumeConstructed[T any](value T, consume func(T)) { consume(value) }
 
 func PanicAs[T ~string](raw string) { panic(T(raw)) }

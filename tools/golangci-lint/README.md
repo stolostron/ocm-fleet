@@ -271,13 +271,21 @@ bindings after the `if`.
 Switch and select clauses track local bindings independently and join the
 owners from every continuing exit. A switch starts with the owners after its
 initializer. It includes the no-match path when there is no default. A
-`fallthrough` carries the current bindings to the next clause. Each select
+constant case comparison can rule out a direct entry. Matching both values
+of a boolean switch rules out the no-match path. A `fallthrough` carries
+the current bindings to the next clause even when that clause cannot match
+directly. Each select
 clause starts with the incoming owners and applies its receive assignment
 before checking the body. A blocked select contributes no exit. A `break`
 carries the current bindings to the exit of its enclosing statement.
 A type switch can give its case variable the guard operand's owner when the
 case type can carry mutable references. A struct or array case copies the
 local fields or slots and preserves the owner of references inside them.
+Ordinary assertions and subsequent local copies can carry the same owner.
+Returning the copy exposes any shared references that remain. A direct store
+of fresh storage into a field or fixed slot of the copy clears that member's
+owner on the path that performs the store. Earlier copies and untouched
+members retain their own bindings.
 Multi-type and default clauses can retain the owner through their interface
 bindings.
 A classic `for` initializer sees the incoming owners and can bind an alias
@@ -341,8 +349,8 @@ structs with the same layout and fixed reads from array literals retain their
 sources. Tuple call results keep their sources through assignments and `var`
 declarations. The call's argument expressions are checked independently.
 The checks include constructions evaluated for sends, call arguments, panic
-operands, and discarded literal fields, including through a bounded generic
-forwarding summary.
+operands, and elements and fields of literals, including through a bounded
+generic forwarding summary.
 They also include conversions returned on a known
 failure or absence path. Approved methods match the resolved method identity,
 including aliases of instantiated receivers. Constructors retain responsibility
@@ -969,6 +977,8 @@ the helper receives the channel through a struct field.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.
+With a fixed view and an unresolved index, a projected read checks that field
+across the accessible elements within the flow budget.
 A scalar conversion at an unresolved index checks the possible elements
 against the result type when the representation matches. Collection reads
 also check the field written at a dynamic index. A read

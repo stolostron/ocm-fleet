@@ -171,8 +171,14 @@ func (c *zeroChecker) problem(value ssa.Value, path []int, t types.Type, point f
 				return c.elementAtProblem(index.X, index.Index, path, t, instructionPoint(value), point, context, seen)
 			}
 			if location, ok := c.collectionAddress(value.X); ok {
+				read := instructionPoint(value)
+				if slices.Contains(location.path, -1) {
+					if problem, handled := c.indexedFieldProblem(value.X, location.path, path, t, read, point, context, seen); handled {
+						return problem
+					}
+				}
 				location.path = append(location.path, path...)
-				return c.memoryAtProblem(location, t, instructionPoint(value), point, context, seen, make(map[memoryVisit]bool))
+				return c.memoryAtProblem(location, t, read, point, context, seen, make(map[memoryVisit]bool))
 			}
 			if merge, ok := value.X.(*ssa.Phi); ok {
 				return c.mergedPointerRead(merge, nil, path, t, instructionPoint(value), point, context, seen)

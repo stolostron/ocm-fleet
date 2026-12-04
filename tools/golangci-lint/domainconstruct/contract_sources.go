@@ -712,6 +712,21 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		if _, array := target.Underlying().(*types.Array); array && len(expression.Elts) == 0 {
 			return valueSource{Kind: sourceZero}
 		}
+		// Collection literals need no result summary to retain constructions
+		// evaluated in their elements.
+		_, mapping := target.Underlying().(*types.Map)
+		for _, element := range expression.Elts {
+			if keyed, ok := element.(*ast.KeyValueExpr); ok {
+				if mapping {
+					e.expression(keyed.Key, state)
+				}
+				element = keyed.Value
+			}
+			e.expression(element, state)
+			if !e.complete {
+				break
+			}
+		}
 	case *ast.CallExpr:
 		return e.call(expression, 0, state)
 	}

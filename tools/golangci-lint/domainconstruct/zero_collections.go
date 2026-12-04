@@ -333,6 +333,9 @@ func (c *zeroChecker) elementAtProblem(value, index ssa.Value, projection []int,
 				return c.memoryAtProblem(location, t, point, use, context, seen, make(map[memoryVisit]bool))
 			}
 		}
+		if len(projection) != 0 && !view.dynamicStart && view.end >= 0 {
+			return c.projectedElementsProblem(view, projection, t, point, use, context, seen)
+		}
 		_, scalar := t.Underlying().(*types.Basic)
 		converted := len(projection) == 0 && scalar && !types.Identical(t, view.element) &&
 			types.Identical(t.Underlying(), view.element.Underlying())
@@ -360,6 +363,69 @@ func (c *zeroChecker) elementAtProblem(value, index ssa.Value, projection []int,
 		return alternatives.problem()
 	}
 	return relativeElementProblem(c.problem(value, nil, value.Type(), use, context, seen))
+}
+
+// SSA loads a slice element's field through its address. Use the original
+// index and field path before the wildcard address loses the selected slot.
+func (c *zeroChecker) indexedFieldProblem(value ssa.Value, addressPath, projection []int, t types.Type,
+	point, use flowPoint, context flowContext, values map[valueVisit]bool) (*zeroProblem, bool) {
+	fieldCount := 0
+	for {
+		switch reference := value.(type) {
+		case *ssa.FieldAddr:
+			fieldCount++
+			value = reference.X
+		case *ssa.ChangeType:
+			value = reference.X
+		case *ssa.IndexAddr:
+			if _, literal := integerValue(reference.Index); literal || fieldCount == 0 {
+				return nil, false
+			}
+			view, known := c.collectionOfIn(reference.X, context)
+			if !known {
+				return nil, false
+			}
+			view = boundedView(view, context)
+			if view.dynamicStart {
+				return nil, false
+			}
+			if offset, fixed := guardedInteger(reference.Index, context); fixed {
+				if offset < 0 || view.end >= 0 && offset >= view.size() {
+					return nil, true // The indexed read cannot complete.
+				}
+				view.start += offset
+				view.end = view.start + 1
+			}
+			if view.end < 0 {
+				return nil, false
+			}
+			path := append(addressPath[len(addressPath)-fieldCount:], projection...)
+			return c.projectedElementsProblem(view, path, t, point, use, context, values), true
+		default:
+			return nil, false
+		}
+	}
+}
+
+// Query each candidate's selected member with the shared flow budget. A
+// sibling's contents cannot supply evidence about the value being read.
+func (c *zeroChecker) projectedElementsProblem(view collectionView, projection []int, t types.Type,
+	point, use flowPoint, context flowContext, values map[valueVisit]bool) *zeroProblem {
+	location := view.storage
+	index := len(location.path)
+	location.path = append(slices.Clone(location.path), 0)
+	location.path = append(location.path, projection...)
+	seen := make(map[memoryVisit]bool)
+	for slot := view.start; slot < view.end && c.work.take(); slot++ {
+		location.path[index] = int(slot)
+		if problem := c.memoryAtProblem(location, t, point, use, context, values, seen); problem != nil {
+			if view.size() != 1 {
+				return problem.uncertain()
+			}
+			return problem
+		}
+	}
+	return nil
 }
 
 // Collection scans report paths from the backing storage. An indexed use

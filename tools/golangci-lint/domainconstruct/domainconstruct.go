@@ -301,13 +301,21 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 // An address operation reaches the copy's owner only across a reference from
 // that copy. Reading or handing off the reference itself also retains its owner.
 func (c *checker) storageAccessOwner(expr, addressTarget ast.Expr, ancestors []ast.Node) *policy {
+	return c.expressionStorageOwner(expr, addressTarget, nil, ancestors)
+}
+
+func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, ancestors []ast.Node) *policy {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.Ident:
 		if len(c.storageAliases) != 0 {
 			variable, _ := c.pass.TypesInfo.Uses[expr].(*types.Var)
 			binding := c.storageAliases[variable]
-			if !binding.shallowCopy || addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget) {
+			if binding.copied == nil {
 				return c.bindingOwner(binding, ancestors)
+			}
+			if addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget) {
+				index := c.copiedMember(binding.copied, member)
+				return c.copiedStorageOwner(binding.copied, index, ancestors)
 			}
 		}
 	case *ast.CallExpr:
@@ -317,13 +325,13 @@ func (c *checker) storageAccessOwner(expr, addressTarget ast.Expr, ancestors []a
 					return owner
 				}
 			}
-			return c.storageAccessOwner(source, addressTarget, ancestors)
+			return c.expressionStorageOwner(source, addressTarget, member, ancestors)
 		}
 		if source := c.emptySpreadAppendSource(expr); source != nil {
-			return c.storageAccessOwner(c.mutableStorageBase(source), addressTarget, ancestors)
+			return c.expressionStorageOwner(c.mutableStorageBase(source), addressTarget, member, ancestors)
 		}
 	case *ast.TypeAssertExpr:
-		return c.storageAccessOwner(c.assertedStorageBase(expr), addressTarget, ancestors)
+		return c.expressionStorageOwner(c.assertedStorageBase(expr), addressTarget, member, ancestors)
 	case *ast.SelectorExpr:
 		if selection := c.pass.TypesInfo.Selections[expr]; selection != nil && selection.Kind() == types.FieldVal {
 			owner := selection.Recv()
@@ -336,17 +344,17 @@ func (c *checker) storageAccessOwner(expr, addressTarget ast.Expr, ancestors []a
 				}
 				owner = owner.Underlying().(*types.Struct).Field(index).Type()
 			}
-			return c.storageAccessOwner(expr.X, addressTarget, ancestors)
+			return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 		}
 	case *ast.IndexExpr:
 		if p := c.policy(c.pass.TypesInfo.TypeOf(expr.X)); p != nil && !c.approved(p, ancestors) {
 			return p
 		}
-		return c.storageAccessOwner(expr.X, addressTarget, ancestors)
+		return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 	case *ast.StarExpr:
-		return c.storageAccessOwner(expr.X, addressTarget, ancestors)
+		return c.expressionStorageOwner(expr.X, addressTarget, member, ancestors)
 	case *ast.SliceExpr:
-		return c.storageAccessOwner(expr.X, addressTarget, ancestors)
+		return c.expressionStorageOwner(expr.X, addressTarget, nil, ancestors)
 	}
 	return nil
 }
