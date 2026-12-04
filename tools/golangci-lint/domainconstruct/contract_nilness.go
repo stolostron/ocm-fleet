@@ -317,6 +317,13 @@ func (e *nilnessEvaluator) call(call *ast.CallExpr, result int, state nilnessEnv
 				// Converting even an empty string produces a non-nil byte or rune slice.
 				return notZero
 			}
+		case *types.Array:
+			if _, slice := collectionOperandShape(operand).(*types.Slice); slice {
+				if shape.Len() == 0 {
+					return isZero
+				}
+				return unknown // Slice nilness says nothing about the copied elements.
+			}
 		case *types.Basic:
 			if shape.Kind() == types.String {
 				if _, slice := operand.Underlying().(*types.Slice); slice {

@@ -188,7 +188,7 @@ func AppendThenRepairSource(valid ID, capacity int) []ID {
 	source := make([]ID, 1, capacity)
 	result := append(source, valid)
 	source[0] = valid
-	return result // want "return may contain an empty zeroflow.ID"
+	return result // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: return;.*path: \"\\[0\\]\""
 }
 
 func AppendThenRepairDetachedSource(valid ID) []ID {
@@ -211,9 +211,22 @@ func ReadAtGuardedIndex(index int, valid ID) ID {
 		return values[index]
 	}
 	if index == 1 {
-		return values[index] // want "return .* an empty zeroflow.ID"
+		return values[index] // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return"
 	}
 	return valid
+}
+
+func ReadMixedAtUnknownIndex(index int, valid ID) ID {
+	values := []ID{"", valid}
+	return values[index] // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: return"
+}
+
+func ReadMixedAtFixedIndexes(valid ID, readFirst bool) ID {
+	values := []ID{"", valid}
+	if readFirst {
+		return values[0] // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return"
+	}
+	return values[1]
 }
 
 func clearToCapacity(values []string) { clear(values[:cap(values)]) }

@@ -11,6 +11,7 @@ import (
 
 type storageBinding struct {
 	owner       *policy
+	shallowCopy bool
 	descriptors *descriptorTargets
 	write       *descriptorWrite
 }
@@ -18,7 +19,8 @@ type storageBinding struct {
 // A pointer copy shares its target set. Joining different pointer values
 // creates a new set, even if both could name the same variables.
 type descriptorTargets struct {
-	variables []*types.Var
+	variables         []*types.Var
+	mayPointElsewhere bool
 }
 
 type descriptorWrite struct {
@@ -27,9 +29,18 @@ type descriptorWrite struct {
 }
 
 type loopStorageEdges struct {
-	breaks    map[*types.Var]storageBinding
-	continues map[*types.Var]storageBinding
-	continued bool
+	breaks    storageEdge
+	continues storageEdge
+}
+
+type choiceStorageEdges struct {
+	exits    storageEdge
+	nextCase storageEdge
+}
+
+type storageEdge struct {
+	bindings map[*types.Var]storageBinding
+	reached  bool
 }
 
 type storageUpdate struct {
@@ -38,121 +49,67 @@ type storageUpdate struct {
 }
 
 // Check bindings in source order. A nested block can rebind outer variables.
-func (c *checker) checkBlock(block *ast.BlockStmt, ancestors []ast.Node) {
-	c.checkStorageStatements(block.List, append(ancestors, block))
+func (c *checker) checkBlock(block *ast.BlockStmt, ancestors []ast.Node) bool {
+	continues := c.checkStorageStatements(block.List, append(ancestors, block))
 	c.leaveStorageScope(block)
+	return continues
 }
 
-func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.Node) {
-	for _, statement := range statements {
-		switch statement := statement.(type) {
-		case *ast.DeclStmt:
-			if declaration, ok := statement.Decl.(*ast.GenDecl); ok && declaration.Tok == token.VAR {
-				declarationAncestors := append(ancestors, statement, declaration)
-				for _, spec := range declaration.Specs {
-					spec := spec.(*ast.ValueSpec)
-					c.walk(spec, declarationAncestors)
-					c.bindLocalStorage(len(spec.Names), func(index int) ast.Expr { return spec.Names[index] }, spec.Values, declarationAncestors)
-				}
-				continue
-			}
-		case *ast.SelectStmt:
-			incoming := c.storageAliases
-			c.walk(statement, ancestors)
-			c.storageAliases = incoming
-			c.forgetStorageRebindings(statement)
-			continue
-		case *ast.BranchStmt:
-			if c.recordLoopStorageEdge(statement, ancestors) {
-				return
-			}
-			clear(c.storageAliases)
-			c.walk(statement, ancestors)
-			continue
-		case *ast.AssignStmt, *ast.ExprStmt, *ast.IncDecStmt, *ast.EmptyStmt,
-			*ast.ReturnStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt,
-			*ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt,
-			*ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.CaseClause, *ast.CommClause:
-		default:
-			// Jumps and labels have no local join.
-			clear(c.storageAliases)
-			c.walk(statement, ancestors)
-			clear(c.storageAliases)
+func (c *checker) checkStorageStatements(statements []ast.Stmt, ancestors []ast.Node) bool {
+	for index, statement := range statements {
+		if c.walkStorageStatement(statement, ancestors) {
 			continue
 		}
-		c.walkStorageStatement(statement, ancestors)
-	}
-}
-
-func (c *checker) recordLoopStorageEdge(branch *ast.BranchStmt, ancestors []ast.Node) bool {
-	edges := c.loopEdges
-	if edges == nil || branch.Label != nil || branch.Tok != token.BREAK && branch.Tok != token.CONTINUE {
+		// Still check direct constructions in unreachable statements without
+		// carrying their bindings to a structured exit.
+		loops, choices := c.loopEdges, c.choiceEdges
+		c.loopEdges, c.choiceEdges, c.storageAliases = nil, nil, nil
+		for _, remaining := range statements[index+1:] {
+			c.walkStorageStatement(remaining, ancestors)
+		}
+		c.loopEdges, c.choiceEdges, c.storageAliases = loops, choices, nil
 		return false
 	}
+	return true
+}
+
+func (c *checker) recordStorageBranch(branch *ast.BranchStmt, ancestors []ast.Node) {
+	if branch.Label != nil || branch.Tok == token.GOTO {
+		return // Jumps to labels have no local join.
+	}
 	for _, ancestor := range slices.Backward(ancestors) {
+		var edge *storageEdge
 		switch ancestor.(type) {
 		case *ast.FuncDecl, *ast.FuncLit:
-			return false
+			return
 		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-			if branch.Tok == token.BREAK {
-				return false // The break exits this statement inside the loop.
+			if branch.Tok == token.CONTINUE {
+				continue
+			}
+			if c.choiceEdges != nil {
+				edge = &c.choiceEdges.exits
+				if branch.Tok == token.FALLTHROUGH {
+					edge = &c.choiceEdges.nextCase
+				}
 			}
 		case *ast.ForStmt, *ast.RangeStmt:
-			exit := &edges.breaks
-			if branch.Tok == token.CONTINUE {
-				exit = &edges.continues
-				edges.continued = true
+			if c.loopEdges != nil {
+				edge = &c.loopEdges.breaks
+				if branch.Tok == token.CONTINUE {
+					edge = &c.loopEdges.continues
+				}
 			}
-			bindings := c.storageAliases
-			c.storageAliases = *exit
-			c.mergeStorageAliases(bindings, ancestors)
-			*exit = c.storageAliases
-			c.storageAliases = nil
-			return true
+		default:
+			continue
 		}
-	}
-	return false
-}
-
-// Structured statements without an ownership join can retain incoming
-// bindings that they never assign. Walk again only when an owner is in scope.
-func (c *checker) forgetStorageRebindings(statement ast.Stmt) {
-	if len(c.storageAliases) == 0 {
+		if edge != nil {
+			c.joinStorageEdge(edge, ancestors)
+		}
 		return
 	}
-	forget := func(target ast.Expr) {
-		if identifier, ok := ast.Unparen(target).(*ast.Ident); ok {
-			variable, _ := c.pass.TypesInfo.Uses[identifier].(*types.Var)
-			delete(c.storageAliases, variable)
-		}
-	}
-	for node := range ast.Preorder(statement) {
-		switch node := node.(type) {
-		case *ast.AssignStmt:
-			for _, target := range node.Lhs {
-				forget(target)
-			}
-		case *ast.RangeStmt:
-			if node.Tok == token.ASSIGN {
-				forget(node.Key)
-				forget(node.Value)
-			}
-		}
-		if len(c.storageAliases) == 0 {
-			return
-		}
-	}
 }
 
-func (c *checker) checkCaseClause(clause *ast.CaseClause, ancestors []ast.Node, variable *types.Var, owner *policy) {
-	ancestors = append(ancestors, clause)
-	for _, expression := range clause.List {
-		c.walk(expression, ancestors)
-	}
-	c.checkStorageBody(clause.Body, ancestors, variable, owner)
-}
-
-func (c *checker) checkSwitch(statement *ast.SwitchStmt, ancestors []ast.Node) {
+func (c *checker) checkSwitch(statement *ast.SwitchStmt, ancestors []ast.Node) bool {
 	ancestors = append(ancestors, statement)
 	if statement.Init != nil {
 		c.walkStorageStatement(statement.Init, ancestors)
@@ -160,32 +117,12 @@ func (c *checker) checkSwitch(statement *ast.SwitchStmt, ancestors []ast.Node) {
 	if statement.Tag != nil {
 		c.walk(statement.Tag, ancestors)
 	}
-	c.checkStorageStatements(statement.Body.List, append(ancestors, statement.Body))
+	continues := c.checkStorageClauses(statement.Body, ancestors, true, nil)
 	c.leaveStorageScope(statement)
-	c.forgetStorageRebindings(statement.Body)
+	return continues
 }
 
-func (c *checker) checkStorageBody(body []ast.Stmt, ancestors []ast.Node, variable *types.Var, owner *policy) {
-	// Clauses track their local bindings independently.
-	outer := c.storageAliases
-	c.storageAliases = maps.Clone(outer)
-	c.setStorageAlias(variable, owner)
-	c.checkStorageStatements(body, ancestors)
-	c.storageAliases = outer
-}
-
-func (c *checker) checkCommunicationClause(clause *ast.CommClause, ancestors []ast.Node) {
-	ancestors = append(ancestors, clause)
-	outer := c.storageAliases
-	c.storageAliases = maps.Clone(outer)
-	if clause.Comm != nil {
-		c.walkStorageStatement(clause.Comm, ancestors)
-	}
-	c.checkStorageStatements(clause.Body, ancestors)
-	c.storageAliases = outer
-}
-
-func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast.Node) {
+func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast.Node) bool {
 	// The guard can use incoming bindings. Its clauses have separate scopes
 	// for any storage they bind.
 	ancestors = append(ancestors, statement)
@@ -199,28 +136,77 @@ func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast
 			owner = c.storageOwner(c.boxedStorageBase(assertion.X), ancestors)
 		}
 	}
-	ancestors = append(ancestors, statement.Body)
-	for _, member := range statement.Body.List {
-		clause := member.(*ast.CaseClause)
-		var variable *types.Var
-		var clauseOwner *policy
-		if owner != nil && (len(clause.List) == 0 || slices.ContainsFunc(clause.List, func(member ast.Expr) bool {
-			switch operandUnderlying(c.pass.TypesInfo.TypeOf(member)).(type) {
-			case *types.Pointer, *types.Slice, *types.Map, *types.Interface:
-				return true
-			}
-			return false
-		})) {
-			variable, _ = c.pass.TypesInfo.Implicits[clause].(*types.Var)
-			clauseOwner = owner
-		}
-		c.checkCaseClause(clause, ancestors, variable, clauseOwner)
-	}
+	continues := c.checkStorageClauses(statement.Body, ancestors, true, owner)
 	c.leaveStorageScope(statement)
-	c.forgetStorageRebindings(statement.Body)
+	return continues
 }
 
-func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
+func (c *checker) checkStorageClauses(body *ast.BlockStmt, ancestors []ast.Node, maySkip bool, owner *policy) bool {
+	ancestors = append(ancestors, body)
+	incoming, outer := c.storageAliases, c.choiceEdges
+	var edges choiceStorageEdges
+	c.choiceEdges = &edges
+	for _, member := range body.List {
+		c.storageAliases = maps.Clone(incoming)
+		if edges.nextCase.reached {
+			c.mergeStorageAliases(edges.nextCase.bindings, ancestors)
+			edges.nextCase = storageEdge{}
+		}
+		clauseAncestors := append(ancestors, member)
+		var statements []ast.Stmt
+		switch clause := member.(type) {
+		case *ast.CaseClause:
+			maySkip = maySkip && len(clause.List) != 0
+			for _, expression := range clause.List {
+				c.walk(expression, clauseAncestors)
+			}
+			c.bindTypeSwitchStorage(clause, owner)
+			statements = clause.Body
+		case *ast.CommClause:
+			if clause.Comm != nil {
+				c.walkStorageStatement(clause.Comm, clauseAncestors)
+			}
+			statements = clause.Body
+		}
+		if c.checkStorageStatements(statements, clauseAncestors) {
+			c.leaveStorageScope(member)
+			c.joinStorageEdge(&edges.exits, ancestors)
+		}
+		discardStorageLocals(edges.nextCase.bindings, member)
+	}
+	// A switch can miss every case. A select can only continue through a clause.
+	if maySkip {
+		c.storageAliases = incoming
+		c.joinStorageEdge(&edges.exits, ancestors)
+	}
+	c.storageAliases, c.choiceEdges = edges.exits.bindings, outer
+	discardStorageLocals(c.storageAliases, body)
+	return edges.exits.reached
+}
+
+func (c *checker) bindTypeSwitchStorage(clause *ast.CaseClause, owner *policy) {
+	if owner == nil {
+		return
+	}
+	variable, _ := c.pass.TypesInfo.Implicits[clause].(*types.Var)
+	if variable == nil {
+		return
+	}
+	if len(clause.List) != 0 && !slices.ContainsFunc(clause.List, func(member ast.Expr) bool {
+		t := operandUnderlying(c.pass.TypesInfo.TypeOf(member))
+		return t != nil && (interfaceValueType(t) || containsMutableStorage(t, make(map[types.Type]bool)))
+	}) {
+		return
+	}
+	binding := storageBinding{owner: owner}
+	switch operandUnderlying(variable.Type()).(type) {
+	case *types.Array, *types.Struct:
+		binding.shallowCopy = true
+	}
+	c.setStorageBinding(variable, binding)
+}
+
+func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) bool {
 	ancestors = append(ancestors, statement)
 	if statement.Init != nil {
 		c.walkStorageStatement(statement.Init, ancestors)
@@ -233,10 +219,16 @@ func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
 	// The first body entry precedes the post statement. A post rebind cannot
 	// erase the protected owner that reaches that entry. Writes in the body
 	// use the entry bindings and can miss an owner introduced only on a back edge.
-	edges := c.checkLoopBody(statement.Body, ancestors)
-	canContinue := edges.continued || !c.blockTerminates(statement.Body)
-	discardLoopLocals(edges.continues, statement.Body)
-	c.mergeStorageAliases(edges.continues, ancestors)
+	edges, fallsThrough := c.checkLoopBody(statement.Body, ancestors)
+	canContinue := edges.continues.reached || fallsThrough
+	discardStorageLocals(edges.continues.bindings, statement.Body)
+	// The post sees ordinary fallthrough and continue edges. A return
+	// ends its path before the back edge, even if another path continues.
+	if !fallsThrough {
+		c.storageAliases = edges.continues.bindings
+	} else if edges.continues.reached {
+		c.mergeStorageAliases(edges.continues.bindings, ancestors)
+	}
 	if statement.Post != nil {
 		if canContinue {
 			c.walkStorageStatement(statement.Post, ancestors)
@@ -245,10 +237,11 @@ func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
 		}
 	}
 	condition := c.pass.TypesInfo.Types[statement.Cond].Value
-	discardLoopLocals(edges.breaks, statement)
+	discardStorageLocals(edges.breaks.bindings, statement)
+	unconditional := statement.Cond == nil || condition != nil && constant.BoolVal(condition)
 	switch {
-	case statement.Cond == nil || condition != nil && constant.BoolVal(condition):
-		c.storageAliases = edges.breaks
+	case unconditional:
+		c.storageAliases = edges.breaks.bindings
 	case condition != nil:
 		c.storageAliases = incoming
 	default:
@@ -257,9 +250,12 @@ func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) {
 		if canContinue {
 			c.mergeStorageAliases(backEdge, ancestors)
 		}
-		c.mergeStorageAliases(edges.breaks, ancestors)
+		if edges.breaks.reached {
+			c.mergeStorageAliases(edges.breaks.bindings, ancestors)
+		}
 	}
 	c.leaveStorageScope(statement)
+	return !unconditional || edges.breaks.reached
 }
 
 func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
@@ -301,84 +297,98 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 			c.setStorageAlias(variable, owner)
 		}
 	}
-	edges := c.checkLoopBody(statement.Body, ancestors)
+	edges, fallsThrough := c.checkLoopBody(statement.Body, ancestors)
 	c.leaveStorageScope(statement)
 	bodyAliases := c.storageAliases
 	c.storageAliases = incoming
-	if !c.blockTerminates(statement.Body) {
+	if fallsThrough {
 		// The incoming owners can still reach later uses if the range is empty.
 		c.mergeStorageAliases(bodyAliases, ancestors)
 	}
 	// The iteration that continues can be the last one.
-	discardLoopLocals(edges.continues, statement)
-	c.mergeStorageAliases(edges.continues, ancestors)
-	discardLoopLocals(edges.breaks, statement)
-	c.mergeStorageAliases(edges.breaks, ancestors)
+	if edges.continues.reached {
+		discardStorageLocals(edges.continues.bindings, statement)
+		c.mergeStorageAliases(edges.continues.bindings, ancestors)
+	}
+	if edges.breaks.reached {
+		discardStorageLocals(edges.breaks.bindings, statement)
+		c.mergeStorageAliases(edges.breaks.bindings, ancestors)
+	}
 }
 
-func (c *checker) checkLoopBody(body *ast.BlockStmt, ancestors []ast.Node) loopStorageEdges {
+func (c *checker) checkLoopBody(body *ast.BlockStmt, ancestors []ast.Node) (loopStorageEdges, bool) {
 	var edges loopStorageEdges
 	outer := c.loopEdges
 	c.loopEdges = &edges
-	c.checkBlock(body, ancestors)
+	continues := c.checkBlock(body, ancestors)
 	c.loopEdges = outer
-	return edges
+	return edges, continues
 }
 
-func discardLoopLocals(bindings map[*types.Var]storageBinding, loop ast.Node) {
+func discardStorageLocals(bindings map[*types.Var]storageBinding, node ast.Node) {
 	for variable := range bindings {
-		if scope := variable.Parent(); scope != nil && scope.Pos() >= loop.Pos() && scope.End() <= loop.End() {
+		if scope := variable.Parent(); scope != nil && scope.Pos() >= node.Pos() && scope.End() <= node.End() {
 			delete(bindings, variable)
 		}
 	}
 }
 
-func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) {
+func (c *checker) checkIf(statement *ast.IfStmt, ancestors []ast.Node) bool {
 	ancestors = append(ancestors, statement)
 	if statement.Init != nil {
 		c.walkStorageStatement(statement.Init, ancestors)
 	}
 	c.walk(statement.Cond, ancestors)
 	condition := c.pass.TypesInfo.Types[statement.Cond].Value
-	edges := c.loopEdges
+	loops, choices := c.loopEdges, c.choiceEdges
+	thenReachable := condition == nil || constant.BoolVal(condition)
+	elseReachable := condition == nil || !constant.BoolVal(condition)
 	elseAliases := c.storageAliases
 	c.storageAliases = maps.Clone(elseAliases)
-	if condition != nil && !constant.BoolVal(condition) {
-		c.loopEdges = nil
+	if !thenReachable {
+		c.loopEdges, c.choiceEdges = nil, nil
 	}
-	c.checkBlock(statement.Body, ancestors)
-	c.loopEdges = edges
+	thenContinues := c.checkBlock(statement.Body, ancestors) && thenReachable
+	c.loopEdges, c.choiceEdges = loops, choices
 	thenAliases := c.storageAliases
-	if c.blockTerminates(statement.Body) {
-		thenAliases = nil
-	}
 
 	c.storageAliases = elseAliases
+	elseContinues := elseReachable
 	if statement.Else != nil {
-		if condition != nil && constant.BoolVal(condition) {
-			c.loopEdges = nil
+		if !elseReachable {
+			c.loopEdges, c.choiceEdges = nil, nil
 		}
-		c.walk(statement.Else, ancestors)
-		c.loopEdges = edges
-		if c.storageStatementTerminates(statement.Else) {
-			c.storageAliases = nil
-		}
+		elseContinues = c.walkStorageStatement(statement.Else, ancestors) && elseReachable
+		c.loopEdges, c.choiceEdges = loops, choices
 	}
-	if condition != nil {
-		if constant.BoolVal(condition) {
-			c.storageAliases = thenAliases
-		}
-	} else if c.storageAliases == nil {
+	if !elseContinues {
 		c.storageAliases = thenAliases
-	} else {
+	} else if thenContinues {
 		c.mergeStorageAliases(thenAliases, ancestors)
 	}
 	c.leaveStorageScope(statement)
+	return thenContinues || elseContinues
 }
 
-// Either path can supply an owner. Descriptor addresses stay live across a
-// join and resolve against their current bindings at the later use.
+func (c *checker) joinStorageEdge(exit *storageEdge, ancestors []ast.Node) {
+	if exit.reached {
+		bindings := c.storageAliases
+		c.storageAliases = exit.bindings
+		c.mergeStorageAliases(bindings, ancestors)
+	}
+	exit.bindings = c.storageAliases
+	exit.reached = true
+}
+
+// Both paths reach this join, including paths with no tracked bindings.
+// Descriptor addresses resolve against their current bindings at use.
 func (c *checker) mergeStorageAliases(aliases map[*types.Var]storageBinding, ancestors []ast.Node) {
+	for variable, prior := range c.storageAliases {
+		if prior.descriptors != nil && aliases[variable] == (storageBinding{}) {
+			prior.descriptors = mergeDescriptorTargets(prior.descriptors, nil)
+			c.setStorageBinding(variable, prior)
+		}
+	}
 	for variable, binding := range aliases {
 		prior := c.storageAliases[variable]
 		if prior != binding {
@@ -388,27 +398,33 @@ func (c *checker) mergeStorageAliases(aliases map[*types.Var]storageBinding, anc
 }
 
 func (c *checker) mergeStorageBinding(prior, incoming storageBinding, ancestors []ast.Node) storageBinding {
-	if prior == (storageBinding{}) {
-		return incoming
-	}
 	if incoming.owner != nil && (prior.owner == nil || !c.approved(incoming.owner, ancestors) || c.approved(prior.owner, ancestors)) {
-		prior.owner = incoming.owner
+		prior.owner, prior.shallowCopy = incoming.owner, incoming.shallowCopy
 	}
 	if prior.write != incoming.write {
 		prior.write = nil
 	}
-	if prior.descriptors == nil {
-		prior.descriptors = incoming.descriptors
-	} else if incoming.descriptors != nil && prior.descriptors != incoming.descriptors {
-		variables := slices.Clone(prior.descriptors.variables)
-		for _, variable := range incoming.descriptors.variables {
-			if !slices.Contains(variables, variable) {
-				variables = append(variables, variable)
-			}
-		}
-		prior.descriptors = &descriptorTargets{variables}
-	}
+	prior.descriptors = mergeDescriptorTargets(prior.descriptors, incoming.descriptors)
 	return prior
+}
+
+func mergeDescriptorTargets(first, second *descriptorTargets) *descriptorTargets {
+	if first == second {
+		return first
+	}
+	if first == nil {
+		first, second = second, first
+	}
+	if second == nil {
+		return &descriptorTargets{variables: first.variables, mayPointElsewhere: true}
+	}
+	variables := slices.Clone(first.variables)
+	for _, variable := range second.variables {
+		if !slices.Contains(variables, variable) {
+			variables = append(variables, variable)
+		}
+	}
+	return &descriptorTargets{variables: variables, mayPointElsewhere: first.mayPointElsewhere || second.mayPointElsewhere}
 }
 
 // Check the body with the bindings available at its known invocation or, for
@@ -436,52 +452,63 @@ func (c *checker) leaveStorageScope(node ast.Node) {
 	}
 }
 
-func (c *checker) blockTerminates(block *ast.BlockStmt) bool {
-	for _, statement := range slices.Backward(block.List) {
-		if _, empty := statement.(*ast.EmptyStmt); !empty {
-			return c.storageStatementTerminates(statement)
-		}
-	}
-	return false
-}
-
-func (c *checker) storageStatementTerminates(statement ast.Stmt) bool {
+func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node) bool {
 	switch statement := statement.(type) {
-	case *ast.ReturnStmt:
-		return true
-	case *ast.BranchStmt:
-		return statement.Tok == token.CONTINUE || statement.Tok == token.BREAK
 	case *ast.BlockStmt:
-		return c.blockTerminates(statement)
+		return c.checkBlock(statement, ancestors)
 	case *ast.IfStmt:
-		if condition := c.pass.TypesInfo.Types[statement.Cond].Value; condition != nil {
-			if constant.BoolVal(condition) {
-				return c.blockTerminates(statement.Body)
+		return c.checkIf(statement, ancestors)
+	case *ast.ForStmt:
+		return c.checkFor(statement, ancestors)
+	case *ast.RangeStmt:
+		c.checkRangeTransfers(statement, ancestors)
+		c.checkRange(statement, ancestors)
+	case *ast.SwitchStmt:
+		return c.checkSwitch(statement, ancestors)
+	case *ast.TypeSwitchStmt:
+		return c.checkTypeSwitch(statement, ancestors)
+	case *ast.SelectStmt:
+		return c.checkStorageClauses(statement.Body, append(ancestors, statement), false, nil)
+	case *ast.BranchStmt:
+		c.recordStorageBranch(statement, ancestors)
+		c.storageAliases = nil
+		return statement.Tok == token.GOTO
+	case *ast.DeclStmt:
+		if declaration, ok := statement.Decl.(*ast.GenDecl); ok && declaration.Tok == token.VAR {
+			declarationAncestors := append(ancestors, statement, declaration)
+			for _, spec := range declaration.Specs {
+				spec := spec.(*ast.ValueSpec)
+				c.walk(spec, declarationAncestors)
+				c.bindLocalStorage(len(spec.Names), func(index int) ast.Expr { return spec.Names[index] }, spec.Values, declarationAncestors)
 			}
-			return c.storageStatementTerminates(statement.Else)
+		} else {
+			c.walk(statement, ancestors)
 		}
-		return statement.Else != nil && c.blockTerminates(statement.Body) && c.storageStatementTerminates(statement.Else)
-	case *ast.ExprStmt:
-		if call, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok {
-			builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin)
-			return ok && builtin.Name() == "panic"
-		}
-	}
-	return false
-}
-
-func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node) {
-	c.walk(statement, ancestors)
-	switch statement := statement.(type) {
 	case *ast.AssignStmt:
+		c.walk(statement, ancestors)
 		if statement.Tok == token.ASSIGN || statement.Tok == token.DEFINE {
 			c.bindLocalStorage(len(statement.Lhs), func(index int) ast.Expr { return statement.Lhs[index] }, statement.Rhs, ancestors)
 		}
 	case *ast.ExprStmt:
+		c.walk(statement, ancestors)
 		if call, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok {
 			c.applyStorageClosure(call, ancestors)
+			if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok && builtin.Name() == "panic" {
+				return false
+			}
 		}
+	case *ast.ReturnStmt:
+		c.walk(statement, ancestors)
+		return false
+	case *ast.IncDecStmt, *ast.EmptyStmt, *ast.SendStmt, *ast.DeferStmt, *ast.GoStmt:
+		c.walk(statement, ancestors)
+	default:
+		// A label can be entered by a jump with other reaching bindings.
+		c.storageAliases = nil
+		c.walk(statement, ancestors)
+		c.storageAliases = nil
 	}
+	return true
 }
 
 func (c *checker) applyStorageClosure(call *ast.CallExpr, ancestors []ast.Node) {
@@ -650,8 +677,8 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 			binding := c.descriptorBinding(destination.X)
 			if binding.descriptors != nil {
 				variables = binding.descriptors.variables
-				possible = len(variables) > 1 || binding.owner != nil
-				if len(variables) > 1 && binding.owner == nil {
+				possible = len(variables) > 1 || binding.descriptors.mayPointElsewhere || binding.owner != nil
+				if possible && binding.owner == nil {
 					selected = binding.descriptors
 				}
 			}
@@ -752,7 +779,7 @@ func (c *checker) bindingOwner(binding storageBinding, ancestors []ast.Node) *po
 // A write through the same selected pointer replaces the value seen through
 // that pointer. Every candidate must still carry the write to use this fact.
 func (c *checker) selectedDescriptorWrite(targets *descriptorTargets) *descriptorWrite {
-	if targets == nil || len(targets.variables) < 2 {
+	if targets == nil || len(targets.variables) < 2 && !targets.mayPointElsewhere {
 		return nil
 	}
 	write := c.storageAliases[targets.variables[0]].write
@@ -787,7 +814,7 @@ func (c *checker) descriptorBinding(value ast.Expr) storageBinding {
 	case *ast.UnaryExpr:
 		if value.Op == token.AND {
 			if variable := c.descriptorVariable(value.X); variable != nil {
-				return storageBinding{descriptors: &descriptorTargets{[]*types.Var{variable}}}
+				return storageBinding{descriptors: &descriptorTargets{variables: []*types.Var{variable}}}
 			}
 		}
 	}
@@ -823,6 +850,9 @@ func (c *checker) localStorageVariable(identifier *ast.Ident) *types.Var {
 	variable, ok := c.pass.TypesInfo.ObjectOf(identifier).(*types.Var)
 	if !ok || identifier.Name == "_" || variable.Parent() == c.pass.Pkg.Scope() {
 		return nil
+	}
+	if c.storageAliases[variable].shallowCopy {
+		return variable // Replacing the entire copy also replaces its shared references.
 	}
 	switch operandUnderlying(variable.Type()).(type) {
 	case *types.Pointer, *types.Slice, *types.Map, *types.Interface:

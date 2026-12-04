@@ -25,6 +25,26 @@ func MaybeClearBoxedPayloads(reset bool) []any {
 	return values // want "return may contain an empty zeroflow.ID"
 }
 
+func ClearCommonBoxedSlot(firstOnly bool) []any {
+	values := []any{ID(""), nil}
+	destination := values
+	if firstOnly {
+		destination = values[:1]
+	}
+	clear(destination)
+	return values
+}
+
+func ClearOneAlternativeBoxedSlot(secondOnly bool) []any {
+	values := []any{ID(""), nil}
+	destination := values
+	if secondOnly {
+		destination = values[1:]
+	}
+	clear(destination)
+	return values // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: return;.*path: \"\\[0\\]\""
+}
+
 func successfulBox(value ID) (any, error) { return value, nil }
 
 func forwardSuccessfulBox(value ID) (any, error) {

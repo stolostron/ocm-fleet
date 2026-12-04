@@ -82,6 +82,10 @@ codec boundaries, including when `T` is a plain type.
 
 ### Domain flow analysis scope
 
+Use this section to decide what the domain analyzers must catch, which valid
+uses must stay clean, and where a proof may stop. Update it when an agreed
+boundary changes so maintainers and agents can review against the same standard.
+
 The audits check enrolled values from construction to use or handoff, in
 domain code, its callers, adapters, and tests. Track a value through ordinary
 typed operations while its relevant writes are locally visible. Across calls,
@@ -139,28 +143,30 @@ as opaque. The analyzer can miss reads and writes through pointer arithmetic
 or pointer round trips through `uintptr`. Ordinary typed operations still
 receive zero-value checks.
 
-For a review finding, identify the domain operation, the contract it relies
-on, and the evidence needed to establish or invalidate it. Losing the guard
-while forwarding a declared `(T, bool, error)` is a regression. Determining
-which of several pointers came out of one queue from its earlier receives is
-optional precision. The detailed cases below describe current capabilities.
-An existing recognizer or regression fixture for one such case does not
-commit the analyzer to every combination of those effects. Fix unsupported
-certainty at the point where the proof is lost. Expand the scope when a
-representative domain or adapter use justifies the extra inference.
+For a review finding, identify the domain operation, its contract, and the
+evidence visible at the use. Treat a missed in-scope violation, a warning on
+a visibly valid use, or unsupported certainty as a correctness bug. Pair a
+regression case with a nearby control that changes the answer. For example,
+report a dropped presence flag when it lets an invalid zero escape. Keep the
+forwarding wrapper clean when it declares `//domain:presence` and returns the
+payload with its matching statuses.
+
+Determining which of several pointers came out of one queue from its earlier
+receives is optional precision. The detailed cases below describe current
+capabilities. An existing recognizer or fixture for one such case does not
+commit the analyzer to every combination of those effects. Expand the scope
+when a representative domain or adapter use justifies the extra inference.
 
 Run `npx nx run go-lint-tool:test-enrollment` when changing these boundaries.
 The tooling project's normal tests include this target. It enrolls a sample of
 actual server types in a temporary module copy and checks a typed client's
 expected findings and clean uses. For a proposed reduction in precision, also
 run `server:lint:domain` on the same enrolled server tree with each analyzer.
-Compare individual findings, including certainty, in production and test code.
-A new warning on a valid domain idiom matters as much as a lost catch. Include
-a case that exercises the inference being removed. Apply the
-[latency criteria](#analysis-performance) to each proposed cut.
-
-The [implementation plan](domain-flow-plan.md) records the regression cases
-and acceptance criteria for this scope.
+Compare the full `Domain` records for production and test code, preserving
+duplicate findings and the order of each finding's provenance. Repeated runs
+on the same inputs should agree even if the report order changes. Account for
+each difference and include a case that exercises the inference being removed.
+Apply the [latency criteria](#analysis-performance) to each proposed cut.
 
 ### Enrolling domain types
 
@@ -262,21 +268,24 @@ outer variable. An `if` branch sees bindings from its initializer and its own
 assignments. A reachable branch can preserve a binding's owner for a later
 write. A branch that returns or ends with the builtin `panic` contributes no
 bindings after the `if`.
-Switch and select clauses track local bindings independently. A switch checks
-each clause with the owners available after its initializer. Assignments
-by the initializer to outer variables remain in scope after the switch
-when the clauses preserve those bindings.
-Each select clause starts with the incoming owners and applies its own receive
-assignment before checking the body. A type switch can give its case variable
-the guard operand's owner when a case type can carry a pointer, slice, map,
-or interface payload. Multi-type and default clauses can retain the owner
-through their interface bindings.
+Switch and select clauses track local bindings independently and join the
+owners from every continuing exit. A switch starts with the owners after its
+initializer. It includes the no-match path when there is no default. A
+`fallthrough` carries the current bindings to the next clause. Each select
+clause starts with the incoming owners and applies its receive assignment
+before checking the body. A blocked select contributes no exit. A `break`
+carries the current bindings to the exit of its enclosing statement.
+A type switch can give its case variable the guard operand's owner when the
+case type can carry mutable references. A struct or array case copies the
+local fields or slots and preserves the owner of references inside them.
+Multi-type and default clauses can retain the owner through their interface
+bindings.
 A classic `for` initializer sees the incoming owners and can bind an alias
 for use inside the loop. The first body entry sees that binding before the
-post statement runs. A `break` contributes the bindings at the exit and
-bypasses the post statement. An unconditional `for` reaches the following code
-through its breaks. A `switch` or `select` can retain an incoming binding after
-the statement when its clauses preserve it.
+post statement runs. Fallthrough and `continue` carry their bindings to the
+post statement. A `return` ends its path at the function boundary. A `break`
+contributes the bindings at the exit and bypasses the post statement. An
+unconditional `for` reaches the following code through its breaks.
 Ranging over a protected slice, map, array, or array pointer can bind its owner
 to a pointer, slice, map, or interface iteration value inside the loop body.
 Pointer and interface keys from a protected map can also carry its owner. A
@@ -292,13 +301,13 @@ Saving a pointer-receiver method value can implicitly take the address of a
 protected field and uses the same exposure check. A pointer to a local slice
 or map descriptor follows the descriptor's binding at the dereference or
 handoff. If branches select different local descriptors, each retains its
-own binding at the later dereference. Rebinding through a pointer with multiple
-possible targets can introduce an owner at any target. A definite rebind is
-visible through that same pointer and its direct copies until another write
-can reach a candidate. Pointer, slice, and map conversions preserve the owner
-when they share the original storage. Converting between pointer types with
-the same pointee preserves that pointee's construction contract. Slice and
-map assertions also preserve ownership.
+own binding at the later dereference. If the pointer can point elsewhere,
+rebinding through it preserves the prior owner of a named descriptor it can
+skip. The same pointer and its direct copies see the replacement until
+another write can reach a candidate. Pointer, slice, and map conversions
+preserve the owner when they share the original storage. Converting between
+pointer types with the same pointee preserves that pointee's construction
+contract. Slice and map assertions also preserve ownership.
 Pointer assertions preserve ownership when
 the boxed source identifies it. The owner check covers constrained slice
 views and exact generic pointers to protected arrays. A zero-capacity array
@@ -331,8 +340,9 @@ type or is boxed into an interface. Field reads through conversions between
 structs with the same layout and fixed reads from array literals retain their
 sources. Tuple call results keep their sources through assignments and `var`
 declarations. The call's argument expressions are checked independently.
-The checks include constructions evaluated for sends, callback arguments, or
-discarded literal fields, including through a bounded generic forwarding summary.
+The checks include constructions evaluated for sends, call arguments, panic
+operands, and discarded literal fields, including through a bounded generic
+forwarding summary.
 They also include conversions returned on a known
 failure or absence path. Approved methods match the resolved method identity,
 including aliases of instantiated receivers. Constructors retain responsibility
@@ -429,6 +439,10 @@ Selectors are comma-separated lists. Use `types=` for function type parameters,
 `results=` for zero-based payload result indices. Decoding requires exactly one
 error result whose nil value means success. Put the directive on a function
 or method declaration. A directive on a function-typed field is invalid.
+The destination's declared type must be a pointer or interface. A generic
+declaration such as `func Decode[T any](dst *T) error` supports `decode=dst`.
+A bare type parameter as the destination type is outside this policy, including
+`dst P` with a constraint such as `P ~*ID`.
 Declarations on functions and interface methods travel across packages as
 analysis facts. Declare the
 contract on each shared or forwarding port while concrete payload types are
@@ -744,12 +758,16 @@ If dropping presence allows `zero, nil` to escape a concrete `(ID, error)`
 wrapper, report at its return. A caller that checks the wrapper's error can
 rely on its successful-result contract. Report the lost guard once. If the
 policy first becomes known at a generic call such as `drop[ID](...)`, report
-there. A direct generic relay carries that obligation to the first concrete
-instantiation. When a wrapper puts the payload into a struct literal, the
-finding identifies the affected result field. Passing the struct through a
-local copy preserves that association. Copying a status to a local preserves
-its association with the payload until the copy is overwritten. A caller that
-independently ignores its own required status still gets a finding at use.
+there. A generic relay carries that obligation to the first concrete
+instantiation through direct returns, local assignments, and named returns.
+The finding identifies the affected result field when a wrapper uses a
+struct literal or writes fields of a known local struct. A local copy keeps
+the association, and replacing the field updates it. Copying a status to a
+local of the same type preserves its association with the payload until the
+copy is overwritten. Boxing a boolean presence flag into an interface loses
+the presence proof because the interface is non-nil for either boolean value.
+A caller that independently ignores its own required status still gets a
+finding at use.
 A wrapper forwarding absence must declare
 `//domain:presence` on its own outward declaration and forward the matching
 payload, presence flag and error, when present.
@@ -856,6 +874,9 @@ An independent error can make a boxed payload subject to the wrapper's
 failure contract. Direct tuple forwarding and unchanged bindings from the
 same call preserve the producer's payload and status relationship.
 Generic wrappers retain that relationship for assignments in `if` initializers.
+A slice's non-nilness says nothing about the contents copied by a slice-to-array
+conversion. Boxing the array into an `error` interface creates a non-nil
+interface even when the array is zero.
 Range assignments of concrete values into interface variables retain the
 iteration type and any incoming types that can survive an empty loop.
 Presence checks remain independent. This proof has a bounded path budget and
@@ -868,7 +889,10 @@ interfaces or variadic arguments, and invalid contents after `clear`, a partial
 `copy`, or an append into the same backing array. It accepts initialized
 individual slots, slice views, complete copies, append-based construction,
 and complete sequential fills using `range` or an
-index from zero to the length. A fill must assign every element on every back
+index from zero to the length. With an unresolved index and several accessible
+elements, a zero found in the range supplies a possible zero at the read. An
+exact index, including one fixed by a guard, uses the selected slot's evidence.
+A fill must assign every element on every back
 edge; a `continue` that skips an assignment or a `break` does not establish that
 contract. A complete fill also requires stable backing storage. Channels and
 recognized synchronization operations, including `sync.Once.Do`, `sync.Map`
@@ -902,6 +926,8 @@ proven zero scalar elements into a fixed array range can invalidate evidence
 that the containing value is nonzero. Transfers include a `copy` or an append
 that reuses the backing array. A local branch can select the destination of
 these writes, including on a path that continues past an unrelated early return.
+A fixed range cleared by every feasible destination replaces earlier values
+in that range, including boxed payloads.
 A zero written on one feasible branch is possible at a later
 use, and an independent disjoint slot keeps its prior evidence.
 A reslice with a variable low bound and a known high bound can expose

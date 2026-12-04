@@ -3,6 +3,7 @@ package domainconstruct
 import (
 	"go/ast"
 	"go/types"
+	"iter"
 	"maps"
 	"slices"
 )
@@ -14,8 +15,9 @@ type resultGuard struct {
 }
 
 type guardedPayload struct {
-	path   []int
-	guards sourceGuards
+	path    []int
+	guards  sourceGuards
+	dropped zeroReason
 }
 
 type sourceGuards [2]sourceGuard
@@ -36,22 +38,31 @@ func (e *sourceEvaluator) assignedGuards(values []ast.Expr, count int, target fu
 	var bindings guardAssignments
 	if len(values) == 1 && count >= 2 {
 		call, ok := ast.Unparen(values[0]).(*ast.CallExpr)
+		if !ok {
+			return bindings
+		}
+		for guard := range e.droppedCallGuards(call) {
+			bindings.bindPayloads(e.statusVariable(target(guard.Result)), guardedPayload{path: guard.Path, dropped: guard.Reason})
+		}
 		payload := e.statusVariable(target(0))
-		if !ok || payload == nil || !e.declaresPresence(call) {
+		if payload == nil || !e.declaresPresence(call) {
 			return bindings
 		}
 		presence := sourceGuard{call, notZero}
 		guards := sourceGuards{1: presence}
-		bindings.bindStatus(e.statusVariable(target(1)), presence)
+		// Boxing false produces a non-nil interface. Its nilness cannot guard the payload.
+		if flag := e.statusVariable(target(1)); flag != nil && types.Identical(flag.Type(), types.Typ[types.Bool]) {
+			bindings.bindStatus(flag, presence)
+		}
 		if count == 3 {
 			status := sourceGuard{call, isZero}
 			guards[0] = status
 			bindings.bindStatus(e.statusVariable(target(2)), status)
 		}
-		bindings.payloads = map[*types.Var][]guardedPayload{payload: {{guards: guards}}}
+		bindings.bindPayloads(payload, guardedPayload{guards: guards})
 		return bindings
 	}
-	if len(values) != count || len(state.guards) == 0 {
+	if len(values) != count {
 		return bindings
 	}
 	for index, value := range values {
@@ -61,12 +72,7 @@ func (e *sourceEvaluator) assignedGuards(values []ast.Expr, count int, target fu
 		}
 		delete(bindings.payloads, variable)
 		delete(bindings.statuses, variable)
-		if payloads := e.guardedPayloads(value, state, 0); len(payloads) != 0 {
-			if bindings.payloads == nil {
-				bindings.payloads = make(map[*types.Var][]guardedPayload)
-			}
-			bindings.payloads[variable] = payloads
-		}
+		bindings.bindPayloads(variable, e.guardedPayloads(value, state, 0)...)
 		if guard, tracked := state.statuses[source]; tracked && types.Identical(source.Type(), variable.Type()) {
 			bindings.bindStatus(variable, guard)
 		}
@@ -80,12 +86,25 @@ func (e *sourceEvaluator) guardedPayloads(value ast.Expr, state sourceState, dep
 	if depth > maxSourceDepth {
 		return nil
 	}
+	value = ast.Unparen(value)
+	if call, ok := value.(*ast.CallExpr); ok {
+		var payloads []guardedPayload
+		for guard := range e.droppedCallGuards(call) {
+			if guard.Result == 0 {
+				payloads = append(payloads, guardedPayload{path: guard.Path, dropped: guard.Reason})
+			}
+		}
+		return payloads
+	}
+	if len(state.guards) == 0 {
+		return nil
+	}
 	if !e.work.take() {
 		e.complete = false
 		return nil
 	}
 	info := e.builder.pass.TypesInfo
-	switch value := ast.Unparen(value).(type) {
+	switch value := value.(type) {
 	case *ast.Ident:
 		return state.guards[e.statusVariable(value)]
 	case *ast.CompositeLit:
@@ -99,15 +118,9 @@ func (e *sourceEvaluator) guardedPayloads(value ast.Expr, state sourceState, dep
 			if field < 0 {
 				continue
 			}
-			for _, payload := range e.guardedPayloads(expression, state, depth+1) {
-				if !e.work.take() {
-					e.complete = false
-					return nil
-				}
-				if len(payload.path) < maxSourceDepth {
-					payload.path = append([]int{field}, payload.path...)
-					payloads = append(payloads, payload)
-				}
+			payloads = e.appendFieldPayloads(payloads, field, e.guardedPayloads(expression, state, depth+1))
+			if !e.complete {
+				return nil
 			}
 		}
 		return payloads
@@ -136,6 +149,29 @@ func (e *sourceEvaluator) guardedPayloads(value ast.Expr, state sourceState, dep
 		return payloads
 	}
 	return nil
+}
+
+func (e *sourceEvaluator) appendFieldPayloads(payloads []guardedPayload, field int, incoming []guardedPayload) []guardedPayload {
+	for _, payload := range incoming {
+		if !e.work.take() {
+			e.complete = false
+			break
+		}
+		if len(payload.path) < maxSourceDepth {
+			payload.path = append([]int{field}, payload.path...)
+			payloads = append(payloads, payload)
+		}
+	}
+	return payloads
+}
+
+func (bindings *guardAssignments) bindPayloads(variable *types.Var, payloads ...guardedPayload) {
+	if variable != nil && len(payloads) != 0 {
+		if bindings.payloads == nil {
+			bindings.payloads = make(map[*types.Var][]guardedPayload)
+		}
+		bindings.payloads[variable] = append(bindings.payloads[variable], payloads...)
+	}
 }
 
 func (bindings *guardAssignments) bindStatus(variable *types.Var, guard sourceGuard) {
@@ -190,29 +226,22 @@ func (e *sourceEvaluator) refineGuardFacts(state *sourceState) {
 // Result obligations follow local copies and the fields that carry their payload.
 func (e *sourceEvaluator) recordDroppedGuards(statement *ast.ReturnStmt, state sourceState) {
 	results := e.signature.Results()
-	if len(statement.Results) == 1 {
+	if len(statement.Results) == 1 && results.Len() > 1 {
 		if call, ok := ast.Unparen(statement.Results[0]).(*ast.CallExpr); ok {
-			if fact := e.calledSourceContract(call); fact != nil {
-				for _, guard := range fact.DroppedGuards {
-					// A concrete inner payload is checked at that call. A type
-					// parameter acquires its policy at the outer instantiation.
-					if guard.dependsOnTypeArgument(results.At(guard.Result).Type()) {
-						e.recordDroppedGuard(guard)
-					}
+			for guard := range e.droppedCallGuards(call) {
+				if guard.dependsOnTypeArgument(results.At(guard.Result).Type()) {
+					e.recordDroppedGuard(guard)
 				}
 			}
-			if results.Len() > 1 && e.declaresPresence(call) && !e.builder.set.hasPresence(e.object) {
+			if e.declaresPresence(call) && !e.builder.set.hasPresence(e.object) {
 				e.recordDroppedGuard(resultGuard{Reason: reasonUncheckedPresence})
 			}
 		}
-		if results.Len() > 1 {
-			return
-		}
-	}
-	if len(state.guards) == 0 {
 		return
 	}
-	e.refineGuardFacts(&state)
+	if len(state.guards) != 0 {
+		e.refineGuardFacts(&state)
+	}
 	for index := range results.Len() {
 		var payloads []guardedPayload
 		if len(statement.Results) == 0 {
@@ -224,6 +253,13 @@ func (e *sourceEvaluator) recordDroppedGuards(statement *ast.ReturnStmt, state s
 			if !e.work.take() {
 				e.complete = false
 				return
+			}
+			if payload.dropped != "" {
+				guard := resultGuard{Result: index, Path: payload.path, Reason: payload.dropped}
+				if guard.dependsOnTypeArgument(results.At(index).Type()) {
+					e.recordDroppedGuard(guard)
+				}
+				continue
 			}
 			for _, guard := range payload.guards {
 				if guard.call == nil || state.guardFacts[guard] == guard.success || e.forwardsGuard(statement, guard, state) {
@@ -238,6 +274,27 @@ func (e *sourceEvaluator) recordDroppedGuards(statement *ast.ReturnStmt, state s
 					e.recordDroppedGuard(dropped)
 				}
 				break
+			}
+		}
+	}
+}
+
+// A concrete payload is checked at the inner call. A dropped guard for a
+// type parameter follows the result until its policy can be checked.
+func (e *sourceEvaluator) droppedCallGuards(call *ast.CallExpr) iter.Seq[resultGuard] {
+	return func(yield func(resultGuard) bool) {
+		fact := e.calledSourceContract(call)
+		if fact == nil || len(fact.DroppedGuards) == 0 {
+			return
+		}
+		results := e.builder.pass.TypesInfo.TypeOf(call.Fun).Underlying().(*types.Signature).Results()
+		for _, guard := range fact.DroppedGuards {
+			if !e.work.take() {
+				e.complete = false
+				return
+			}
+			if guard.dependsOnTypeArgument(results.At(guard.Result).Type()) && !yield(guard) {
+				return
 			}
 		}
 	}

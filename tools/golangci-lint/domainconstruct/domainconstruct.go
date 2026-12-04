@@ -30,6 +30,7 @@ type checker struct {
 	contracts      *contractSet
 	storageAliases map[*types.Var]storageBinding
 	loopEdges      *loopStorageEdges
+	choiceEdges    *choiceStorageEdges
 	closureDefs    map[*types.Var]*ast.FuncLit
 	functionUses   map[*types.Var]int
 	directCalls    map[*types.Var]*ast.CallExpr
@@ -70,26 +71,8 @@ func (c *checker) walk(root ast.Node, ancestors []ast.Node) {
 
 func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 	switch node := node.(type) {
-	case *ast.BlockStmt:
-		c.checkBlock(node, ancestors)
-		return false
-	case *ast.IfStmt:
-		c.checkIf(node, ancestors)
-		return false
-	case *ast.ForStmt:
-		c.checkFor(node, ancestors)
-		return false
-	case *ast.TypeSwitchStmt:
-		c.checkTypeSwitch(node, ancestors)
-		return false
-	case *ast.SwitchStmt:
-		c.checkSwitch(node, ancestors)
-		return false
-	case *ast.CaseClause:
-		c.checkCaseClause(node, ancestors, nil, nil)
-		return false
-	case *ast.CommClause:
-		c.checkCommunicationClause(node, ancestors)
+	case *ast.BlockStmt, *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+		c.walkStorageStatement(node.(ast.Stmt), ancestors)
 		return false
 	case *ast.FuncLit:
 		if c.closureCheckedAtInvocation(node, ancestors) {
@@ -147,17 +130,13 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 			return c.pass.TypesInfo.TypeOf(node.Lhs[index])
 		}, ancestors)
 	case *ast.IncDecStmt:
-		if !c.checkWrite(node.X, ancestors) {
+		if !c.checkWrite(node.X, ancestors, false) {
 			return false
 		}
 		if p := c.policy(c.pass.TypesInfo.TypeOf(node.X)); p != nil && !c.approved(p, ancestors) {
 			c.reportConstruction(node, p)
 			return false
 		}
-	case *ast.RangeStmt:
-		c.checkRangeTransfers(node, ancestors)
-		c.checkRange(node, ancestors)
-		return false
 	case *ast.SendStmt:
 		c.checkSend(node, ancestors)
 	case *ast.SelectorExpr:
@@ -176,7 +155,7 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 		if array, ok := t.Underlying().(*types.Array); ok && !c.emptyCapacity(node) && !c.observedSlice(node, array.Elem(), ancestors) {
 			p := c.policy(t)
 			if p == nil || c.approved(p, ancestors) {
-				p = c.unapprovedOwner(node.X, ancestors)
+				p = c.storageAccessOwner(node.X, node.X, ancestors)
 			}
 			if p != nil {
 				c.reportProtected(node, p, "domainconstruct.mutable-exposure", "slice", "mutable-contents",
@@ -273,11 +252,20 @@ func (c *checker) checkAssignment(target ast.Expr, ancestors []ast.Node) bool {
 			return true // This rebinds the local descriptor.
 		}
 	}
-	return c.checkWrite(target, ancestors)
+	return c.checkWrite(target, ancestors, false)
 }
 
-func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node) bool {
-	if p := c.unapprovedOwner(target, ancestors); p != nil {
+func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node, referenceOperand bool) bool {
+	addressTarget := target
+	if referenceOperand {
+		// A builtin follows the destination reference. A view over an array
+		// copy still writes the copy's local slots.
+		addressTarget = nil
+		if view, ok := c.withoutStorageWrappers(target).(*ast.SliceExpr); ok {
+			addressTarget = view
+		}
+	}
+	if p := c.storageAccessOwner(target, addressTarget, ancestors); p != nil {
 		c.reportProtected(target, p, "domainconstruct.field-write", "assignment", "protected-field",
 			fmt.Sprintf("modify %s through %s", p.name, strings.Join(p.fact.Constructors, " or ")))
 		return false
@@ -297,7 +285,7 @@ func (c *checker) checkAddressExposure(expression, target ast.Expr, ancestors []
 	if address, ok := expression.(*ast.UnaryExpr); ok && address.Op == token.AND && c.descriptorVariable(target) != nil {
 		return true
 	}
-	p := c.unapprovedOwner(target, ancestors)
+	p := c.storageAccessOwner(target, target, ancestors)
 	if p == nil {
 		return true
 	}
@@ -307,12 +295,19 @@ func (c *checker) checkAddressExposure(expression, target ast.Expr, ancestors []
 }
 
 func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
+	return c.storageAccessOwner(expr, nil, ancestors)
+}
+
+// An address operation reaches the copy's owner only across a reference from
+// that copy. Reading or handing off the reference itself also retains its owner.
+func (c *checker) storageAccessOwner(expr, addressTarget ast.Expr, ancestors []ast.Node) *policy {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.Ident:
 		if len(c.storageAliases) != 0 {
 			variable, _ := c.pass.TypesInfo.Uses[expr].(*types.Var)
-			if owner := c.bindingOwner(c.storageAliases[variable], ancestors); owner != nil {
-				return owner
+			binding := c.storageAliases[variable]
+			if !binding.shallowCopy || addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget) {
+				return c.bindingOwner(binding, ancestors)
 			}
 		}
 	case *ast.CallExpr:
@@ -322,13 +317,13 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 					return owner
 				}
 			}
-			return c.unapprovedOwner(source, ancestors)
+			return c.storageAccessOwner(source, addressTarget, ancestors)
 		}
 		if source := c.emptySpreadAppendSource(expr); source != nil {
-			return c.unapprovedOwner(c.mutableStorageBase(source), ancestors)
+			return c.storageAccessOwner(c.mutableStorageBase(source), addressTarget, ancestors)
 		}
 	case *ast.TypeAssertExpr:
-		return c.unapprovedOwner(c.assertedStorageBase(expr), ancestors)
+		return c.storageAccessOwner(c.assertedStorageBase(expr), addressTarget, ancestors)
 	case *ast.SelectorExpr:
 		if selection := c.pass.TypesInfo.Selections[expr]; selection != nil && selection.Kind() == types.FieldVal {
 			owner := selection.Recv()
@@ -341,17 +336,17 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 				}
 				owner = owner.Underlying().(*types.Struct).Field(index).Type()
 			}
-			return c.unapprovedOwner(expr.X, ancestors)
+			return c.storageAccessOwner(expr.X, addressTarget, ancestors)
 		}
 	case *ast.IndexExpr:
 		if p := c.policy(c.pass.TypesInfo.TypeOf(expr.X)); p != nil && !c.approved(p, ancestors) {
 			return p
 		}
-		return c.unapprovedOwner(expr.X, ancestors)
+		return c.storageAccessOwner(expr.X, addressTarget, ancestors)
 	case *ast.StarExpr:
-		return c.unapprovedOwner(expr.X, ancestors)
+		return c.storageAccessOwner(expr.X, addressTarget, ancestors)
 	case *ast.SliceExpr:
-		return c.unapprovedOwner(expr.X, ancestors)
+		return c.storageAccessOwner(expr.X, addressTarget, ancestors)
 	}
 	return nil
 }

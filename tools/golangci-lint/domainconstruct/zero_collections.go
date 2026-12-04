@@ -340,7 +340,9 @@ func (c *zeroChecker) elementAtProblem(value, index ssa.Value, projection []int,
 			view.element = t
 		}
 		problem := relativeElementProblem(c.collectionAtProblem(view, point, use, context, seen, nil, make(map[collectionVisit]bool)))
-		if converted {
+		// Finding a zero anywhere in a view does not prove an unresolved
+		// index selects it. Only a sole accessible element settles that read.
+		if converted || !known && view.size() != 1 {
 			return problem.uncertain()
 		}
 		return problem
@@ -732,9 +734,12 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 				if _, asynchronous := call.(*ssa.Go); asynchronous {
 					continue
 				}
-				if problem, replaces, affected := c.branchCollectionWrite(execution, view, use, values, covered, seen); len(affected) != 0 {
-					if problem != nil || replaces {
+				if problem, common, affected := c.branchCollectionWrite(execution, view, use, values, covered, seen); len(affected) != 0 {
+					if problem != nil {
 						return problem
+					}
+					if common.start < common.end {
+						covered = coverRange(covered, common.start, common.end)
 					}
 					prior := c.collectionAtProblem(view, before, use, context, values, covered, seen)
 					if prior != nil {
@@ -1113,28 +1118,30 @@ func collectionChoice(value ssa.Value, use *ssa.BasicBlock) *ssa.Phi {
 }
 
 func (c *zeroChecker) branchCollectionWrite(execution executedCall, observed collectionView, use flowPoint,
-	values map[valueVisit]bool, covered []elementRange, seen map[collectionVisit]bool) (*zeroProblem, bool, []elementRange) {
+	values map[valueVisit]bool, covered []elementRange, seen map[collectionVisit]bool) (*zeroProblem, elementRange, []elementRange) {
 	call := execution.call.Common()
 	operation := call.Value.(*ssa.Builtin).Name()
 	switch operation {
 	case "clear":
 	case "copy", "append":
 		if len(call.Args) != 2 {
-			return nil, false, nil
+			return nil, elementRange{}, nil
 		}
 	default:
-		return nil, false, nil
+		return nil, elementRange{}, nil
 	}
 	if _, merged := call.Args[0].(*ssa.Phi); !merged || observed.dynamicStart {
-		return nil, false, nil
+		return nil, elementRange{}, nil
 	}
 	var affected []elementRange
 	var alternatives zeroAlternatives
-	replaces := !execution.conditional
+	// An earlier value is replaced in the fixed range written by every
+	// feasible destination. The rest only has a possible overwrite.
+	common := elementRange{observed.start, observed.end}
 	for destination, edge := range c.branchCollectionViews(call.Args[0], execution.before, execution.context) {
 		if !sameStorage(destination.storage, observed.storage) || destination.dynamicStart {
 			alternatives.add(nil)
-			replaces = false
+			common = elementRange{}
 			continue
 		}
 		var source collectionView
@@ -1150,7 +1157,7 @@ func (c *zeroChecker) branchCollectionWrite(execution executedCall, observed col
 			destination, source, known = effect.writes, effect.added, ok
 			if !ok {
 				alternatives.add(nil)
-				replaces = false
+				common = elementRange{}
 				continue
 			}
 		}
@@ -1169,13 +1176,18 @@ func (c *zeroChecker) branchCollectionWrite(execution executedCall, observed col
 			}
 		}
 		alternatives.add(problem)
-		replaces = replaces && known && observed.end >= 0 && destination.start <= observed.start && destination.guaranteedEnd() >= observed.end
+		if end := destination.guaranteedEnd(); known && end >= 0 {
+			common = elementRange{max(common.start, destination.start), minEnd(common.end, end)}
+		} else {
+			common = elementRange{}
+		}
 	}
 	problem := alternatives.problem()
 	if execution.conditional || c.work.exhausted() {
 		problem = problem.uncertain()
+		common = elementRange{}
 	}
-	return problem, replaces && !c.work.exhausted(), affected
+	return problem, common, affected
 }
 
 // A definite zero write over a fixed array range can replace members of the

@@ -27,6 +27,14 @@ func SendZero[T ~string](out chan<- T) { out <- T("") }
 
 func ConsumeAs[T ~string](raw string, consume func(T)) { consume(T(raw)) }
 
+func ConsumeBuilt[T ~string](raw string, consume func(T)) { consume(RawCast[T](raw)) }
+
+func ConsumeConstructed[T any](value T, consume func(T)) { consume(value) }
+
+func PanicAs[T ~string](raw string) { panic(T(raw)) }
+
+func PanicConstructed[T any](value T) { panic(value) }
+
 func DiscardField[T ~string](raw string) int {
 	return struct {
 		Kept      int

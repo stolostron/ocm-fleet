@@ -28,7 +28,7 @@ func ClearedDeferredSliceOnPanic(valid ID) {
 
 func DeferredPointerAfterEvaluatingPanicOperand(valid ID) {
 	value := valid
-	defer AcceptPointer(&value) // want "argument .* an empty zeroflow.ID"
+	defer AcceptPointer(&value) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: argument; value: \"value\""
 	panic(clearPanicOperand((*string)(&value)))
 }
 

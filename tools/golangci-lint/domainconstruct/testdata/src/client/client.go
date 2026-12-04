@@ -5,9 +5,9 @@ import renamed "values"
 type LocalID = renamed.ID
 
 func GenericHandoffs(raw string, id renamed.ID, out chan<- renamed.ID, consume func(renamed.ID)) {
-	renamed.SendAs(raw, out)          // want "construct values.ID through NewID or RestoreID"
-	renamed.RelaySendAs(raw, out)     // want "construct values.ID through NewID or RestoreID"
-	renamed.ConsumeAs(raw, consume)   // want "construct values.ID through NewID or RestoreID"
+	renamed.SendAs(raw, out)               // want "construct values.ID through NewID or RestoreID"
+	renamed.RelaySendAs(raw, out)          // want "construct values.ID through NewID or RestoreID"
+	renamed.ConsumeAs(raw, consume)        // want "construct values.ID through NewID or RestoreID"
 	_ = renamed.DiscardField[LocalID](raw) // want "construct values.ID through NewID or RestoreID"
 	_ = renamed.SendAndReturn(raw, out)    // want "construct values.ID through NewID or RestoreID"
 	renamed.SendAs(raw, make(chan string, 1))
@@ -20,6 +20,17 @@ func GenericConstructorIdentity(raw string) {
 	_ = (renamed.MakerAlias{}).Build(raw)
 	_ = (renamed.OtherMaker[renamed.AliasBuilt]{}).Build(raw) // want "construct values.AliasBuilt through MakerAlias.Build"
 }
+
+func GenericConstructionInArguments(id renamed.ID, consume func(renamed.ID)) {
+	renamed.ConsumeBuilt("nonempty", consume) // want "(?s)rule: domainconstruct[.]constructor-bypass;.*operation: construction;.*type: \"values[.]ID\""
+	renamed.ConsumeConstructed(id, consume)
+}
+
+func GenericConstructionInPanic() {
+	renamed.PanicAs[renamed.ID]("nonempty") // want "(?s)rule: domainconstruct[.]constructor-bypass;.*operation: construction;.*type: \"values[.]ID\""
+}
+
+func GenericPanicWithConstructedValue(id renamed.ID) { renamed.PanicConstructed(id) }
 
 func Check(raw string, id renamed.ID, count renamed.Count, ref renamed.Ref) {
 	_, _ = renamed.NewID(raw)
@@ -36,12 +47,12 @@ func Check(raw string, id renamed.ID, count renamed.Count, ref renamed.Ref) {
 	_ = &renamed.Ref{}
 	_ = []renamed.Ref{{}}
 	_ = []*renamed.Ref{{}}
-	_ = id + id                        // want "construct values.ID through NewID or RestoreID"
-	id += "/child"                     // want "construct values.ID through NewID or RestoreID"
-	count--                            // want "construct values.Count through NewCount"
-	_ = count * count                  // want "construct values.Count through NewCount"
-	_ = (*string)(&id)                 // want "expose mutable representation of values.ID"
-	_ = (*renamed.ID)(&raw)            // want "construct values.ID through NewID or RestoreID"
+	_ = id + id             // want "construct values.ID through NewID or RestoreID"
+	id += "/child"          // want "construct values.ID through NewID or RestoreID"
+	count--                 // want "construct values.Count through NewCount"
+	_ = count * count       // want "construct values.Count through NewCount"
+	_ = (*string)(&id)      // want "expose mutable representation of values.ID"
+	_ = (*renamed.ID)(&raw) // want "construct values.ID through NewID or RestoreID"
 	_ = ref
 	accept(id)
 	_ = string(id)

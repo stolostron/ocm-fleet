@@ -16,14 +16,14 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 		switch builtin.Name() {
 		case "clear":
 			if !c.emptyTransferOperand(call.Args[0]) {
-				c.checkWrite(call.Args[0], ancestors)
+				c.checkWrite(call.Args[0], ancestors, true)
 			}
 			return
 		case "delete":
-			c.checkWrite(call.Args[0], ancestors)
+			c.checkWrite(call.Args[0], ancestors, true)
 		case "copy":
 			if c.copyMayWrite(call) {
-				c.checkWrite(call.Args[0], ancestors)
+				c.checkWrite(call.Args[0], ancestors, true)
 				c.checkTransferredReferences(call.Args[1], ancestors, "copy")
 			}
 			return
@@ -32,7 +32,7 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 				return
 			}
 			if c.appendMayWrite(call) {
-				c.checkWrite(call.Args[0], ancestors)
+				c.checkWrite(call.Args[0], ancestors, true)
 			} else if len(call.Args) > 1 && !c.emptyTransferOperand(call.Args[0]) {
 				c.checkTransferredReferences(call.Args[0], ancestors, "append")
 			}

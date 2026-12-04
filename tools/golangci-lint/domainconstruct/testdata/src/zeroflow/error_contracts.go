@@ -46,7 +46,7 @@ func EscapedFailure() (Ref, error) {
 
 type pendingStatus []byte
 
-func (pendingStatus) Error() string { return "pending" }
+func (pendingStatus) Error() string  { return "pending" }
 func (status *pendingStatus) reset() { *status = nil }
 
 var pending = pendingStatus("pending")
@@ -138,6 +138,56 @@ func RuneSliceSuccess() (ID, error) {
 }
 
 func NilSliceFailure() (ID, error) { return "", checkedNilSliceStatus() }
+
+type emptyArrayStatus [0]byte
+
+func (emptyArrayStatus) Error() string { return "empty array" }
+
+func convertedEmptyArrayStatus() emptyArrayStatus { return emptyArrayStatus([]byte("")) }
+func literalEmptyArrayStatus() emptyArrayStatus   { return emptyArrayStatus{} }
+
+func ConvertEmptyArrayStatus(valid ID) ID {
+	if convertedEmptyArrayStatus() == (emptyArrayStatus{}) {
+		return "" // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;"
+	}
+	return valid
+}
+
+func ReadLiteralEmptyArrayStatus(valid ID) ID {
+	if literalEmptyArrayStatus() == (emptyArrayStatus{}) {
+		return "" // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;"
+	}
+	return valid
+}
+
+func ReadBoxedEmptyArrayStatus(valid ID) ID {
+	var status error = convertedEmptyArrayStatus()
+	if status == nil {
+		return ""
+	}
+	return valid
+}
+
+type byteArrayStatus [1]byte
+
+func (byteArrayStatus) Error() string { return "byte array" }
+
+func convertedByteArrayStatus() byteArrayStatus { return byteArrayStatus([]byte("\x00")) }
+func literalByteArrayStatus() byteArrayStatus   { return byteArrayStatus{} }
+
+func ConvertByteArrayStatus(valid ID) ID {
+	if convertedByteArrayStatus() == (byteArrayStatus{}) {
+		return "" // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;"
+	}
+	return valid
+}
+
+func ReadLiteralByteArrayStatus(valid ID) ID {
+	if literalByteArrayStatus() == (byteArrayStatus{}) {
+		return "" // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;"
+	}
+	return valid
+}
 
 func CanceledFailure(ctx context.Context) (Ref, error) {
 	<-ctx.Done()

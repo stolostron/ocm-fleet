@@ -84,6 +84,40 @@ func WriteAfterSelectedDescriptorReplacedAgain(record Record, chooseSecond bool)
 	(*pointer)[0] = 2 // want "modify protection.Record through NewRecord"
 }
 
+func ReplaceDescriptorOrSpareField(record Record, useLocal bool) {
+	items := record.items
+	var spare struct{ items []int }
+	pointer := &spare.items
+	if useLocal {
+		pointer = &items
+	}
+	*pointer = []int{1}
+	(*pointer)[0] = 2
+	items[0] = 3 // want "modify protection.Record through NewRecord"
+}
+
+func ReplaceDescriptorOrParameter(record Record, spare *[]int, useSpare bool) {
+	items := record.items
+	pointer := &items
+	if useSpare {
+		pointer = spare
+	}
+	*pointer = []int{1}
+	items[0] = 3 // want "modify protection.Record through NewRecord"
+}
+
+func ReplaceOnlyReachableDescriptor(record Record, spare *[]int, useLocal bool) {
+	items := record.items
+	pointer := spare
+	if useLocal {
+		pointer = &items
+	} else {
+		return
+	}
+	*pointer = []int{1}
+	items[0] = 3
+}
+
 func WriteThroughReboundCapture(record Record) {
 	items := []int{1}
 	write := func() { items[0] = 2 } // want "modify protection.Record through NewRecord"
@@ -147,6 +181,44 @@ func WriteAfterLoopBreak(record Record, enter bool) {
 		break
 	}
 	items[0] = 2 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterLoopContinueOrReturn(record Record, count, skip int) int {
+	items := []int{1}
+	for index := 0; index < count; index++ {
+		if index == skip {
+			continue
+		}
+		items = record.items
+		return len(items)
+	}
+	items[0] = 2
+	return items[0]
+}
+
+func WriteAfterLoopContinueOrBreak(record Record, count, skip int) int {
+	items := []int{1}
+	for index := 0; index < count; index++ {
+		if index == skip {
+			continue
+		}
+		items = record.items
+		break
+	}
+	items[0] = 2 // want "modify protection.Record through NewRecord"
+	return items[0]
+}
+
+func WriteAfterLoopContinueOrPanic(record Record, count, skip int) {
+	items := []int{1}
+	for index := 0; index < count; index++ {
+		if index == skip {
+			continue
+		}
+		items = record.items
+		panic(len(items))
+	}
+	items[0] = 7
 }
 
 func WriteAfterRangeBreak(record Record, values []int) {
@@ -226,7 +298,7 @@ type LinkedRecord struct { // want LinkedRecord:"requires constructors"
 	node     *pointerNode
 	pointers []*int
 	byName   map[string]*int
-	keys    map[*int]bool
+	keys     map[*int]bool
 	lists    [][]int
 	mappings []map[int]int
 	arrays   [1]*int
@@ -386,6 +458,24 @@ func WriteAliasFromTypeSwitch(record boxedRecord, independent any) {
 	}
 }
 
+func WriteThroughArrayCopiedInTypeSwitch(record boxedRecord) {
+	switch contents := record.value.(type) {
+	case [1]*int:
+		*contents[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"[*]contents\\[0\\]\""
+		contents[0] = nil
+	case [1]int:
+		contents[0] = 7
+	}
+}
+
+func WriteThroughStructCopiedInTypeSwitch(record boxedRecord) {
+	switch contents := record.value.(type) {
+	case struct{ Items []int }:
+		contents.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"contents[.]Items\\[0\\]\""
+		contents.Items = []int{1}
+	}
+}
+
 func WriteAliasFromTypeSwitchInitializer(record Record) {
 	switch box := any(record.items); items := box.(type) {
 	case []int:
@@ -522,6 +612,76 @@ func WriteAfterSwitchRebindsOneAlias(record Record, mode int) {
 	}
 	items[0] = 7
 	keys[0] = 7 // want "modify protection.Record through NewRecord"
+}
+
+func WriteAfterSwitchWithoutMatch(record Record, detach bool) {
+	items := record.items
+	switch {
+	case detach:
+		items = []int{1}
+	}
+	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
+}
+
+func WriteAfterSwitchBreakOrDetach(record Record, mode int) {
+	items := record.items
+	switch mode {
+	case 1:
+		break
+	default:
+		items = []int{1}
+	}
+	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
+}
+
+func WriteAfterSwitchReturnOrDetach(record Record, mode int) {
+	items := record.items
+	switch mode {
+	case 1:
+		return
+	default:
+		items = []int{1}
+	}
+	items[0] = 7
+}
+
+func WriteAfterSwitchFallthrough(record Record, mode int) {
+	items := []int{1}
+	switch mode {
+	case 1:
+		items = record.items
+		fallthrough
+	default:
+	}
+	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
+}
+
+func WriteAfterSwitchBlockedOrDetach(record Record, mode int) {
+	items := record.items
+	switch mode {
+	case 1:
+		select {}
+	default:
+		items = []int{1}
+	}
+	items[0] = 7
+}
+
+func WriteAfterSelectWithDefault(record Record, replacements <-chan []int) {
+	items := record.items
+	select {
+	case items = <-replacements:
+	default:
+	}
+	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
+}
+
+func WriteAfterSelectWithOnlyDetachingArm(record Record, replacements <-chan []int) {
+	items := record.items
+	select {
+	case items = <-replacements:
+	}
+	items[0] = 7
 }
 
 func WriteOuterAliasInsideControlFlow(record Record, mode int, ready <-chan struct{}) {
@@ -1065,7 +1225,7 @@ func WriteAfterCreatingAttachingClosure(record Record) {
 
 //domain:constructors newCallbackRecord newCallbackRecordWithAlternate
 type callbackRecord struct { // want callbackRecord:"requires constructors"
-	items []int
+	items  []int
 	update func()
 }
 

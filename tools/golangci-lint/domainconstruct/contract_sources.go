@@ -299,6 +299,9 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		}
 		return next
 	case *ast.AssignStmt:
+		if e.assignLocalField(statement, &state) {
+			break
+		}
 		targetAt := func(index int) ast.Expr { return statement.Lhs[index] }
 		guards := e.assignedGuards(statement.Rhs, len(statement.Lhs), targetAt, state)
 		bound, failure := e.callWithBoundError(statement.Rhs, len(statement.Lhs), targetAt, state)
@@ -356,12 +359,12 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		nilness.statement(statement, state.errors)
 		e.complete = e.complete && nilness.complete
 	case *ast.ExprStmt:
-		if call, ok := statement.X.(*ast.CallExpr); ok {
+		e.expression(statement.X, state)
+		if call, ok := ast.Unparen(statement.X).(*ast.CallExpr); ok {
 			if builtin, ok := expressionObject(e.builder.pass.TypesInfo, call.Fun).(*types.Builtin); ok && builtin.Name() == "panic" {
 				return nil
 			}
 		}
-		e.expression(statement.X, state)
 	case *ast.SendStmt:
 		e.expression(statement.Value, state)
 	case *ast.EmptyStmt:
@@ -369,6 +372,69 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		e.complete = false
 	}
 	return []sourceState{state}
+}
+
+// Retain the source of a by-value local struct as its direct fields are
+// initialized or replaced. The enclosing source walk excludes address escapes.
+func (e *sourceEvaluator) assignLocalField(statement *ast.AssignStmt, state *sourceState) bool {
+	if statement.Tok != token.ASSIGN || len(statement.Lhs) != 1 || len(statement.Rhs) != 1 {
+		return false
+	}
+	target, ok := ast.Unparen(statement.Lhs[0]).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	selection := e.builder.pass.TypesInfo.Selections[target]
+	if selection == nil || selection.Kind() != types.FieldVal || selection.Indirect() || len(selection.Index()) != 1 {
+		return false
+	}
+	variable := e.statusVariable(target.X)
+	if variable == nil || packageVariable(variable) {
+		return false
+	}
+	shape, structured := variable.Type().Underlying().(*types.Struct)
+	source := state.values[variable]
+	if !structured || state.failures[variable].status != nil || source.Kind != sourceZero && source.Kind != sourceFields {
+		return false
+	}
+	if !e.work.charge(shape.NumFields()) {
+		e.complete = false
+		return true
+	}
+	if source.Kind == sourceZero {
+		source = valueSource{Kind: sourceFields, Values: make([]valueSource, shape.NumFields())}
+		for index := range shape.NumFields() {
+			source.Values[index] = implicitZeroSource(shape.Field(index).Type())
+		}
+	} else {
+		if len(source.Values) != shape.NumFields() {
+			return false
+		}
+		source.Values = slices.Clone(source.Values)
+	}
+	index := selection.Index()[0]
+	expression := statement.Rhs[0]
+	incoming := e.guardedPayloads(expression, *state, 0)
+	source.Values[index] = e.expression(expression, *state)
+	state.values[variable] = source
+	delete(state.errors, variable)
+	delete(state.statuses, variable)
+	var payloads []guardedPayload
+	for _, payload := range state.guards[variable] {
+		if len(payload.path) == 0 || payload.path[0] != index {
+			payloads = append(payloads, payload)
+		}
+	}
+	payloads = e.appendFieldPayloads(payloads, index, incoming)
+	if len(payloads) == 0 {
+		delete(state.guards, variable)
+	} else {
+		if state.guards == nil {
+			state.guards = make(map[*types.Var][]guardedPayload)
+		}
+		state.guards[variable] = payloads
+	}
+	return true
 }
 
 func (e *sourceEvaluator) assignedSource(expressions []ast.Expr, count, index int, bound *ast.CallExpr, failure failedBinding, state sourceState) (valueSource, bool) {
@@ -732,13 +798,10 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 		e.recordConstruction(target, conversion)
 		return conversion
 	}
+	// Argument constructions run even when the callee has no source summary.
 	for _, argument := range call.Args {
 		switch argument := ast.Unparen(argument).(type) {
-		case *ast.CallExpr:
-			if e.builder.pass.TypesInfo.Types[argument.Fun].IsType() {
-				e.expression(argument, state)
-			}
-		case *ast.CompositeLit:
+		case *ast.CallExpr, *ast.CompositeLit:
 			e.expression(argument, state)
 		}
 	}

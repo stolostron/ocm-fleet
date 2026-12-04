@@ -103,6 +103,22 @@ func RelayGenericDrop[T any](value T, found bool, err error) (T, error) {
 	return DropGenericPresence(value, found, err)
 }
 
+func RelayBoundDrop[T any](value T, found bool, err error) (T, error) {
+	v, failure := DropGenericPresence(value, found, err)
+	return v, failure
+}
+
+func RelayNamedDrop[T any](value T, found bool, err error) (v T, failure error) {
+	v, failure = DropGenericPresence(value, found, err)
+	return
+}
+
+func ReplaceBoundDrop[T any](value T, found bool, err error) (T, error) {
+	v, failure := DropGenericPresence(value, found, err)
+	v = value
+	return v, failure
+}
+
 type ResultBox[T any] struct {
 	Context ID
 	Value   T
@@ -120,6 +136,25 @@ func DropIntoResultBox[T any](value T, found bool, err error, context ID) (Resul
 
 func RelayResultBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
 	return DropIntoResultBox(value, found, err, context)
+}
+
+func RelayBoundBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
+	var box, failure = DropIntoResultBox(value, found, err, context)
+	return box, failure
+}
+
+func DropIntoAssembledBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
+	v, _, err := LookupGenericError(value, found, err)
+	var box ResultBox[T]
+	box.Value = v
+	box.Context = context
+	return box, err
+}
+
+func RepairAssembledBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
+	box, err := DropIntoResultBox(value, found, err, context)
+	box.Value = value
+	return box, err
 }
 
 func DropIntoLocalBox[T any](value T, found bool, err error, context ID) (ResultBox[T], error) {
@@ -610,6 +645,26 @@ func GenericLookup[T any](value T, found bool) (T, bool) {
 		return zero, false
 	}
 	return value, true
+}
+
+func CheckBoxedPresence[T any](fallback T, found bool) T {
+	var value T
+	var status any
+	value, status = GenericLookup(fallback, found)
+	if status != nil {
+		return value
+	}
+	return fallback
+}
+
+func CheckBooleanPresence[T any](fallback T, found bool) T {
+	var value T
+	var status bool
+	value, status = GenericLookup(fallback, found)
+	if status {
+		return value
+	}
+	return fallback
 }
 
 //domain:presence

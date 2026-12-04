@@ -119,7 +119,7 @@ func parseBoundary(signature *types.Signature, fields []string) (codecBoundary, 
 					}
 					_, generic := types.Unalias(t).(*types.TypeParam)
 					if generic {
-						return boundary, fmt.Errorf("decode boundary parameter %s must be a pointer or interface destination", value)
+						return boundary, fmt.Errorf("decode boundary parameter %s requires a pointer or interface destination. Its declared type is a bare type parameter. Use *T for a generic pointer destination", value)
 					}
 					switch t.Underlying().(type) {
 					case *types.Pointer, *types.Interface:

@@ -96,12 +96,18 @@ func (PointerValue) Value() (*driver.Value, Error) { return nil, nil }
 type TextFallback struct{ raw string }
 
 func NewTextFallback(raw string) TextFallback           { return TextFallback{raw: raw} }
-func (*TextFallback) UnmarshalJSON([]byte) error         { return nil }
-func (value TextFallback) MarshalJSON() string           { return value.raw }
+func (*TextFallback) UnmarshalJSON([]byte) error        { return nil }
+func (value TextFallback) MarshalJSON() string          { return value.raw }
 func (value TextFallback) MarshalText() ([]byte, error) { return []byte(value.raw), nil }
 
 //domain:boundary json decode=destination,
 func (*PointerValue) EmptySelector(destination any) error { return nil } // want "nonempty comma-separated list"
 
 //domain:boundary json decode=destination
-func GenericDestination[V ~int](destination V) error { return nil } // want "must be a pointer or interface destination"
+func GenericDestination[V ~int](destination V) error { return nil } // want "declared type is a bare type parameter"
+
+//domain:boundary json decode=dst
+func PointerConstrainedDestination[P ~*AliasCodec](dst P) error { return nil } // want "(?s)declared type is a bare type parameter.*rule: domainserialization[.]invalid-policy"
+
+//domain:boundary json decode=dst
+func PointerToGenericDestination[T any](dst *T) error { return nil }
