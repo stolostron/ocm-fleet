@@ -11,7 +11,7 @@ follow-up work in the contributor effectiveness epic.
 ## VS Code diagnostics
 
 The workspace settings configure the Go extension to invoke our
-`golangci-lint-editor` companion on save. Build both executables with
+`golangci-lint-editor` companion on save. Build the lint tools with
 `npx nx run ocm-fleet:setup:golangci-lint`. After changing the alternate tool path,
 reload the VS Code window so the extension uses it.
 
@@ -37,8 +37,8 @@ means changes to dependencies shared across modules need a workspace check.
 Standalone `poc/` experiments are excluded from workspace checks.
 
 Reports live under `.nx/workspace-data/go-lint-editor/`, separately for each
-VS Code process. Changes to the linter binary, configuration, flags, or analysis
-environment invalidate the retained reports. Canceled runs leave the stored
+VS Code process. Changes to the lint and formatting tools, their configuration,
+flags, or analysis environment invalidate the retained reports. Canceled runs leave the stored
 reports unchanged, and OS file locks serialize concurrent report updates. To
 discard retained diagnostics, remove that directory and run **Go: Lint Workspace**.
 
@@ -1267,17 +1267,47 @@ We dropped `gci` because it removes spacing before some import comments that
 `goimports` requires, leaving formatted code that still fails lint. Reordering
 the formatters cannot reconcile their independent checks.
 
-Formatting uses `bin/tools/format-go`, a small Go command that reads the same
-configuration and reuses golangci-lint's exclusion and simplification code. It
-batches eligible files through the official `bin/tools/goimports` CLI, which
-reuses its import resolver across files; golangci-lint's formatter creates one
-per file. Generated files and excluded directories never reach goimports. The
-tools module pins both programs' dependencies and compiler; no separate installer
-or version list is needed. Nx still handles task ordering and failure propagation.
+Both `fmt` and `lint` use `bin/tools/format-go` and the formatter policy in
+[`.golangci-format.yaml`](../../.golangci-format.yaml). The command reuses
+golangci-lint's exclusion and simplification code and batches eligible files
+through the official `bin/tools/goimports` CLI, which shares its import resolver
+across files. Both modes walk the module's source tree, including files with
+build tags for other platforms or test suites. Generated files, hidden files and
+directories, `vendor`, `testdata`, `node_modules`, and configured exclusions
+are skipped.
+
+The lint target runs `format-go --check` and semantic golangci-lint concurrently.
+The check reports per-file diagnostics and exits nonzero on differences or tool
+errors. Only the semantic linter loads packages for the active build. The tools
+module pins the dependencies and compiler for both commands. CI uses the same
+Nx lint target through `ocm-fleet:check`.
+
+The VS Code adapter adds the same formatting diagnostics to its per-module
+reports on save and workspace lint. It retains the previous completed report
+when either tool fails and leaves it intact when the run is canceled. An
+explicit alternate golangci-lint configuration uses the formatter settings in
+that configuration. The editor's `--enable-only` runs use the specified semantic
+checks.
 
 Source-rewriting tasks are uncached. They finish editing before starting a fresh
 Nx invocation for lint and tests, ensuring checks hash the resulting source.
 The tool build and successful checks are cached against their actual inputs.
+
+A paired local run of `npx nx run server:lint` on the same server sources
+(`70486be`) used golangci-lint 2.15.0, the pinned Go 1.26.6 compiler, and an Apple
+M4 Pro with 14 logical CPUs. Each variant started with a fresh analysis cache
+and a warm compiler cache. It then ran with unchanged sources and the populated
+analysis cache, using `--skip-nx-cache` to run lint again.
+
+| Cache state                            | Previous Nx run | Batched Nx run | Previous lint task | Batched lint task |
+| -------------------------------------- | --------------: | -------------: | -----------------: | ----------------: |
+| Fresh analysis and Nx caches           |          31.8 s |         10.2 s |            27.43 s |            5.77 s |
+| Unchanged analysis inputs, Nx bypassed |           9.1 s |          6.1 s |             2.18 s |            1.81 s |
+| Unchanged inputs, Nx cache hit         |          0.48 s |         0.40 s |             Cached |            Cached |
+
+Nx run durations include tool setup and configuration verification. The staged
+hook reuses the same Nx lint target and also runs workspace tests and
+TypeScript checks.
 
 Nx 23.3.1 rehashes files from the previous scan's modification-time window.
 This lets checks after a rewrite reuse the task cache even when both invocations

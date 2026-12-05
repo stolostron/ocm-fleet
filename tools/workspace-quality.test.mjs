@@ -201,6 +201,7 @@ test("tooling input filesets include required files and exclude unrelated files"
       true,
     ],
     ["lint", "tools/golangci-lint/cmd/format-go/main_test.go", true],
+    ["lint", ".golangci-format.yaml", true],
     ["test:golangci-lint-config", "nx.json", false],
     ["test:golangci-lint-config", "project.json", false],
     ["test:golangci-lint-config", "tools/golangci-lint/README.md", false],
@@ -562,7 +563,11 @@ async function fixture(t, { workspaceChecks = false } = {}) {
       join(root, "bin/tools", name),
     );
   }
-  for (const path of [".golangci.yaml", ".prettierignore"]) {
+  for (const path of [
+    ".golangci.yaml",
+    ".golangci-format.yaml",
+    ".prettierignore",
+  ]) {
     await cp(join(repository, path), join(root, path));
   }
   await writeFile(
@@ -577,7 +582,10 @@ async function fixture(t, { workspaceChecks = false } = {}) {
     targetDefaults: config.targetDefaults,
     namedInputs: {
       ...config.namedInputs,
-      goLintConfig: ["{workspaceRoot}/.golangci.yaml"],
+      goLintConfig: [
+        "{workspaceRoot}/.golangci.yaml",
+        "{workspaceRoot}/.golangci-format.yaml",
+      ],
     },
   });
   await writeJSON(root, "package.json", {
@@ -614,10 +622,8 @@ async function fixture(t, { workspaceChecks = false } = {}) {
   // Tool setup is already done by this suite's Nx prerequisite. Keep config
   // verification real without copying the repository's self-testing targets.
   targets["lint:go:config"] = {
-    executor: "nx:run-commands",
-    options: {
-      command: "bin/tools/golangci-lint config verify --config .golangci.yaml",
-    },
+    ...workspace.targets["lint:go:config"],
+    dependsOn: [],
     cache: false,
   };
   await writeJSON(root, "project.json", {

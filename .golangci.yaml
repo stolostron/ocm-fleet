@@ -2,6 +2,7 @@
 # Source: https://github.com/open-cluster-management-io/ocm/blob/7ec1be985687041c4afbf093b6c8d3a903af5667/.golangci.yaml
 # Adapted for OCM Fleet: local imports and scoped temporary backlog exclusions.
 
+# Go formatter settings live in .golangci-format.yaml.
 version: "2"
 
 run:
@@ -13,23 +14,6 @@ run:
   # Independent Nx tasks can share the local analysis cache without the global
   # runner lock serializing lint across Go modules and test fixtures.
   allow-parallel-runners: true
-
-formatters:
-  exclusions:
-    # Keep source-rewriting commands aligned with the linter's generated policy.
-    generated: strict
-  enable:
-    - gofmt
-    # Let one tool own import layout: gci disagrees about import-comment spacing.
-    - goimports
-  settings:
-    gofmt:
-      # Apply gofmt's standard simplifications as well as formatting.
-      simplify: true
-    goimports:
-      # Group this repository's imports after third-party packages.
-      local-prefixes:
-        - github.com/stolostron/ocm-fleet/
 
 linters:
   # Use standard linters and their stock Staticcheck check selection.

@@ -60,6 +60,7 @@
     ],
     "goLintConfig": [
       "{workspaceRoot}/.golangci.yaml",
+      "{workspaceRoot}/.golangci-format.yaml",
       "goLintTool",
       "goRuntime"
     ],
@@ -84,6 +85,7 @@
       "{workspaceRoot}/nx.json",
       "{workspaceRoot}/project.json",
       "{workspaceRoot}/.golangci.yaml",
+      "{workspaceRoot}/.golangci-format.yaml",
       "goLintToolModule",
       "goRuntime",
       "jsRuntime"
@@ -145,7 +147,7 @@
           }
         ],
         "options": {
-          "command": "\"$NX_WORKSPACE_ROOT/bin/tools/format-go\" --config \"$NX_WORKSPACE_ROOT/.golangci.yaml\" .",
+          "command": "\"$NX_WORKSPACE_ROOT/bin/tools/format-go\" --config \"$NX_WORKSPACE_ROOT/.golangci-format.yaml\" .",
           "forwardAllArgs": false,
           "cwd": "{projectRoot}",
           "env": {
@@ -302,7 +304,7 @@
           "projects": ["tag:type:go-module"]
         },
         "metadata": {
-          "description": "Check Go source with the shared linter and configuration."
+          "description": "Check Go formatting, imports, and semantics with the shared policies."
         },
         "executor": "nx:run-commands",
         "dependsOn": [
@@ -312,7 +314,11 @@
           }
         ],
         "options": {
-          "command": "\"$NX_WORKSPACE_ROOT/bin/tools/golangci-lint\" run --config \"$NX_WORKSPACE_ROOT/.golangci.yaml\" ./...",
+          "commands": [
+            "\"$NX_WORKSPACE_ROOT/bin/tools/format-go\" --check --config \"$NX_WORKSPACE_ROOT/.golangci-format.yaml\" .",
+            "\"$NX_WORKSPACE_ROOT/bin/tools/golangci-lint\" run --config \"$NX_WORKSPACE_ROOT/.golangci.yaml\" ./..."
+          ],
+          "parallel": true,
           "forwardAllArgs": false,
           "cwd": "{projectRoot}",
           "env": {

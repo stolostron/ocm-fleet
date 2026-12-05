@@ -322,7 +322,7 @@
       "executor": "nx:run-commands",
       "dependsOn": ["setup:golangci-lint"],
       "options": {
-        "command": "bin/tools/golangci-lint config verify --config .golangci.yaml"
+        "command": "bin/tools/golangci-lint config verify --config .golangci.yaml && bin/tools/golangci-lint config verify --config .golangci-format.yaml"
       },
       "cache": true,
       "inputs": ["goLintConfig"],

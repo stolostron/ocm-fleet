@@ -39,7 +39,8 @@ ordinary unstaged source, not a security sandbox for running untrusted tasks.
 Nx's default task cache and database are shared between linked worktrees. Running
 `fix` before committing warms the expensive checks when their staged inputs
 match. A passing workspace check finishes the hook in one Nx invocation.
-Snapshot creation, graph setup and deliberately uncached checks still run.
+On a Go lint cache miss, Nx runs a batched formatting check alongside semantic
+lint. Snapshot creation, graph setup and deliberately uncached checks still run.
 Differences between staged and unstaged inputs correctly cause cache misses.
 Custom cache-directory overrides or restricted access to the shared cache can
 prevent this reuse.
