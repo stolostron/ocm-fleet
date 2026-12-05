@@ -79,3 +79,14 @@ func NestedGeneric[T any](flag func() bool, value T) T {
 		}
 	}
 }
+
+type WideError uint16
+type NarrowError uint8
+type SameWidthError int16
+
+func (WideError) Error() string { return "wide" }
+func (NarrowError) Error() string { return "narrow" }
+func (SameWidthError) Error() string { return "same width" }
+
+func NarrowingIntegerError(status WideError) NarrowError { return NarrowError(status) }
+func IdentityWidthIntegerError(status WideError) SameWidthError { return SameWidthError(status) }

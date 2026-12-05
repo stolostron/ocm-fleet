@@ -27,3 +27,10 @@ func next14[T ~string](raw string) T { return next15[T](raw) }
 func next15[T ~string](raw string) T { return next16[T](raw) }
 func next16[T ~string](raw string) T { return next17[T](raw) }
 func next17[T ~string](raw string) T { return T(raw) }
+
+func PendingWithProvisional[T ~string](raw string, direct bool) T {
+	if direct {
+		return T(raw)
+	}
+	return First[T](raw)
+}

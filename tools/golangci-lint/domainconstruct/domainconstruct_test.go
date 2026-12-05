@@ -14,7 +14,8 @@ func TestConstruction(t *testing.T) {
 		"values", "client", "badpolicy", "protection")
 	for _, result := range results {
 		for _, finding := range result.Diagnostics {
-			if !strings.Contains(finding.Message, "| rule: "+finding.Category+"; certainty: known;") {
+			if (finding.Category == "domainconstruct.constructor-bypass" || finding.Category == "domainconstruct.invalid-policy") &&
+				!strings.Contains(finding.Message, "| rule: "+finding.Category+"; certainty: known;") {
 				t.Errorf("construction and policy violations must have known certainty: %s", finding.Message)
 			}
 		}

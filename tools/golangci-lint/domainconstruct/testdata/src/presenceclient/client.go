@@ -164,14 +164,14 @@ func ImportedChecked(found bool, err error) {
 func ImportedUnchecked(found bool, err error) {
 	id, _, err := presenceflow.LookupError(found, err)
 	if err == nil {
-		presenceflow.Use(id) // want "reason: unchecked-presence"
+		presenceflow.Use(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible; reason: unchecked-presence.*operation: argument"
 	}
 }
 
 func ImportedUncheckedError(found bool, err error) {
 	id, ok, _ := presenceflow.LookupError(found, err)
 	if ok {
-		presenceflow.Use(id) // want "reason: unchecked-error"
+		presenceflow.Use(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible; reason: unchecked-error.*operation: argument"
 	}
 }
 
@@ -230,4 +230,40 @@ func ImportedGenericInvalid() {
 	if ok {
 		presenceflow.Use(id) // want "reason: zero-value"
 	}
+}
+
+func CheckStatusExpressions(value presenceflow.ID, found bool, err error) {
+	presenceflow.Use(presenceflow.CheckComparedPresence(value, found))
+	presenceflow.Use(presenceflow.CheckReversedPresence(value, found))
+	presenceflow.Use(presenceflow.CheckCombinedStatus(value, found, err))
+	presenceflow.Use(presenceflow.CheckNestedStatus(value, found, err))
+}
+
+func DropDistinctFields(value presenceflow.ID, first, second bool) {
+	_ = presenceflow.DropIndependentFields(value, first, second) // want "(?s)reason: unchecked-presence.*operation: call.*path: \"A\"" "(?s)reason: unchecked-presence.*operation: call.*path: \"B\""
+	_ = presenceflow.DropIntoResultLiteral(value, first)         // want "(?s)reason: unchecked-presence.*operation: call.*path: \"A\""
+}
+
+func CheckStructuredFailure(value presenceflow.ID, fail bool) {
+	presenceflow.Use(presenceflow.DropStructuredFailure(value, fail)) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument"
+	presenceflow.Use(presenceflow.CheckStructuredFailure(value, fail))
+}
+
+func ZeroAfterProjectionMutation() {
+	record := &presenceflow.RawRecord{Raw: "ready", Other: "valid"}
+	presenceflow.Use(presenceflow.RestoreAfterClear[presenceflow.ID](record)) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: argument"
+}
+
+func CleanReadOnlyProjection() {
+	record := &presenceflow.RawRecord{Raw: "ready", Other: "valid"}
+	presenceflow.Use(presenceflow.RestoreAfterRead[presenceflow.ID](record))
+	sibling := &presenceflow.RawRecord{Raw: "ready", Other: "valid"}
+	presenceflow.Use(presenceflow.RestoreUnchangedSibling[presenceflow.ID](sibling))
+}
+
+func CheckProjectionAfterCallbacks(edit func(*presenceflow.RawRecord), observe func(string)) {
+	presenceflow.Use(presenceflow.RestoreAfterCallback[presenceflow.ID](&presenceflow.RawRecord{Raw: "ready"}, edit))               // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument"
+	presenceflow.Use(presenceflow.RestoreAfterUnrelatedCallback[presenceflow.ID](&presenceflow.RawRecord{Raw: "ready"}, observe))   // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: argument"
+	presenceflow.Use(presenceflow.RestoreAfterResetFollowingCallback[presenceflow.ID](&presenceflow.RawRecord{Raw: "ready"}, edit)) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: argument"
+	presenceflow.Use(presenceflow.RestoreAfterCallbackWithoutZero[presenceflow.ID](&presenceflow.RawRecord{Raw: "ready"}, edit))
 }

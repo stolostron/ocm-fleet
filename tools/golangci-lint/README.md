@@ -86,27 +86,61 @@ Use this section to decide what the domain analyzers must catch, which valid
 uses must stay clean, and where a proof may stop. Update it when an agreed
 boundary changes so maintainers and agents can review against the same standard.
 
-The audits check enrolled values from construction to use or handoff, in
-domain code, its callers, adapters, and tests. Track a value through ordinary
-typed operations while its relevant writes are locally visible. Across calls,
-use the type's contract, declared error or presence relationships, recognized
-codec boundaries, and bounded summaries of simple helpers. Domain-typed inputs
-and successful domain results can be used under those contracts. The domain's
-constructors, aggregate methods, and codec tests establish its business
-invariants. See [domain ownership](../../server/docs/domain.md#field-access-and-getters)
+The audits check identifiable enrolled values at construction, codec calls,
+and uses in domain code, callers, adapters, and tests. Track ordinary typed
+operations while the relevant writes are locally visible. Use declared
+contracts and bounded summaries for simple calls. Domain-typed inputs and
+successful domain results can be used under their contracts. Constructors,
+aggregate methods, and codec tests establish the domain's business invariants.
+See [domain ownership](../../server/docs/domain.md#field-access-and-getters)
 and [boundary representations](../../server/docs/serialization.md).
 
-| Area | In scope | Outside the required analysis |
+| Area | Required checks | Best-effort analysis |
 | --- | --- | --- |
-| Ownership and transfer | Check direct writes, local aliases, shallow copies that expose mutable representation, and the value at a return, store, call, or channel send. This includes visible uses in deferred calls. Check a receive's presence when closing the channel can produce an invalid zero. | Reconstructing mutable storage after it has been shared through a global, queue, goroutine, pool, or unknown callback. This applies even in race-free or entirely sequential code. |
-| Collections and loops | Follow local fields and elements, common branches, map lookups, append-based construction, complete sequential fills, and visible partial fills, copies, and clears. | Establishing the exact overlap of several dynamically offset views or tracking a particular allocation across iterations through a changing alias. |
-| Callbacks and status | Check arguments and callback bodies, including constructor options and iterator bodies. Preserve a local value and `found` flag assigned together in a range loop when the use checks that flag. Follow ordinary error checks, wrapping and forwarding, declared presence results, and `Optional.Get`. | Proving when or how often an opaque callback ran, or that a sequence of conditional defers and recovery repaired a result. Inferring presence from a mutable cache's separate fields is also outside scope. |
-| Generics, interfaces, and serialization | Check known type arguments, direct construction and boxing, typed workflow ports, and concrete envelopes. A checked native decode can establish an identifiable destination. Local branches may agree on that destination or select disjoint additional outputs. | Following arbitrary generic transformations, indirect dispatch, or reflective mutations. Tracing serialized bytes through a framework or deciding which of several runtime-selected aliases a decoder initialized. |
+| Ownership and transfer | Follow local assignment, shallow copies, fields, map lookups, fixed slice views, rebinding, slot replacement, and ordinary branches. Check the value at a visible argument, return, store, send, or handoff. Check deferred arguments as evaluated at registration. | Reconstructing queue history or producer scheduling, and replaying captured bindings at deferred closure exit. |
+| Zero initialization and collections | Check uses of invalid zeros, including receives where a closed channel supplies a zero. Follow complete sequential collection fills, including field-by-field row fills, and visible partial fills, copies, and clears. | Proving exact overlap for multiple dynamic slice offsets or following a changing alias across loop iterations. |
+| Error and presence | Follow ordinary error checks, wrapping and forwarding, declared presence results, `Optional.Get`, and a checked local value/flag pair such as the inventory resolver's. Check visible callback arguments and uses in callback bodies. | Tracing hidden callback effects, following arbitrary helper chains, and proving a repair through deferred recovery or separate fields of a mutable cache. |
+| Construction and codecs | Check direct construction, known type arguments, boxing, typed ports, and concrete envelopes. Check declared codec requirements and allow checked native decode to establish an identifiable destination. | Following arbitrary generic transformations, reflective writes, or runtime-selected destinations. |
+
+Compare equivalent local forms at their corresponding operations. Naming a
+temporary or returning a comparison directly should preserve the finding.
+Use **known** when the evidence establishes the violation and **possible**
+when the evidence permits both a violation and a valid use. A copy that
+detaches storage on every reaching path stays clean.
 
 For example, the [inventory resolver](../../server/internal/application/inventory_report_service.go)
 ranges over aliases, assigns `target, found = name, true` on a successful
 lookup, and checks `found` before returning `target`. The loop may run zero
 times. The local guard establishes exactly the fact the return needs.
+
+A copied struct from a map lookup retains the ownership of the references it
+contains. A fresh outer slice can carry a protected reference in one slot and
+independent storage in another. Track their owners through local assignments
+and branch joins. Stores through a caller's slice are checked against the
+backing storage reached at the store, including after naming a field, slicing,
+or rebinding. A branch that selects fresh backing makes an exposure through the
+joined descriptor possible.
+
+A range or spread reads elements up to the view's length. A copy also respects
+the destination's length, and a slice-to-array conversion reads the converted
+prefix. A descriptor handed off to a caller exposes slots up to capacity.
+A definite copy or clear replaces the covered slot bindings. A write to a
+possibly covered slot preserves both outcomes.
+
+A sequential loop can establish a whole row with either a row assignment or
+individual writes to its required fields. For a bounded collection with
+partial field writes, the diagnostic follows the field whose initialization
+remains unproven.
+
+A deferred closure body still receives checks for visible protected writes.
+A captured descriptor rebound after registration can reach different storage
+at exit. Inferring which binding the closure uses is best effort.
+
+Encoding checks use concrete values discovered during the bounded origin walk,
+including directly boxed scalars. Opaque origins and distinct aggregate origins
+have a finite search budget. When the walk exhausts that budget, an unseen
+payload can go unchecked. A missing-codec diagnostic requires a concrete type
+and an identified codec requirement.
 
 At a cutoff, check the visible operation and drop any inference that depends
 on the hidden effect. For example, returning an aggregate's private map
@@ -121,21 +155,15 @@ leaves an incomplete proof. Reserve **known** for violations the available
 evidence establishes.
 
 Publication records which storage was shared. Assigning `published = a[:0]`
-exposes the backing elements up to the slice's capacity. To weaken a fact
-about `a[i]` at a later operation, identify a possible write through an
-argument or receiver, a capture, or a bounded helper summary that reaches the
-overlapping range. A helper that writes through `published` qualifies even
-with no arguments. An opaque `f()` or a completion signal alone leaves the
-prior fact intact under this scope. A callback can access a global through a
-hidden path in Go. The proof excludes that effect.
+exposes backing elements up to the slice's capacity. A later operation can
+weaken a fact about `a[i]` when a visible argument, receiver, capture, or
+bounded helper summary reaches the overlapping storage. An opaque `f()` or
+a completion signal alone leaves the prior fact intact.
 
-For a receive on a locally allocated channel, use the references its visible
-producers could have supplied before that receive. This includes the selected
-case of a `select`. Two separate local channels with exclusive, disjoint
-payloads keep their pointees distinct. Sending the same pointer on both channels
-preserves the alias. Account for a producer that can reach both the channel
-and the pointer. If several candidates can reach one receive, the analysis may
-stop before reconstructing queue order or producer scheduling.
+A local channel check can use a visible send to associate a received value
+with its backing storage, including in a `select`. Queue history and hidden
+producers are best effort. Check each visible send, receive, and handoff at
+the operation itself.
 
 Go's `unsafe` memory operations are out of scope for the domain audits.
 `domainzero` treats unsafe builtins and conversions through `unsafe.Pointer`
@@ -151,11 +179,9 @@ report a dropped presence flag when it lets an invalid zero escape. Keep the
 forwarding wrapper clean when it declares `//domain:presence` and returns the
 payload with its matching statuses.
 
-Determining which of several pointers came out of one queue from its earlier
-receives is optional precision. The detailed cases below describe current
-capabilities. An existing recognizer or fixture for one such case does not
-commit the analyzer to every combination of those effects. Expand the scope
-when a representative domain or adapter use justifies the extra inference.
+The detailed cases below include existing best-effort recognizers. Expand
+the required scope when a representative domain or adapter use justifies the
+extra inference.
 
 Run `npx nx run go-lint-tool:test-enrollment` when changing these boundaries.
 The tooling project's normal tests include this target. It enrolls a sample of
@@ -745,6 +771,15 @@ source when forwarding its matching error, including with named returns.
 Checking the error makes successful values usable
 without defensive validation, subject to any declared presence guard.
 
+A checked failure can establish a known zero when the concrete scalar
+constructor visibly returns zero on every failure path. A visible call
+that could overwrite the projected zero through a compatible borrowed pointer
+weakens that evidence. This includes pointers packed into variadic arguments
+and calls evaluated inside a comparison. A write to an independent allocation
+preserves the earlier fact. A loop-carried error
+can describe an earlier iteration. A guard on the current iteration's error
+leaves the earlier status and the invalidity of its return uncertain.
+
 An API returning `(T, bool)` or `(T, bool, error)` can declare boolean presence:
 
 ```go
@@ -852,7 +887,7 @@ type produces a non-nil error, while the zero of an interface type stays nil. Na
 `ErrMissing` or `TerminalError` grant no exemption. Observing a context's
 `Done` receive establishes the failure contract of its later `Err()` or
 `context.Cause`, including a statically bound `Done` method value. The
-checker follows small, statically ordered sequences of defers in reverse
+checker can follow small, statically ordered sequences of defers in reverse
 registration order. Across blocks it can follow a single nonrepeating
 registration or a definite registration followed by one provably later
 registration. Each supported conditional defer is checked on paths where its
@@ -860,8 +895,8 @@ registration executes. Values, including keys passed to deferred `delete`, are
 captured at registration. Cleanup checks run on normal returns, explicit
 panics, and recognized `testing.TB` exits. A panic payload consumes its value.
 `os.Exit` terminates the process before deferred calls run.
-Deferred reference operands are observed after evaluation of the payload and
-any earlier cleanup effects.
+Best-effort cleanup analysis can observe deferred reference operands after
+evaluation of the payload and earlier cleanup effects.
 A reachable conditional write of a known zero can
 make a value possibly zero. Map lookups, channel receives, and comma-ok type
 assertions need their successful `ok` check when they can otherwise introduce
@@ -966,14 +1001,11 @@ allocates, the checker observes the copied references at the append and follows
 them at their later use.
 Reference-typed results of a call, including individual results of a tuple,
 can share storage with arguments and closure captures. Reference-valued
-assertions, indexed slice loads, local map lookups and ranges, and local
-channel receives preserve that reachability. This includes lookups through named map
-conversions and sends and receives in `select` cases and through directional
-channel aliases. Local lookups and receives also consider preceding calls
-that can write to the container and have the stored reference in an argument
-or closure capture. A helper that receives a local channel can reach the
-reference values sent on that channel before the call, including when
-the helper receives the channel through a struct field.
+assertions, indexed slice loads, and local map lookups and ranges can
+preserve that reachability, including through named map conversions.
+Best-effort receive tracking can follow visible sends through directional
+channel aliases and `select` cases. It can also use bounded summaries of
+preceding calls that reach both the container and the stored reference.
 Direct local pointer slots can retain possible origins from multiple branches
 for mutation checks. Exact indexed reads,
 including indices fixed by a guard, check the selected field or converted type.
@@ -1099,6 +1131,8 @@ justification as production code.
 
 Branch facts stay independent for each path. Alternative tracing stops once
 later paths cannot change the selected finding, its certainty, or its provenance.
+Local slice ownership retains a bounded set of reaching views. A truncated
+join can preserve possible ownership from a visible view.
 Contract inference limits branch work, recursive source paths, and convergence
 rounds. Nested substitutions share a work budget and caps apply to the expanded
 facts before export. Independent facts can settle while unresolved contracts

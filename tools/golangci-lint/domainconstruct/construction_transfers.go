@@ -24,7 +24,13 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 		case "copy":
 			if c.copyMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors, true)
-				c.checkTransferredReferences(call.Args[1], ancestors, "copy")
+				if reach := c.borrowedStorage(call.Args[0]); reach != storageLocal {
+					count := c.sliceLength(call.Args[0])
+					if count == unknownSliceBound {
+						reach = storagePossiblyBorrowed // The destination may be empty.
+					}
+					c.checkTransferredReferences(call.Args[1], count, ancestors, "copy", reach)
+				}
 			}
 			return
 		case "append":
@@ -34,10 +40,10 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 			if c.appendMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors, true)
 			} else if len(call.Args) > 1 && !c.emptyTransferOperand(call.Args[0]) {
-				c.checkTransferredReferences(call.Args[0], ancestors, "append")
+				c.checkTransferredReferences(call.Args[0], unknownSliceBound, ancestors, "append", storageBorrowed)
 			}
 			if call.Ellipsis.IsValid() {
-				c.checkTransferredReferences(call.Args[1], ancestors, "append")
+				c.checkTransferredReferences(call.Args[1], unknownSliceBound, ancestors, "append", storageBorrowed)
 				return // A spread already has the destination element type, or appends string bytes.
 			}
 			for _, element := range call.Args[1:] {
@@ -96,19 +102,27 @@ func (c *checker) copyMayWrite(call *ast.CallExpr) bool {
 	return len(call.Args) == 2 && !c.emptyTransferOperand(call.Args[0]) && !c.emptyTransferOperand(call.Args[1])
 }
 
-func (c *checker) checkTransferredReferences(source ast.Expr, ancestors []ast.Node, operation string) {
+func (c *checker) checkTransferredReferences(source ast.Expr, count int64, ancestors []ast.Node, operation string, reach storageReach) {
 	slice, ok := operandUnderlying(c.pass.TypesInfo.TypeOf(source)).(*types.Slice)
-	if !ok {
+	if !ok || !referenceBearingValue(slice.Elem()) {
 		return
 	}
-	element := operandUnderlying(slice.Elem())
-	if _, scalar := element.(*types.Basic); scalar || element == nil {
+	if literal, ok := c.withoutStorageWrappers(source).(*ast.CompositeLit); ok {
+		index := int64(0)
+		for _, element := range literal.Elts {
+			if pair, ok := element.(*ast.KeyValueExpr); ok {
+				index = c.sliceBound(pair.Key, unknownSliceBound)
+				element = pair.Value
+			}
+			if count == unknownSliceBound || index < count {
+				c.checkEscapingStorageAt(element, ancestors, operation, reach)
+			}
+			index++
+		}
 		return
 	}
-	if owner := c.unapprovedOwner(c.mutableStorageBase(source), ancestors); owner != nil &&
-		containsMutableStorage(element, make(map[types.Type]bool)) {
-		c.reportProtected(source, owner, "domainconstruct.mutable-exposure", operation, "mutable-contents",
-			"do not expose mutable contents of "+owner.name)
+	if owner := c.sliceElementsOwner(source, count, false, ancestors); owner.policy != nil {
+		c.reportMutableExposure(source, owner, operation, reach)
 	}
 }
 
@@ -218,10 +232,34 @@ func (c *checker) checkSend(statement *ast.SendStmt, ancestors []ast.Node) {
 }
 
 func (c *checker) checkStoreExposure(target, value ast.Expr, ancestors []ast.Node) {
+	if reach := c.storeDestination(target); reach != storageLocal {
+		c.checkEscapingStorageAt(value, ancestors, "assignment", reach)
+	}
+}
+
+func (c *checker) storeDestination(target ast.Expr) storageReach {
 	info := c.pass.TypesInfo
-	root := storageRootVariable(info, target)
-	if packageVariable(root) || root != nil && storeUsesReference(info, target) && c.isParameter(root, ancestors) {
-		c.checkEscapingStorage(value, ancestors, "assignment")
+	if packageVariable(storageRootVariable(info, target)) {
+		return storageBorrowed
+	}
+	for {
+		switch expression := ast.Unparen(target).(type) {
+		case *ast.StarExpr:
+			return c.borrowedStorage(expression.X)
+		case *ast.SelectorExpr:
+			if selection := info.Selections[expression]; selection != nil && selection.Indirect() {
+				return c.borrowedStorage(expression.X)
+			}
+			target = expression.X
+		case *ast.IndexExpr:
+			switch operandUnderlying(info.TypeOf(expression.X)).(type) {
+			case *types.Map, *types.Slice, *types.Pointer:
+				return c.borrowedStorage(expression.X)
+			}
+			target = expression.X
+		default:
+			return storageLocal
+		}
 	}
 }
 
@@ -257,22 +295,6 @@ func storeUsesReference(info *types.Info, target ast.Expr) bool {
 	}
 }
 
-func (c *checker) isParameter(variable *types.Var, ancestors []ast.Node) bool {
-	for _, node := range slices.Backward(ancestors) {
-		if signature := functionSignature(c.pass.TypesInfo, node); signature != nil {
-			if signature.Recv() == variable {
-				return true
-			}
-			for parameter := range signature.Params().Variables() {
-				if parameter == variable {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
 func (c *checker) checkLiteralTransfers(literal *ast.CompositeLit, ancestors []ast.Node) {
 	info := c.pass.TypesInfo
 	shape := compositeShape(info.TypeOf(literal))
@@ -292,8 +314,8 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 	results := c.enclosingResults(ancestors)
 	if len(statement.Results) == 0 {
 		for result := range results.Variables() {
-			if owner := c.bindingOwner(c.storageAliases[result], ancestors); owner != nil {
-				c.reportProtected(statement, owner, "domainconstruct.mutable-exposure", "return", "mutable-contents",
+			if owner := c.bindingOwner(c.storageAliases[result], ancestors); owner.policy != nil {
+				c.reportOwnership(statement, owner, "domainconstruct.mutable-exposure", "return", "mutable-contents",
 					"do not expose mutable contents of "+owner.name+" through result "+result.Name())
 			}
 		}
@@ -308,9 +330,12 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 }
 
 func (c *checker) checkEscapingStorage(value ast.Expr, ancestors []ast.Node, operation string) {
-	if p := c.exposedStorageOwner(value, ancestors); p != nil {
-		c.reportProtected(value, p, "domainconstruct.mutable-exposure", operation, "mutable-contents",
-			"do not expose mutable contents of "+p.name)
+	c.checkEscapingStorageAt(value, ancestors, operation, storageBorrowed)
+}
+
+func (c *checker) checkEscapingStorageAt(value ast.Expr, ancestors []ast.Node, operation string, reach storageReach) {
+	if owner := c.exposedStorageOwner(value, ancestors); owner.policy != nil {
+		c.reportMutableExposure(value, owner, operation, reach)
 		return
 	}
 	switch value := ast.Unparen(value).(type) {
@@ -319,15 +344,15 @@ func (c *checker) checkEscapingStorage(value ast.Expr, ancestors []ast.Node, ope
 		for _, element := range value.Elts {
 			if pair, keyed := element.(*ast.KeyValueExpr); keyed {
 				if mapping {
-					c.checkEscapingStorage(pair.Key, ancestors, operation)
+					c.checkEscapingStorageAt(pair.Key, ancestors, operation, reach)
 				}
 				element = pair.Value
 			}
-			c.checkEscapingStorage(element, ancestors, operation)
+			c.checkEscapingStorageAt(element, ancestors, operation, reach)
 		}
 	case *ast.UnaryExpr:
 		if _, literal := ast.Unparen(value.X).(*ast.CompositeLit); value.Op == token.AND && literal {
-			c.checkEscapingStorage(value.X, ancestors, operation)
+			c.checkEscapingStorageAt(value.X, ancestors, operation, reach)
 		}
 	case *ast.CallExpr:
 		if len(value.Args) != 1 {
@@ -338,27 +363,39 @@ func (c *checker) checkEscapingStorage(value ast.Expr, ancestors []ast.Node, ope
 		builtin, _ := expressionObject(info, value.Fun).(*types.Builtin)
 		if info.Types[value.Fun].IsType() && interfaceValueType(info.TypeOf(value)) ||
 			builtin != nil && builtin.Name() == "new" && info.Types[argument].IsValue() {
-			c.checkEscapingStorage(argument, ancestors, operation)
+			c.checkEscapingStorageAt(argument, ancestors, operation, reach)
 		}
 	}
 }
 
-func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) *policy {
-	if address, ok := ast.Unparen(value).(*ast.UnaryExpr); ok && address.Op == token.AND && c.descriptorVariable(address.X) != nil {
-		return c.unapprovedOwner(address.X, ancestors)
+func (c *checker) reportMutableExposure(value ast.Expr, owner ownership, operation string, reach storageReach) {
+	owner.possible = owner.possible || reach == storagePossiblyBorrowed
+	c.reportOwnership(value, owner, "domainconstruct.mutable-exposure", operation, "mutable-contents",
+		"do not expose mutable contents of "+owner.name)
+}
+
+func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) ownership {
+	if address, ok := ast.Unparen(value).(*ast.UnaryExpr); ok && address.Op == token.AND {
+		if c.descriptorVariable(address.X) != nil {
+			return c.unapprovedOwner(address.X, ancestors)
+		}
+		if _, member := c.copiedLocation(address.X); member &&
+			containsMutableStorage(c.pass.TypesInfo.TypeOf(address.X), make(map[types.Type]bool)) {
+			return c.unapprovedOwner(address.X, ancestors)
+		}
 	}
-	if base := c.mutableStorageBase(value); base != nil {
+	if base := c.storageReferenceExpression(value); base != nil {
 		return c.unapprovedOwner(base, ancestors)
 	}
 	switch value := ast.Unparen(value).(type) {
-	case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr:
+	case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr, *ast.TypeAssertExpr:
 		// Copying an aggregate can still return references to its contents.
-		if owner := c.unapprovedOwner(value, ancestors); owner != nil &&
+		if owner := c.unapprovedOwner(value, ancestors); owner.policy != nil &&
 			containsMutableStorage(c.pass.TypesInfo.TypeOf(value), make(map[types.Type]bool)) {
 			return owner
 		}
 	}
-	return nil
+	return ownership{}
 }
 
 func containsMutableStorage(t types.Type, cache map[types.Type]bool) bool {
@@ -381,6 +418,15 @@ func containsMutableStorage(t types.Type, cache map[types.Type]bool) bool {
 	}
 	cache[t] = mutable
 	return mutable
+}
+
+// Preserve a view's bounds when asking what backing storage it can expose.
+func (c *checker) storageReferenceExpression(value ast.Expr) ast.Expr {
+	base := c.mutableStorageBase(value)
+	if _, view := c.withoutStorageWrappers(value).(*ast.SliceExpr); view && base != nil {
+		return value
+	}
+	return base
 }
 
 func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {
@@ -667,18 +713,22 @@ func operandUnderlying(t types.Type) types.Type {
 	return t.Underlying()
 }
 
-func nonemptyArrayPointer(t types.Type) bool {
+func arrayPointerLength(t types.Type) int64 {
 	if parameter, ok := types.Unalias(t).(*types.TypeParam); ok {
-		terms, err := typeparams.NormalTerms(parameter)
-		return err == nil && slices.ContainsFunc(terms, func(term *types.Term) bool {
-			return nonemptyArrayPointer(term.Type())
-		})
+		var length int64
+		if terms, err := typeparams.NormalTerms(parameter); err == nil {
+			for _, term := range terms {
+				length = max(length, arrayPointerLength(term.Type()))
+			}
+		}
+		return length
 	}
 	if pointer, ok := t.Underlying().(*types.Pointer); ok {
-		array, ok := pointer.Elem().Underlying().(*types.Array)
-		return ok && array.Len() != 0
+		if array, ok := pointer.Elem().Underlying().(*types.Array); ok {
+			return array.Len()
+		}
 	}
-	return false
+	return 0
 }
 
 // An exact constraint retains the concrete operand's domain identity.

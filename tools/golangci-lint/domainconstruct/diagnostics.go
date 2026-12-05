@@ -11,9 +11,22 @@ import (
 )
 
 func (c *checker) reportProtected(node ast.Node, p *policy, rule, operation, reason, message string) {
+	c.reportOwnership(node, ownership{policy: p}, rule, operation, reason, message)
+}
+
+type ownership struct {
+	*policy
+	possible bool
+}
+
+func (c *checker) reportOwnership(node ast.Node, owner ownership, rule, operation, reason, message string) {
+	certainty := diagnostic.Known
+	if owner.possible {
+		certainty = diagnostic.Possible
+	}
 	c.pass.Report((diagnostic.Finding{
-		Rule: rule, Certainty: diagnostic.Known,
-		Operation: operation, Value: expressionText(c.pass.Fset, node), Type: typeIdentity(p.typ),
+		Rule: rule, Certainty: certainty,
+		Operation: operation, Value: expressionText(c.pass.Fset, node), Type: typeIdentity(owner.typ),
 		Reason: reason, Pos: node.Pos(), Message: message,
 	}).Diagnostic())
 }

@@ -19,8 +19,9 @@ type structField struct {
 }
 
 type jsonFieldSelection struct {
-	fields   []structField
-	complete bool
+	fields           []structField
+	promotedOptional *structField
+	complete         bool
 }
 
 type jsonFieldCache map[types.Type]jsonFieldSelection
@@ -37,15 +38,7 @@ func (cache *jsonFieldCache) fields(t types.Type, json bool) iter.Seq[structFiel
 			}
 			return
 		}
-		t := types.Unalias(t)
-		selection, known := (*cache)[t]
-		if !known {
-			selection = findJSONFields(t)
-			if *cache == nil {
-				*cache = make(jsonFieldCache)
-			}
-			(*cache)[t] = selection
-		}
+		selection := cache.selection(t)
 		if !selection.complete {
 			return // Unseen fields may shadow the candidates we found.
 		}
@@ -55,6 +48,19 @@ func (cache *jsonFieldCache) fields(t types.Type, json bool) iter.Seq[structFiel
 			}
 		}
 	}
+}
+
+func (cache *jsonFieldCache) selection(t types.Type) jsonFieldSelection {
+	t = types.Unalias(t)
+	selection, known := (*cache)[t]
+	if !known {
+		selection = findJSONFields(t)
+		if *cache == nil {
+			*cache = make(jsonFieldCache)
+		}
+		(*cache)[t] = selection
+	}
+	return selection
 }
 
 type jsonFieldCandidate struct {
@@ -77,6 +83,7 @@ type jsonEmbeddedType struct {
 func findJSONFields(root types.Type) jsonFieldSelection {
 	candidates := make(map[string]jsonFieldCandidate)
 	var visited typeutil.Map
+	var promotedOptional *structField
 	work, identityWork := workBudget(maxInferenceWork), workBudget(maxInferenceWork)
 	current := []jsonEmbeddedType{{typ: root}}
 	for len(current) != 0 {
@@ -115,6 +122,12 @@ func findJSONFields(root types.Type) jsonFieldSelection {
 					indirect: parent.indirect,
 				}
 				if name == "" && promoted {
+					if optionalPayload(t) != nil {
+						if promotedOptional == nil {
+							promotedOptional = &child
+						}
+						continue
+					}
 					if visited.Len() == 0 {
 						if !jsonTypeIdentityFits(root, &identityWork) {
 							return jsonFieldSelection{}
@@ -160,7 +173,7 @@ func findJSONFields(root types.Type) jsonFieldSelection {
 		}
 	}
 	slices.SortFunc(fields, func(first, second structField) int { return slices.Compare(first.indices, second.indices) })
-	return jsonFieldSelection{fields, true}
+	return jsonFieldSelection{fields: fields, promotedOptional: promotedOptional, complete: true}
 }
 
 // Identity maps can traverse unnamed types and type arguments while hashing

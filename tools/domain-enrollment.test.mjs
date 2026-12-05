@@ -51,16 +51,7 @@ const types = [
 ];
 
 test("enrolled server values retain their contracts in a typed client", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "fleet-domain-enrollment-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const server = join(root, "server");
-  await cp(join(repo, "server"), server, {
-    recursive: true,
-    filter: (path) => basename(path) !== "bin",
-  });
-  const config = join(root, ".golangci.yaml");
-  await cp(join(repo, ".golangci.yaml"), config);
-  await enrollTypes(join(server, "internal/domain"));
+  const { root, server, config } = await temporaryEnrollment(t);
 
   const client = join(server, "enrollment");
   await mkdir(client);
@@ -89,23 +80,9 @@ func forward${type}(v domain.${type}) domain.${type} { return v }
     return want ? [`${i + 1} ${want[1]}`] : [];
   });
 
-  const report = join(root, "issues.json");
-  await assert.rejects(
-    promisify(execFile)(
-      join(repo, "bin/tools/golangci-lint"),
-      [
-        "run",
-        "--config",
-        config,
-        "--enable-only=domainconstruct,domainzero,domainserialization",
-        `--output.json.path=${report}`,
-        "./enrollment",
-      ],
-      { cwd: server, env: { ...process.env, GOWORK: "off" } },
-    ),
-    { code: 1 },
-  );
-  const { Issues } = JSON.parse(await readFile(report, "utf8"));
+  const Issues = await lintEnrollment(root, server, config, "client", [
+    "./enrollment",
+  ]);
   const actual = Issues.map((issue) => {
     const finding = domainFinding(issue);
     assert.ok(finding, issue.Text);
@@ -115,6 +92,143 @@ func forward${type}(v domain.${type}) domain.${type} { return v }
   });
   assert.deepEqual(actual.sort(), expected.sort());
 });
+
+test("enrolled server functions detect shared labels and an unchecked alias result", async (t) => {
+  const { root, server, config } = await temporaryEnrollment(t);
+
+  const placement = {
+    path: "internal/domain/target.go",
+    name: "ToPlacementTarget",
+    edits: [
+      [
+        "\tlabels := make(map[string]string, len(t.labels))\n\tmaps.Copy(labels, t.labels)\n",
+        "",
+      ],
+      ["Labels: labels", "Labels: t.labels"],
+    ],
+    finding: {
+      Rule: "domainconstruct.mutable-exposure",
+      Certainty: "known",
+      Operation: "return",
+      Type: domainPackage + ".TargetInfo",
+      Value: "t.labels",
+      Path: "",
+    },
+  };
+  const resolver = {
+    path: "internal/application/inventory_report_service.go",
+    name: "resolveByAliases",
+    edits: [
+      [
+        '\tif !found {\n\t\treturn "", fmt.Errorf("%w: no alias resolved to an existing platform resource", domain.ErrNotFound)\n\t}\n',
+        "",
+      ],
+    ],
+    finding: {
+      Rule: "domainzero.invalid-zero",
+      Certainty: "possible",
+      Operation: "return",
+      Type: domainPackage + ".ResourceName",
+      Value: "target",
+      Path: "",
+    },
+  };
+
+  const packages = ["./internal/domain", "./internal/application"];
+  const clean = await lintEnrollment(root, server, config, "clean", packages);
+  for (const mutation of [placement, resolver]) {
+    assert.deepEqual(await functionFindings(server, mutation, clean), []);
+    const path = join(server, mutation.path);
+    const source = await readFile(path, "utf8");
+    const { start, end } = functionSource(source, mutation.name);
+    let body = source.slice(start, end);
+    for (const [original, replacement] of mutation.edits) {
+      assert.ok(body.includes(original), `missing edit for ${mutation.name}`);
+      body = body.replace(original, replacement);
+    }
+    await writeFile(path, source.slice(0, start) + body + source.slice(end));
+  }
+  const mutated = await lintEnrollment(
+    root,
+    server,
+    config,
+    "mutated",
+    packages,
+  );
+  for (const mutation of [placement, resolver]) {
+    assert.deepEqual(await functionFindings(server, mutation, mutated), [
+      mutation.finding,
+    ]);
+  }
+});
+
+async function temporaryEnrollment(t) {
+  const root = await mkdtemp(join(tmpdir(), "fleet-domain-enrollment-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const server = join(root, "server");
+  await cp(join(repo, "server"), server, {
+    recursive: true,
+    filter: (path) => basename(path) !== "bin",
+  });
+  const config = join(root, ".golangci.yaml");
+  await cp(join(repo, ".golangci.yaml"), config);
+  await enrollTypes(join(server, "internal/domain"));
+  return { root, server, config };
+}
+
+async function lintEnrollment(root, server, config, phase, packages) {
+  const report = join(root, phase + ".json");
+  await assert.rejects(
+    promisify(execFile)(
+      join(repo, "bin/tools/golangci-lint"),
+      [
+        "run",
+        "--config",
+        config,
+        "--enable-only=domainconstruct,domainzero,domainserialization",
+        "--tests=false",
+        `--output.json.path=${report}`,
+        ...packages,
+      ],
+      {
+        cwd: server,
+        env: { ...process.env, GOWORK: "off" },
+        maxBuffer: 8 << 20,
+      },
+    ),
+    { code: 1 },
+  );
+  const { Issues } = JSON.parse(await readFile(report, "utf8"));
+  assert.ok(Issues.every(domainFinding), "expected a complete domain report");
+  return Issues;
+}
+
+function functionSource(source, name) {
+  const start = source.indexOf(`\nfunc ${name}(`);
+  assert.ok(start >= 0, `missing ${name}`);
+  const end = source.indexOf("\n}", start);
+  assert.ok(end > start, `missing end of ${name}`);
+  return { start, end };
+}
+
+async function functionFindings(server, mutation, issues) {
+  const source = await readFile(join(server, mutation.path), "utf8");
+  const { start, end } = functionSource(source, mutation.name);
+  const first = source.slice(0, start).split("\n").length + 1;
+  const last = source.slice(0, end).split("\n").length;
+  return issues
+    .filter(
+      ({ Pos }) =>
+        Pos.Filename.endsWith("/" + mutation.path) &&
+        Pos.Line >= first &&
+        Pos.Line <= last,
+    )
+    .map((issue) => {
+      const { Rule, Certainty, Operation, Type, Value, Path } =
+        domainFinding(issue);
+      return { Rule, Certainty, Operation, Type, Value, Path };
+    });
+}
 
 // Exercise the current server sources as incremental enrollment proceeds.
 // Keep real policies when present. Supply a trial policy only for a missing one.

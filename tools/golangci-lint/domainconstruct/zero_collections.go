@@ -556,7 +556,7 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 			}
 			if value.Max != nil {
 				if !view.dynamicStart {
-					view.capacity = capacityBounds{max: -1}
+					view.capacity.min = 0
 					if max, known := integerValue(value.Max); known {
 						view.capacity = exactCapacity(view.start + max)
 					}
@@ -564,6 +564,10 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 			}
 			view.start += low
 			view.value = value
+			if view.end < 0 && !view.dynamicStart && view.capacity.max >= 0 {
+				// A returning reslice cannot extend beyond the backing capacity.
+				view.setLengthBounds(0, max(0, view.capacity.max-view.start))
+			}
 			return view, true
 		}
 	case *ssa.ChangeType:
@@ -571,6 +575,11 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 	case *ssa.Field:
 		if origin := c.projectedReference(value.X, []int{value.Field}, make(map[valueVisit]bool), nil); origin != nil {
 			return c.collectionOfIn(origin, context)
+		}
+		if slice, ok := collectionOperandShape(value.Type()).(*types.Slice); ok {
+			if storage, ok := c.parameterFieldStorage(value); ok {
+				return collectionView{storage: storage, element: slice.Elem(), end: -1, capacity: capacityBounds{max: -1}, value: value}, true
+			}
 		}
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
@@ -590,8 +599,11 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 				if origin := c.exactStoredReference(location, instructionPoint(value)); origin != nil {
 					return c.collectionOfIn(origin, context)
 				}
-				if _, global := directGlobalSlot(value.X); global {
-					if slice, ok := value.Type().Underlying().(*types.Slice); ok {
+				if slice, ok := value.Type().Underlying().(*types.Slice); ok {
+					if storage, ok := c.loadedParameterField(value, location); ok {
+						return collectionView{storage: storage, element: slice.Elem(), end: -1, capacity: capacityBounds{max: -1}, value: value}, true
+					}
+					if _, global := directGlobalSlot(value.X); global {
 						return collectionView{storage: location, element: slice.Elem(), end: -1, capacity: capacityBounds{max: -1}, value: value}, true
 					}
 				}
@@ -605,6 +617,53 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 		}
 	}
 	return collectionView{}, false
+}
+
+// A slice descriptor in an incoming value retains its backing even when
+// SSA emits separate field reads for len and copy. Keep the field path so
+// writes through one read can be found when the collection is used via another.
+func (c *zeroChecker) parameterFieldStorage(value *ssa.Field) (address, bool) {
+	if !c.work.take() {
+		return address{}, false
+	}
+	switch base := value.X.(type) {
+	case *ssa.Parameter:
+		return address{root: base, path: []int{value.Field}}, true
+	case *ssa.Field:
+		if storage, ok := c.parameterFieldStorage(base); ok {
+			storage.path = append(storage.path, value.Field)
+			return storage, true
+		}
+	}
+	return address{}, false
+}
+
+// SSA can keep a by-value parameter in a local slot to address its fields.
+func (c *zeroChecker) loadedParameterField(load *ssa.UnOp, location address) (address, bool) {
+	allocation, local := location.root.(*ssa.Alloc)
+	if !local || allocation.Heap || len(location.path) == 0 || allocation.Referrers() == nil {
+		return address{}, false
+	}
+	end := instructionPoint(load)
+	for _, reference := range *allocation.Referrers() {
+		if !c.work.take() {
+			return address{}, false
+		}
+		store, ok := reference.(*ssa.Store)
+		if !ok || store.Addr != allocation {
+			continue
+		}
+		parameter, ok := store.Val.(*ssa.Parameter)
+		if !ok || !store.Block().Dominates(end.block) {
+			continue
+		}
+		start := instructionPoint(store)
+		start.index++
+		if c.storageUnchanged(location, start, end, make(map[*ssa.BasicBlock]bool)) && !c.work.exhausted() {
+			return address{root: parameter, path: location.path}, true
+		}
+	}
+	return address{}, false
 }
 
 // Collection views need one backing layout. A conversion can be legal for
@@ -628,7 +687,17 @@ func collectionOperandShape(t types.Type) types.Type {
 }
 
 func (c *zeroChecker) collectionStorageProblem(view collectionView, point flowPoint, context flowContext, values map[valueVisit]bool, covered []elementRange, seen map[collectionVisit]bool) *zeroProblem {
-	return c.collectionAtProblem(view, point, point, context, values, covered, seen)
+	view = boundedView(view, context)
+	problem := c.collectionAtProblem(view, point, point, context, values, covered, seen)
+	if problem != nil && !view.dynamicStart {
+		if index, rest, ok := splitElementPath(problem.path); ok && int64(index) >= view.start {
+			if view.shortestEnd != nil && int64(index) >= view.guaranteedEnd() {
+				problem = problem.uncertain()
+			}
+			problem.path = fieldPath(elementLabel(int64(index)-view.start), rest)
+		}
+	}
+	return problem
 }
 
 func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPoint, context flowContext, values map[valueVisit]bool, covered []elementRange, seen map[collectionVisit]bool) *zeroProblem {
@@ -960,22 +1029,55 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		if !edge.possible {
 			continue
 		}
-		if filled, handoff := c.filledByLoop(view, predecessor, point.block, use, context.use, values); filled || handoff != nil {
+		fill := c.filledByLoop(view, nil, view.element, predecessor, point.block, use, context.use, values)
+		if fill.complete || fill.handoff != nil {
 			var problem *zeroProblem
-			if handoff != nil {
+			if fill.handoff != nil {
 				problem = c.unfilledCollection(view, covered, reasonInputMayBeZero, context.use).uncertain().
-					step("mutation", handoff.Pos(), "shared backing storage may change during a channel handoff")
+					step("mutation", fill.handoff.Pos(), "shared backing storage may change during a channel handoff")
 			}
 			if alternatives.add(problem) {
 				break
 			}
 			continue
 		}
-		if alternatives.add(c.collectionAtProblem(view, flowPoint{predecessor, len(predecessor.Instrs)}, use, edge, values, slices.Clone(covered), seen)) {
+		if fill.fieldStores && view.end >= 0 && len(view.storage.path) == 0 {
+			// Use field histories for a partially initialized row. The first
+			// missing field in the allocation may have been filled by the loop.
+			problem := c.collectionFieldsProblem(view, point, use, edge, values, covered)
+			if problem != nil || !c.work.exhausted() {
+				if alternatives.add(problem) {
+					break
+				}
+				continue
+			}
+		}
+		previous := view
+		if length, ok := view.length.(ssa.Instruction); ok && point.block.Dominates(predecessor) &&
+			length.Block() != nil && point.block.Dominates(length.Block()) {
+			previous.length = nil // The observed length belongs to a later iteration.
+		}
+		if alternatives.add(c.collectionAtProblem(previous, flowPoint{predecessor, len(predecessor.Instrs)}, use, edge, values, slices.Clone(covered), seen)) {
 			break
 		}
 	}
 	return alternatives.problem()
+}
+
+func (c *zeroChecker) collectionFieldsProblem(view collectionView, point, use flowPoint,
+	context flowContext, values map[valueVisit]bool, covered []elementRange) *zeroProblem {
+	seen := make(map[memoryVisit]bool)
+	location := address{root: view.storage.root, path: []int{0}}
+	for _, remaining := range uncoveredViews(view, covered) {
+		for slot := remaining.start; slot < remaining.end && c.work.take(); slot++ {
+			location.path[0] = int(slot)
+			if problem := c.memoryAtProblem(location, view.element, point, use, context, values, seen); problem != nil {
+				problem.path = fieldPath(elementLabel(slot), problem.path)
+				return problem
+			}
+		}
+	}
+	return nil
 }
 
 func (c *zeroChecker) collectionZeroWriteProblem(execution executedCall, storage mutationTarget, element types.Type) *zeroProblem {
@@ -1105,7 +1207,7 @@ func copyCoversView(destination, source, view collectionView) bool {
 		return false
 	}
 	length, ok := destination.length.(*ssa.Call)
-	if !ok || len(length.Call.Args) != 1 || length.Call.Args[0] != source.value {
+	if !ok || len(length.Call.Args) != 1 || !sameSliceValue(length.Call.Args[0], source.value) {
 		return false
 	}
 	builtin, ok := length.Call.Value.(*ssa.Builtin)
@@ -1360,7 +1462,25 @@ func (c *zeroChecker) collectionWriteToView(destination collectionView, executio
 		}
 		effect, known := c.appendEffectForView(destination, common.Args[1], context)
 		if !known {
-			return nil, false, false
+			writes, known := c.possibleAppendWriteView(common)
+			if !known || !sameStorage(writes.storage, destination.storage) || writes.size() == 0 {
+				return nil, false, false
+			}
+			added, known := c.collectionOfIn(common.Args[1], context)
+			if !known || added.size() != 1 || added.dynamicStart {
+				return nil, false, false
+			}
+			base := len(writes.storage.path)
+			if len(location.path) <= base || !pathPrefix(location.path, writes.storage.path) {
+				return nil, false, false
+			}
+			index := int64(location.path[base])
+			if index < writes.start || writes.end >= 0 && index >= writes.end {
+				return nil, false, false
+			}
+			writes.start, writes.dynamicStart = index, false
+			problem, overlaps := c.copiedFieldProblem(added, writes, location, t, execution, use, values, seen)
+			return problem, false, overlaps
 		}
 		destination, source = effect.writes, effect.added
 	}
@@ -1658,9 +1778,10 @@ func boundedView(view collectionView, context flowContext) collectionView {
 			view.dynamicStart, view.offset = false, nil
 		}
 	}
-	if view.end < 0 && view.length != nil {
+	if view.length != nil && (view.end < 0 || view.shortestEnd != nil) {
 		if upper, known := guardedInteger(view.length, context); known {
-			view.end, view.shortestEnd = view.lengthBase+upper, nil
+			end := minEnd(view.end, max(view.start, view.lengthBase+upper))
+			view.end, view.shortestEnd = end, nil
 		}
 	}
 	return view

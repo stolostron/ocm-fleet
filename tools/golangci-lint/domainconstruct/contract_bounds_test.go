@@ -45,12 +45,21 @@ func TestContractInferenceBounds(t *testing.T) {
 			names := []string{
 				"Nested", "NestedGeneric", "Simple", "LargeComposition", "SmallComposition",
 				"AtSourceDepth", "ChoiceBeyondSourceDepth", "RecoveredSlice", "PlainSlice",
-				"ResetPromotedSource", "KeepPromotedSource",
+				"ResetPromotedSource", "KeepPromotedSource", "NarrowingIntegerError", "IdentityWidthIntegerError",
 			}
 			for _, name := range names {
 				function := pass.Pkg.Scope().Lookup(name).(*types.Func)
 				contract := contracts.functions[function]
 				switch name {
+				case "NarrowingIntegerError":
+					if contract != nil && len(contract.Errors) != 0 {
+						t.Errorf("a truncating conversion established an error fact: %v", contract.Errors)
+					}
+				case "IdentityWidthIntegerError":
+					if contract == nil || len(contract.Errors) != 1 || contract.Errors[0].Result != 0 ||
+						contract.Errors[0].Parameter != 0 || !contract.Errors[0].Exact {
+						t.Errorf("same-width conversion lost its error fact: %v", contract)
+					}
 				case "Nested":
 					if contract != nil && len(contract.Errors) != 0 {
 						t.Errorf("nested branch inference established an error fact: %v", contract.Errors)
@@ -87,7 +96,7 @@ func TestContractInferenceBounds(t *testing.T) {
 						}
 					}
 				case "Simple":
-					if contract == nil || len(contract.Errors) != 1 || contract.Errors[0].Parameter != -1 {
+					if contract == nil || len(contract.Errors) != 1 || contract.Errors[0].Result != 0 || contract.Errors[0].Parameter != -1 {
 						t.Errorf("simple function lost its non-nil error contract: %v", contract)
 					}
 				case "RecoveredSlice":
@@ -95,7 +104,7 @@ func TestContractInferenceBounds(t *testing.T) {
 						t.Errorf("recovery can bypass the inferred length: %v", contract.Lengths)
 					}
 				case "PlainSlice":
-					if contract == nil || len(contract.Lengths) != 1 || contract.Lengths[0].Length.Parameter != -1 || contract.Lengths[0].Length.Constant != 1 {
+					if contract == nil || len(contract.Lengths) != 1 || contract.Lengths[0].Result != 0 || contract.Lengths[0].Length.Parameter != -1 || contract.Lengths[0].Length.Constant != 1 {
 						t.Errorf("plain allocation lost its length fact: %v", contract)
 					}
 				case "ResetPromotedSource":
@@ -121,7 +130,7 @@ func TestContractRoundLimitRetainsIndependentFacts(t *testing.T) {
 		Requires: []*analysis.Analyzer{contractsAnalyzer},
 		Run: func(pass *analysis.Pass) (any, error) {
 			contracts := pass.ResultOf[contractsAnalyzer].(*contractSet)
-			for _, name := range []string{"Independent", "AlsoIndependent", "next16", "First", "DependencyOnUnfinished"} {
+			for _, name := range []string{"Independent", "AlsoIndependent", "next16", "First", "DependencyOnUnfinished", "PendingWithProvisional"} {
 				function := pass.Pkg.Scope().Lookup(name).(*types.Func)
 				fact := contracts.functions[function]
 				want, count := 0, 0
@@ -134,6 +143,9 @@ func TestContractRoundLimitRetainsIndependentFacts(t *testing.T) {
 				if count != want {
 					t.Errorf("%s retained %d source facts, want %d", name, count, want)
 				}
+				if name == "PendingWithProvisional" && fact != nil && len(fact.Constructions) != 0 {
+					t.Errorf("unfinished function retained provisional constructions: %v", fact.Constructions)
+				}
 			}
 			sentinel := pass.Pkg.Scope().Lookup("IndependentError").(*types.Var)
 			if !contracts.sentinels[sentinel] {
@@ -143,6 +155,32 @@ func TestContractRoundLimitRetainsIndependentFacts(t *testing.T) {
 		},
 	}
 	analysistest.Run(t, analysistest.TestData(), check, "contractchain")
+}
+
+func TestHandoffDropsDefiniteWriteSummary(t *testing.T) {
+	check := &analysis.Analyzer{
+		Name:     "checkhandoffsummary",
+		Doc:      "check write summaries independently of the caller",
+		Requires: []*analysis.Analyzer{contractsAnalyzer},
+		Run: func(pass *analysis.Pass) (any, error) {
+			contracts := pass.ResultOf[contractsAnalyzer].(*contractSet)
+			for _, test := range []struct {
+				name string
+				want mutationKind
+			}{
+				{"AssignNonempty", mutationNonzero},
+				{"AssignBeforeHandoff", mutationUnknown},
+				{"AssignBeforeChannelRange", mutationUnknown},
+			} {
+				function := pass.Pkg.Scope().Lookup(test.name).(*types.Func)
+				if got := contracts.functions[function].effectForParameter(0).Kind; got != test.want {
+					t.Errorf("%s write effect = %v, want %v", test.name, got, test.want)
+				}
+			}
+			return nil, nil
+		},
+	}
+	analysistest.Run(t, analysistest.TestData(), check, "flowhelpers")
 }
 
 func TestProjectSourceBoundsRecursivePaths(t *testing.T) {

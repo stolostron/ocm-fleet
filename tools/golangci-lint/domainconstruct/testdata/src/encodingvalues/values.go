@@ -172,7 +172,13 @@ type TextID string
 
 func NewTextID(value string) TextID { return TextID(value) }
 func (id TextID) MarshalText() ([]byte, error) { return []byte(id), nil }
-func (id *TextID) UnmarshalText(data []byte) error { return errors.New("fixture") }
+func (id *TextID) UnmarshalText(data []byte) error {
+	if len(data) == 0 {
+		return errors.New("empty identifier")
+	}
+	*id = NewTextID(string(data))
+	return nil
+}
 
 //domain:constructors NewObject
 //domain:serialization json

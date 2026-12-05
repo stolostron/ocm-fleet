@@ -41,6 +41,7 @@ type valueSource struct {
 	ZeroKind         constant.Kind
 	ConstructionType int // One-based function type parameter of a conversion or literal target.
 	PreservesFields  bool
+	PointerMayAlias  bool // A projected pointee of a borrowed argument.
 }
 
 type sourceLength struct {
@@ -98,17 +99,19 @@ type sourceSummary struct {
 	successful, failed []resultSource
 	dropped            []resultGuard
 	absentOnError      []int
+	zeroOnError        []int
 	constructions      []valueSource
 }
 
 func (summary sourceSummary) empty() bool {
-	return len(summary.successful)+len(summary.failed)+len(summary.dropped)+len(summary.absentOnError)+len(summary.constructions) == 0
+	return len(summary.successful)+len(summary.failed)+len(summary.dropped)+len(summary.absentOnError)+len(summary.zeroOnError)+len(summary.constructions) == 0
 }
 
 func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.FuncDecl) sourceSummary {
 	signature := object.Type().(*types.Signature)
 	generic := signature.TypeParams().Len() != 0 || signature.RecvTypeParams().Len() != 0
 	hasErrorResult := errorResult(signature) >= 0
+	scalarPayload := false
 	if !generic {
 		optionalResult := false
 		if hasErrorResult {
@@ -119,7 +122,13 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 				}
 			}
 		}
-		if !optionalResult {
+		if hasErrorResult && signature.Results().Len() == 2 && errorResult(signature) == 1 {
+			t := types.Unalias(signature.Results().At(0).Type())
+			_, named := t.(*types.Named)
+			_, basic := t.Underlying().(*types.Basic)
+			scalarPayload = named && basic && containsLiteralZeroReturn(b.pass.TypesInfo, declaration.Body)
+		}
+		if !optionalResult && !scalarPayload {
 			return sourceSummary{}
 		}
 	}
@@ -147,6 +156,9 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 			summary.absentOnError = append(summary.absentOnError, index)
 		}
 		if !generic {
+			if scalarPayload && index == 0 && e.returnsZeroOnError(index) {
+				summary.zeroOnError = append(summary.zeroOnError, index)
+			}
 			continue
 		}
 		errorSlot := isErrorType(signature.Results().At(index).Type())
@@ -160,7 +172,7 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 			}
 			if returned.successful && !errorSlot {
 				accepted = append(accepted, value)
-			} else if value.hasConstruction() || !errorSlot && hasErrorResult && value.Kind == sourceZero {
+			} else if value.hasConstruction() || !errorSlot && hasErrorResult && value.hasZeroSource() {
 				// A wrapper can expose a zero on failure by discarding the error.
 				// A boxed error can itself contain an explicit construction.
 				rejected = append(rejected, value)
@@ -177,6 +189,34 @@ func (b *contractBuilder) inferSources(object *types.Func, declaration *ast.Func
 		}
 	}
 	return summary
+}
+
+// Screen concrete scalar factories before doing bounded source inference.
+func containsLiteralZeroReturn(info *types.Info, body *ast.BlockStmt) bool {
+	work := workBudget(maxInferenceWork)
+	for node := range ast.Preorder(body) {
+		if !work.take() {
+			return false
+		}
+		if statement, ok := node.(*ast.ReturnStmt); ok && len(statement.Results) == 2 &&
+			zeroLiteral(info.Types[statement.Results[0]].Value) {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *sourceEvaluator) returnsZeroOnError(index int) bool {
+	failed := false
+	for _, result := range e.returns {
+		if result.mayFail {
+			failed = true
+			if result.values[index].Kind != sourceZero {
+				return false
+			}
+		}
+	}
+	return failed
 }
 
 func (e *sourceEvaluator) optionalAbsentOnError(index int) bool {
@@ -207,6 +247,17 @@ func recordResultSource(results []resultSource, index int, alternatives []valueS
 		results = append(results, resultSource{index, value})
 	}
 	return results, true
+}
+
+func (source valueSource) hasZeroSource() bool {
+	switch source.Kind {
+	case sourceZero:
+		return true
+	case sourceFields, sourceChoice:
+		return slices.ContainsFunc(source.Values, valueSource.hasZeroSource)
+	default:
+		return false
+	}
 }
 
 func (source valueSource) hasConstruction() bool {
@@ -279,6 +330,7 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 			}
 			state = states[0]
 		}
+		e.evaluateCondition(statement.Cond, state, &nilness)
 		condition := nilness.condition(statement.Cond, state.errors)
 		var next []sourceState
 		if condition != isZero {
@@ -372,6 +424,46 @@ func (e *sourceEvaluator) statement(statement ast.Stmt, state sourceState) []sou
 		e.complete = false
 	}
 	return []sourceState{state}
+}
+
+// A comparison produces no tracked payload, but its evaluated operands may
+// construct one. Traverse short-circuit operands with the facts at that edge.
+func (e *sourceEvaluator) evaluateCondition(expression ast.Expr, state sourceState, nilness *nilnessEvaluator) {
+	if !e.complete || !e.work.take() {
+		e.complete = false
+		return
+	}
+	switch expression := ast.Unparen(expression).(type) {
+	case *ast.BinaryExpr:
+		e.evaluateCondition(expression.X, state, nilness)
+		if expression.Op == token.LAND || expression.Op == token.LOR {
+			required := notZero
+			if expression.Op == token.LOR {
+				required = isZero
+			}
+			left := nilness.condition(expression.X, state.errors)
+			if left == opposite(required) {
+				return
+			}
+			right := state.clone()
+			nilness.refine(expression.X, required, right.errors)
+			e.evaluateCondition(expression.Y, right, nilness)
+			for variable, prior := range state.values {
+				written := right.values[variable]
+				if left == required {
+					state.values[variable] = written
+				} else if !reflect.DeepEqual(prior, written) {
+					delete(state.values, variable)
+				}
+			}
+			return
+		}
+		e.evaluateCondition(expression.Y, state, nilness)
+	case *ast.UnaryExpr:
+		e.evaluateCondition(expression.X, state, nilness)
+	default:
+		e.expression(expression, state)
+	}
 }
 
 // Retain the source of a by-value local struct as its direct fields are
@@ -656,6 +748,10 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		return source
 	}
 	switch expression := expression.(type) {
+	case *ast.BinaryExpr:
+		nilness := nilnessEvaluator{builder: e.builder, complete: true, work: &e.work}
+		e.evaluateCondition(expression, state, &nilness)
+		e.complete = e.complete && nilness.complete
 	case *ast.Ident:
 		if variable, ok := expressionObject(e.builder.pass.TypesInfo, expression).(*types.Var); ok {
 			return state.boundValue(variable)
@@ -675,6 +771,7 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		if expression.Op == token.AND {
 			return valueSource{Kind: sourcePointer, Values: []valueSource{e.expression(expression.X, state)}}
 		}
+		e.expression(expression.X, state)
 	case *ast.CompositeLit:
 		info := e.builder.pass.TypesInfo
 		target := info.TypeOf(expression)
@@ -816,7 +913,7 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 	// Argument constructions run even when the callee has no source summary.
 	for _, argument := range call.Args {
 		switch argument := ast.Unparen(argument).(type) {
-		case *ast.CallExpr, *ast.CompositeLit:
+		case *ast.CallExpr, *ast.CompositeLit, *ast.BinaryExpr:
 			e.expression(argument, state)
 		}
 	}
@@ -848,7 +945,9 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 			}
 		}
 	}
-	if fact := e.calledSourceContract(call); fact != nil {
+	fact := e.calledSourceContract(call)
+	defer e.invalidateCallProjections(call, fact, state)
+	if fact != nil {
 		for _, construction := range fact.Constructions {
 			target := calledTypeArgument(e.builder.pass.TypesInfo, call, construction.ConstructionType)
 			if declaredTypeParameter(target, e.signature) != 0 {
@@ -858,6 +957,117 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 		return e.sourceFromResults(call, result, state, fact.Sources)
 	}
 	return valueSource{}
+}
+
+// A field read after a helper cannot rely on the caller's pre-call pointee.
+func (e *sourceEvaluator) invalidateCallProjections(call *ast.CallExpr, fact *functionContract, state sourceState) {
+	info := e.builder.pass.TypesInfo
+	var signature *types.Signature
+	if function, ok := expressionObject(info, call.Fun).(*types.Func); ok {
+		signature = function.Type().(*types.Signature)
+	} else if callee := info.TypeOf(call.Fun); callee != nil {
+		signature, _ = callee.Underlying().(*types.Signature)
+	}
+	if signature == nil {
+		return
+	}
+	for parameter := -1; parameter < signature.Params().Len(); parameter++ {
+		if parameter == -1 && signature.Recv() == nil {
+			continue
+		}
+		effect := fact.effectForParameter(parameter)
+		if effect.Kind == mutationReadOnly {
+			continue
+		}
+		if signature.Variadic() && parameter == signature.Params().Len()-1 && !call.Ellipsis.IsValid() {
+			bound := info.TypeOf(call.Fun).Underlying().(*types.Signature)
+			if first := bound.Params().Len() - 1; first < len(call.Args) {
+				for _, argument := range call.Args[first:] {
+					// The variadic slice may expose any of its packed pointers.
+					e.invalidateProjectedArgument(argument, 0, state)
+				}
+			}
+			continue
+		}
+		argument := callParameter(info, call, parameter)
+		if len(argument.projection) == 0 {
+			e.invalidateProjectedArgument(argument.expression, effect.ZeroField, state)
+		}
+	}
+}
+
+func (e *sourceEvaluator) invalidateProjectedArgument(argument ast.Expr, zeroField int, state sourceState) {
+	variable := e.statusVariable(argument)
+	if variable == nil {
+		return
+	}
+	pointer, ok := variable.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return
+	}
+	shape, ok := pointer.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	source := state.values[variable]
+	updated := e.afterProjectedWrite(source, shape, zeroField)
+	for alias, prior := range state.values {
+		if !e.work.take() {
+			e.complete = false
+			return
+		}
+		if alias == variable || sameProjectedPointer(source, prior) {
+			state.values[alias] = updated
+			continue
+		}
+		if prior.Kind != sourcePointer || !prior.PointerMayAlias || source.Kind == sourcePointer && !source.PointerMayAlias {
+			continue
+		}
+		if other, ok := alias.Type().Underlying().(*types.Pointer); ok && types.Identical(pointer.Elem(), other.Elem()) {
+			state.values[alias] = e.afterProjectedWrite(prior, shape, 0)
+		}
+	}
+}
+
+func sameProjectedPointer(first, second valueSource) bool {
+	if first.Kind == sourceParameter && second.Kind == sourceParameter {
+		return first.Parameter == second.Parameter && slices.Equal(first.Path, second.Path)
+	}
+	return first.Kind == sourcePointer && second.Kind == sourcePointer &&
+		len(first.Values) != 0 && len(second.Values) != 0 && &first.Values[0] == &second.Values[0]
+}
+
+// An unknown write invalidates borrowed projections. Keep any visible zero
+// written before the call as one possible outcome of a later field read.
+func (e *sourceEvaluator) afterProjectedWrite(source valueSource, shape *types.Struct, zeroField int) valueSource {
+	if source.Kind != sourceParameter && source.Kind != sourcePointer {
+		return valueSource{}
+	}
+	definite := zeroField > 0 && zeroField <= shape.NumFields()
+	if !definite && source.Kind != sourcePointer {
+		return valueSource{}
+	}
+	if !e.work.charge(shape.NumFields()) {
+		e.complete = false
+		return valueSource{}
+	}
+	fields := make([]valueSource, shape.NumFields())
+	for index := range fields {
+		field := projectSource(source, []int{index})
+		switch {
+		case definite && index == zeroField-1:
+			// A write does not exempt an explicit conversion as a literal zero would.
+			fields[index] = valueSource{Kind: sourceZero}
+		case definite:
+			fields[index] = field
+		case field.hasZeroSource():
+			fields[index] = combineSources([]valueSource{field, {}})
+		}
+	}
+	return valueSource{
+		Kind: sourcePointer, Values: []valueSource{{Kind: sourceFields, Values: fields}},
+		PointerMayAlias: source.Kind == sourceParameter || source.PointerMayAlias,
+	}
 }
 
 // Keep direct constructions even when projection discards the converted

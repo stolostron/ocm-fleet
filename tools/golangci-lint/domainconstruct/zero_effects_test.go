@@ -84,7 +84,7 @@ func run(mutate func(...any)) {
   var elements [2]string
   inspect(&record, &elements)
   mutate(&record.First)
-  mutate(&elements[1])
+  mutate(&elements[0])
 }`)
 	var record, elements *ssa.Alloc
 	var calls []*ssa.Call
@@ -118,7 +118,7 @@ func run(mutate func(...any)) {
 	}
 	for _, span := range []elementRange{{0, 1}, {0, 2}, {0, 1}, {1, 2}} {
 		want := mutationReadOnly
-		if span.end == 2 {
+		if span.start == 0 {
 			want = mutationUnknown
 		}
 		view := collectionView{storage: address{root: elements}, start: span.start, end: span.end}
@@ -175,4 +175,30 @@ func run(invoke func(...any), mark func(int), flags []bool) {
 	work := workBudget(maxFlowWork)
 	checker.work = &work
 	return checker, raw, invoke
+}
+
+func TestSendingChannelPublishesPayload(t *testing.T) {
+	function := buildFlowFunction(t, `package flow
+func run(outer chan chan int) {
+	data, local := make(chan int, 1), make(chan int, 1)
+	outer <- data
+	data <- 1
+	local <- 1
+}`)
+	checker := newFlowChecker(function)
+	var channels []*ssa.MakeChan
+	for _, instruction := range function.Blocks[0].Instrs {
+		if channel, ok := instruction.(*ssa.MakeChan); ok {
+			channels = append(channels, channel)
+		}
+	}
+	if len(channels) != 2 {
+		t.Fatal("fixture must allocate two local channels")
+	}
+	if !checker.channelMayBeShared(channels[0]) {
+		t.Error("the channel sent to the caller-owned channel was treated as local")
+	}
+	if checker.channelMayBeShared(channels[1]) {
+		t.Error("sending on a local channel was treated as publication")
+	}
 }

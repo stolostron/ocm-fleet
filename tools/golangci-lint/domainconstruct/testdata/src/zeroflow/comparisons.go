@@ -74,3 +74,14 @@ func NewNarrowID(raw int) NarrowID {
 func NarrowingComparison(id NarrowID) bool { return uint8(id) == 0 }
 
 func RepresentationComparison(id NarrowID) bool { return int(id) == 0 } // want "zero check on required zeroflow.NarrowID"
+
+func NamedZeroComparison(id ID) bool {
+	empty := id == "" // want "(?s)rule: domainzero[.]zero-comparison; certainty: known;.*operation: comparison;"
+	return empty
+}
+
+func DirectZeroComparison(id ID) bool {
+	return id == "" // want "(?s)rule: domainzero[.]zero-comparison; certainty: known;.*operation: comparison;"
+}
+
+func DirectNonzeroComparison(id ID) bool { return id == "present" }
