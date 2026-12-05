@@ -117,7 +117,15 @@ A copied struct from a map lookup retains the ownership of the references it
 contains. A fresh outer slice can carry a protected reference in one slot and
 independent storage in another. Track their owners through local assignments
 and branch joins. Stores through a caller's slice are checked against the
-backing storage reached at the store, including after slicing or rebinding.
+backing storage reached at the store, including after naming a field, slicing,
+or rebinding. A branch that selects fresh backing makes an exposure through the
+joined descriptor possible.
+
+A range or spread reads elements up to the view's length. A copy also respects
+the destination's length, and a slice-to-array conversion reads the converted
+prefix. A descriptor handed off to a caller exposes slots up to capacity.
+A definite copy or clear replaces the covered slot bindings. A write to a
+possibly covered slot preserves both outcomes.
 
 A sequential loop can establish a whole row with either a row assignment or
 individual writes to its required fields. For a bounded collection with
@@ -764,7 +772,11 @@ Checking the error makes successful values usable
 without defensive validation, subject to any declared presence guard.
 
 A checked failure can establish a known zero when the concrete scalar
-constructor visibly returns zero on every failure path. A loop-carried error
+constructor visibly returns zero on every failure path. A visible call
+that could overwrite the projected zero through a compatible borrowed pointer
+weakens that evidence. This includes pointers packed into variadic arguments
+and calls evaluated inside a comparison. A write to an independent allocation
+preserves the earlier fact. A loop-carried error
 can describe an earlier iteration. A guard on the current iteration's error
 leaves the earlier status and the invalidity of its return uncertain.
 

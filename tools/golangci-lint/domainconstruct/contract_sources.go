@@ -41,6 +41,7 @@ type valueSource struct {
 	ZeroKind         constant.Kind
 	ConstructionType int // One-based function type parameter of a conversion or literal target.
 	PreservesFields  bool
+	PointerMayAlias  bool // A projected pointee of a borrowed argument.
 }
 
 type sourceLength struct {
@@ -912,7 +913,7 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 	// Argument constructions run even when the callee has no source summary.
 	for _, argument := range call.Args {
 		switch argument := ast.Unparen(argument).(type) {
-		case *ast.CallExpr, *ast.CompositeLit:
+		case *ast.CallExpr, *ast.CompositeLit, *ast.BinaryExpr:
 			e.expression(argument, state)
 		}
 	}
@@ -978,42 +979,70 @@ func (e *sourceEvaluator) invalidateCallProjections(call *ast.CallExpr, fact *fu
 		if effect.Kind == mutationReadOnly {
 			continue
 		}
-		argument := callParameter(info, call, parameter)
-		variable := e.statusVariable(argument.expression)
-		if variable == nil || len(argument.projection) != 0 {
-			continue
-		}
-		pointer, ok := variable.Type().Underlying().(*types.Pointer)
-		if !ok {
-			continue
-		}
-		shape, ok := pointer.Elem().Underlying().(*types.Struct)
-		if !ok {
-			continue
-		}
-		source := state.values[variable]
-		if source.Kind != sourceParameter && source.Kind != sourcePointer {
-			continue
-		}
-		updated := e.afterProjectedWrite(source, shape, effect.ZeroField)
-		state.values[variable] = updated
-		// Only identical parameter origins prove that a copied descriptor
-		// reaches the same pointee at this call.
-		for alias, prior := range state.values {
-			sameParameter := source.Kind == sourceParameter && prior.Kind == sourceParameter &&
-				prior.Parameter == source.Parameter && slices.Equal(prior.Path, source.Path)
-			samePointer := source.Kind == sourcePointer && prior.Kind == sourcePointer &&
-				len(source.Values) != 0 && len(prior.Values) != 0 && &source.Values[0] == &prior.Values[0]
-			if sameParameter || samePointer {
-				state.values[alias] = updated
+		if signature.Variadic() && parameter == signature.Params().Len()-1 && !call.Ellipsis.IsValid() {
+			bound := info.TypeOf(call.Fun).Underlying().(*types.Signature)
+			if first := bound.Params().Len() - 1; first < len(call.Args) {
+				for _, argument := range call.Args[first:] {
+					// The variadic slice may expose any of its packed pointers.
+					e.invalidateProjectedArgument(argument, 0, state)
+				}
 			}
+			continue
+		}
+		argument := callParameter(info, call, parameter)
+		if len(argument.projection) == 0 {
+			e.invalidateProjectedArgument(argument.expression, effect.ZeroField, state)
 		}
 	}
+}
+
+func (e *sourceEvaluator) invalidateProjectedArgument(argument ast.Expr, zeroField int, state sourceState) {
+	variable := e.statusVariable(argument)
+	if variable == nil {
+		return
+	}
+	pointer, ok := variable.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return
+	}
+	shape, ok := pointer.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	source := state.values[variable]
+	updated := e.afterProjectedWrite(source, shape, zeroField)
+	for alias, prior := range state.values {
+		if !e.work.take() {
+			e.complete = false
+			return
+		}
+		if alias == variable || sameProjectedPointer(source, prior) {
+			state.values[alias] = updated
+			continue
+		}
+		if prior.Kind != sourcePointer || !prior.PointerMayAlias || source.Kind == sourcePointer && !source.PointerMayAlias {
+			continue
+		}
+		if other, ok := alias.Type().Underlying().(*types.Pointer); ok && types.Identical(pointer.Elem(), other.Elem()) {
+			state.values[alias] = e.afterProjectedWrite(prior, shape, 0)
+		}
+	}
+}
+
+func sameProjectedPointer(first, second valueSource) bool {
+	if first.Kind == sourceParameter && second.Kind == sourceParameter {
+		return first.Parameter == second.Parameter && slices.Equal(first.Path, second.Path)
+	}
+	return first.Kind == sourcePointer && second.Kind == sourcePointer &&
+		len(first.Values) != 0 && len(second.Values) != 0 && &first.Values[0] == &second.Values[0]
 }
 
 // An unknown write invalidates borrowed projections. Keep any visible zero
 // written before the call as one possible outcome of a later field read.
 func (e *sourceEvaluator) afterProjectedWrite(source valueSource, shape *types.Struct, zeroField int) valueSource {
+	if source.Kind != sourceParameter && source.Kind != sourcePointer {
+		return valueSource{}
+	}
 	definite := zeroField > 0 && zeroField <= shape.NumFields()
 	if !definite && source.Kind != sourcePointer {
 		return valueSource{}
@@ -1035,7 +1064,10 @@ func (e *sourceEvaluator) afterProjectedWrite(source valueSource, shape *types.S
 			fields[index] = combineSources([]valueSource{field, {}})
 		}
 	}
-	return valueSource{Kind: sourcePointer, Values: []valueSource{{Kind: sourceFields, Values: fields}}}
+	return valueSource{
+		Kind: sourcePointer, Values: []valueSource{{Kind: sourceFields, Values: fields}},
+		PointerMayAlias: source.Kind == sourceParameter || source.PointerMayAlias,
+	}
 }
 
 // Keep direct constructions even when projection discards the converted

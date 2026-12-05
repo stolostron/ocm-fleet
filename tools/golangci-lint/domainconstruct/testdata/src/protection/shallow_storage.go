@@ -262,7 +262,7 @@ func StoreAfterConditionalParameterRebind(record ShallowRecord, out [][]int, det
 		out = make([][]int, 1)
 	}
 	dst := out[:1]
-	dst[0] = record.view.Items // want "do not expose mutable contents of protection.ShallowRecord"
+	dst[0] = record.view.Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: assignment"
 }
 
 //domain:constructors NewShallowRegistry
