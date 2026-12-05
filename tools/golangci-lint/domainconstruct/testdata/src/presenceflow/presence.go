@@ -234,22 +234,22 @@ func MissingNamedResult() (id ID, ok bool) { return }
 
 //domain:presence
 func InvalidPresent() (ID, bool) {
-	return "", true // want "(?s)rule: domainzero[.]invalid-zero.*operation: return"
+	return "", true // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return"
 }
 
 //domain:presence
 func InvalidSuccess() (ID, bool, error) {
-	return "", true, nil // want "(?s)rule: domainzero[.]invalid-zero.*operation: return"
+	return "", true, nil // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return"
 }
 
 //domain:presence
 func UnknownPresence(found bool) (ID, bool) {
-	return "", found // want "(?s)rule: domainzero[.]invalid-zero.*operation: return"
+	return "", found // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: return"
 }
 
 //domain:presence
 func UnknownError(err error) (ID, bool, error) {
-	return "", true, err // want "(?s)rule: domainzero[.]invalid-zero.*operation: return"
+	return "", true, err // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: return"
 }
 
 //domain:presence

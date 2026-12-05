@@ -45,14 +45,14 @@ func UnsafeSliceDataWrite() (ID, error) {
 }
 
 func UnsafeCastDoesNotProveErrorResult() (ID, error) {
-	return "", failureFromUnsafeNil() // want "return produces an empty zeroflow.ID"
+	return "", failureFromUnsafeNil() // want "return may produce an empty zeroflow.ID"
 }
 
 func TypedWriteAfterUnsafeUse() (ID, error) {
 	errs := []error{errors.New("failure")}
 	_ = unsafe.Pointer(&errs[0])
 	clearErrorSlice(errs)
-	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs...) // want "return may produce an empty zeroflow.ID"
 }
 
 func TypedUseAfterUnsafeConversion() {

@@ -576,6 +576,11 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 		if origin := c.projectedReference(value.X, []int{value.Field}, make(map[valueVisit]bool), nil); origin != nil {
 			return c.collectionOfIn(origin, context)
 		}
+		if slice, ok := collectionOperandShape(value.Type()).(*types.Slice); ok {
+			if storage, ok := c.parameterFieldStorage(value); ok {
+				return collectionView{storage: storage, element: slice.Elem(), end: -1, capacity: capacityBounds{max: -1}, value: value}, true
+			}
+		}
 	case *ssa.UnOp:
 		if value.Op == token.MUL {
 			if array, ok := value.Type().Underlying().(*types.Array); ok {
@@ -594,8 +599,11 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 				if origin := c.exactStoredReference(location, instructionPoint(value)); origin != nil {
 					return c.collectionOfIn(origin, context)
 				}
-				if _, global := directGlobalSlot(value.X); global {
-					if slice, ok := value.Type().Underlying().(*types.Slice); ok {
+				if slice, ok := value.Type().Underlying().(*types.Slice); ok {
+					if storage, ok := c.loadedParameterField(value, location); ok {
+						return collectionView{storage: storage, element: slice.Elem(), end: -1, capacity: capacityBounds{max: -1}, value: value}, true
+					}
+					if _, global := directGlobalSlot(value.X); global {
 						return collectionView{storage: location, element: slice.Elem(), end: -1, capacity: capacityBounds{max: -1}, value: value}, true
 					}
 				}
@@ -609,6 +617,53 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 		}
 	}
 	return collectionView{}, false
+}
+
+// A slice descriptor in an incoming value retains its backing even when
+// SSA emits separate field reads for len and copy. Keep the field path so
+// writes through one read can be found when the collection is used via another.
+func (c *zeroChecker) parameterFieldStorage(value *ssa.Field) (address, bool) {
+	if !c.work.take() {
+		return address{}, false
+	}
+	switch base := value.X.(type) {
+	case *ssa.Parameter:
+		return address{root: base, path: []int{value.Field}}, true
+	case *ssa.Field:
+		if storage, ok := c.parameterFieldStorage(base); ok {
+			storage.path = append(storage.path, value.Field)
+			return storage, true
+		}
+	}
+	return address{}, false
+}
+
+// SSA can keep a by-value parameter in a local slot to address its fields.
+func (c *zeroChecker) loadedParameterField(load *ssa.UnOp, location address) (address, bool) {
+	allocation, local := location.root.(*ssa.Alloc)
+	if !local || allocation.Heap || len(location.path) == 0 || allocation.Referrers() == nil {
+		return address{}, false
+	}
+	end := instructionPoint(load)
+	for _, reference := range *allocation.Referrers() {
+		if !c.work.take() {
+			return address{}, false
+		}
+		store, ok := reference.(*ssa.Store)
+		if !ok || store.Addr != allocation {
+			continue
+		}
+		parameter, ok := store.Val.(*ssa.Parameter)
+		if !ok || !store.Block().Dominates(end.block) {
+			continue
+		}
+		start := instructionPoint(store)
+		start.index++
+		if c.storageUnchanged(location, start, end, make(map[*ssa.BasicBlock]bool)) && !c.work.exhausted() {
+			return address{root: parameter, path: location.path}, true
+		}
+	}
+	return address{}, false
 }
 
 // Collection views need one backing layout. A conversion can be legal for
@@ -1152,7 +1207,7 @@ func copyCoversView(destination, source, view collectionView) bool {
 		return false
 	}
 	length, ok := destination.length.(*ssa.Call)
-	if !ok || len(length.Call.Args) != 1 || length.Call.Args[0] != source.value {
+	if !ok || len(length.Call.Args) != 1 || !sameSliceValue(length.Call.Args[0], source.value) {
 		return false
 	}
 	builtin, ok := length.Call.Value.(*ssa.Builtin)

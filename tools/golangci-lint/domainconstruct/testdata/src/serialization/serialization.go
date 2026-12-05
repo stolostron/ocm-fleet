@@ -33,7 +33,7 @@ func Boundaries(id encodingvalues.ID, bad encodingvalues.Unsupported, zero encod
 	json.Marshal(Envelope{ID: id})
 	json.Marshal(map[string]encodingvalues.ID{"id": id})
 	json.Marshal(encodingvalues.Snapshot{})
-	json.Marshal(bad) // want "does not declare json serialization"
+	json.Marshal(bad) // want "(?s)rule: domainserialization[.]unsupported-codec; certainty: known; reason: codec-not-declared.*operation: encode"
 	json.MarshalIndent(UnsafeEnvelope{}, "", "  ") // want "Items.*does not declare json serialization"
 	json.Marshal(zero) // want "does not declare json serialization"
 	json.NewEncoder(writer).Encode(any(bad)) // want "does not declare json serialization"
@@ -127,7 +127,7 @@ func BoxedJSONFields(bad encodingvalues.Unsupported, count int) {
 
 func DecodeNestedCollection(data []byte) {
 	var target struct{ Items []struct{ ID encodingvalues.Unsupported } }
-	json.Unmarshal(data, &target) // want "at path Items.ID: .*does not declare json serialization"
+	json.Unmarshal(data, &target) // want "(?s)rule: domainserialization[.]unsupported-codec; certainty: known; reason: codec-not-declared.*operation: decode;.*path: \"Items[.]ID\""
 }
 
 func EncodeDistinctBoxedFields(bad encodingvalues.Unsupported) {

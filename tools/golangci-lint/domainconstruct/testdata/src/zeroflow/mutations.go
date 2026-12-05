@@ -775,3 +775,24 @@ func MutationPreservesClearedSource(mutate func([]ID), valid ID) {
 	mutate(ids)    // want "(?s)rule: domainzero[.]invalid-zero; certainty: known; reason: cleared-element"
 	AcceptIDs(ids) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible; reason: cleared-element"
 }
+
+func ReadClearedFieldAfterReachingCallback(edit func(*ID), valid ID) struct{ Name ID } {
+	record := struct{ Name ID }{valid}
+	record.Name = ""
+	edit(&record.Name) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known; reason: zero-value.*operation: argument;"
+	return record // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible; reason: zero-value.*operation: return;.*path: \"Name\""
+}
+
+func ReadClearedFieldAfterUnrelatedCallback(edit func(*ID), valid ID) struct{ Name ID } {
+	record := struct{ Name ID }{valid}
+	record.Name = ""
+	other := valid
+	edit(&other)
+	return record // want "(?s)rule: domainzero[.]invalid-zero; certainty: known; reason: zero-value.*operation: return;.*path: \"Name\""
+}
+
+func ReadValidFieldAfterReachingCallback(edit func(*ID), valid ID) struct{ Name ID } {
+	record := struct{ Name ID }{valid}
+	edit(&record.Name)
+	return record
+}

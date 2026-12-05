@@ -33,7 +33,7 @@ type payload struct{ ID ID }
 func SparseJoin(err error) (payload, error) {
 	statuses := make([]error, 256)
 	%s
-	return payload{}, errors.Join(statuses...) // want "return contains an empty returnwork.ID at path ID"
+	return payload{}, errors.Join(statuses...) // want "return may contain an empty returnwork.ID at path ID"
 }
 
 func KnownNonNilJoin() (payload, error) {
@@ -72,7 +72,7 @@ func TestReturnPayloadAfterStatusConsumesBudget(t *testing.T) {
 		findings = append(findings, finding)
 	}
 	c.checkResults(returned.Results, point, context, returned.Pos())
-	if len(findings) != 1 || !strings.Contains(findings[0].Message, "return produces an empty flow.ID") {
+	if len(findings) != 1 || !strings.Contains(findings[0].Message, "return may produce an empty flow.ID") {
 		t.Fatalf("findings after the status proof = %+v, want the boxed zero payload", findings)
 	}
 	if work.exhausted() {

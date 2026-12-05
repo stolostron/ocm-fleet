@@ -99,7 +99,7 @@ func errorAfterStringToSlice[T ~string]() error {
 }
 
 func ReturnAfterStringToSlice() (ID, error) {
-	return "", errorAfterStringToSlice[string]() // want "return produces an empty zeroflow.ID"
+	return "", errorAfterStringToSlice[string]() // want "return may produce an empty zeroflow.ID"
 }
 
 func errorAfterConversionToSlice[T ~[]byte]() error {
@@ -111,7 +111,7 @@ func errorAfterConversionToSlice[T ~[]byte]() error {
 }
 
 func ReturnAfterConversionToSlice() (ID, error) {
-	return "", errorAfterConversionToSlice[[]byte]() // want "return produces an empty zeroflow.ID"
+	return "", errorAfterConversionToSlice[[]byte]() // want "return may produce an empty zeroflow.ID"
 }
 
 func errorAfterConversionOfNilSlice[T ~[]byte]() error {
@@ -134,7 +134,7 @@ func errorAfterStringOrSlice[T ~string | ~[]byte](value T) error {
 }
 
 func ReturnAfterStringOrSlice() (ID, error) {
-	return "", errorAfterStringOrSlice([]byte(nil)) // want "return produces an empty zeroflow.ID"
+	return "", errorAfterStringOrSlice([]byte(nil)) // want "return may produce an empty zeroflow.ID"
 }
 
 func CopyFromUncheckedAllocation(valid ID, fail bool) []ID {
