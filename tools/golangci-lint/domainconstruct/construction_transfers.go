@@ -226,8 +226,7 @@ func (c *checker) checkSend(statement *ast.SendStmt, ancestors []ast.Node) {
 func (c *checker) checkStoreExposure(target, value ast.Expr, ancestors []ast.Node) {
 	info := c.pass.TypesInfo
 	root := storageRootVariable(info, target)
-	if packageVariable(root) || root != nil && storeUsesReference(info, target) &&
-		(c.storageAliases[root].borrowed || c.isParameter(root, ancestors)) {
+	if packageVariable(root) || c.storageAliases[root].borrowed && storeUsesReference(info, target) {
 		c.checkEscapingStorage(value, ancestors, "assignment")
 	}
 }
@@ -262,22 +261,6 @@ func storeUsesReference(info *types.Info, target ast.Expr) bool {
 			return false
 		}
 	}
-}
-
-func (c *checker) isParameter(variable *types.Var, ancestors []ast.Node) bool {
-	for _, node := range slices.Backward(ancestors) {
-		if signature := functionSignature(c.pass.TypesInfo, node); signature != nil {
-			if signature.Recv() == variable {
-				return true
-			}
-			for parameter := range signature.Params().Variables() {
-				if parameter == variable {
-					return true
-				}
-			}
-		}
-	}
-	return false
 }
 
 func (c *checker) checkLiteralTransfers(literal *ast.CompositeLit, ancestors []ast.Node) {

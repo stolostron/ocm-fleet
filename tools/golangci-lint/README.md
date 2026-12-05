@@ -108,6 +108,17 @@ ranges over aliases, assigns `target, found = name, true` on a successful
 lookup, and checks `found` before returning `target`. The loop may run zero
 times. The local guard establishes exactly the fact the return needs.
 
+A copied struct from a map lookup retains the ownership of the references it
+contains. A fresh outer slice can carry a protected reference in one slot and
+independent storage in another. Track their owners through local assignments
+and branch joins. Stores through a caller's slice are checked against the
+backing storage reached at the store, including after slicing or rebinding.
+
+A sequential loop can establish a whole row with either a row assignment or
+individual writes to its required fields. For a bounded collection with
+partial field writes, the diagnostic follows the field whose initialization
+remains unproven.
+
 Ownership checks cover deferred arguments as evaluated at registration and
 visible protected writes in a deferred closure body. A captured descriptor
 rebound after registration can reach different storage at function exit.

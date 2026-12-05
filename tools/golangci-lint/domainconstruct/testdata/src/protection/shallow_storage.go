@@ -219,3 +219,99 @@ func ReplaceOneAssertedArraySlot(record ShallowRecord) {
 	items[0][0] = 7
 	items[1][0] = 7 // want "modify protection.ShallowRecord"
 }
+
+func RepackThroughLocalSlice(record ShallowRecord) {
+	view := record.box.(shallowLayers)
+	rows := [][]int{view.Rows[0], {1}}
+	view.Rows = rows
+	view.Rows[0][0] = 7 // want "modify protection.ShallowRecord"
+	view.Rows[1][0] = 7
+}
+
+func RepackThroughFreshLocalSlice(record ShallowRecord) {
+	view := record.box.(shallowLayers)
+	rows := [][]int{{1}}
+	view.Rows = rows
+	view.Rows[0][0] = 7
+}
+
+func JoinRepackedSlots(record ShallowRecord, detach bool) {
+	view := record.box.(shallowLayers)
+	view.Rows = [][]int{view.Rows[0], {1}}
+	if detach {
+		view.Rows[0] = []int{2}
+	}
+	view.Rows[1][0] = 7
+	view.Rows[0][0] = 7 // want "modify protection.ShallowRecord"
+}
+
+func StoreThroughReboundParameter(record ShallowRecord, out [][]int) {
+	out = make([][]int, 1)
+	dst := out
+	dst[0] = record.view.Items
+	out[0] = record.view.Items
+}
+
+func StoreThroughParameterView(record ShallowRecord, out [][]int) {
+	dst := out[:1]
+	dst[0] = record.view.Items // want "do not expose mutable contents of protection.ShallowRecord"
+}
+
+func StoreAfterConditionalParameterRebind(record ShallowRecord, out [][]int, detach bool) {
+	if detach {
+		out = make([][]int, 1)
+	}
+	dst := out[:1]
+	dst[0] = record.view.Items // want "do not expose mutable contents of protection.ShallowRecord"
+}
+
+//domain:constructors NewShallowRegistry
+type ShallowRegistry struct { // want ShallowRegistry:"requires constructors"
+	entries map[int]shallowView
+}
+
+func NewShallowRegistry(entries map[int]shallowView) ShallowRegistry {
+	return ShallowRegistry{entries: entries}
+}
+
+func WriteCheckedMapLookup(registry ShallowRegistry, key int) {
+	if row, ok := registry.entries[key]; ok {
+		row.Items[0] = 7 // want "modify protection.ShallowRegistry"
+	}
+}
+
+func WriteDetachedCheckedMapLookup(registry ShallowRegistry, key int) {
+	if row, ok := registry.entries[key]; ok {
+		row.Items = []int{1}
+		row.Items[0] = 7
+	}
+}
+
+func ReplaceRepackedSlotThroughAlias(record ShallowRecord) {
+	view := record.box.(shallowLayers)
+	rows := [][]int{view.Rows[0], {1}}
+	view.Rows = rows
+	rows[0] = []int{2}
+	view.Rows[0][0] = 7
+	rows[1] = record.view.Items
+	view.Rows[1][0] = 7 // want "modify protection.ShallowRecord"
+}
+
+func ClearRepackedBacking(record ShallowRecord) {
+	view := record.box.(shallowLayers)
+	rows := [][]int{view.Rows[0]}
+	view.Rows = rows
+	clear(rows)
+	if first := view.Rows[0]; len(first) != 0 {
+		first[0] = 7
+	}
+}
+
+func ReplaceParallelRepackedSlots(record ShallowRecord) {
+	view := record.box.(shallowLayers)
+	rows := [][]int{view.Rows[0], view.Rows[0]}
+	view.Rows = rows
+	rows[0], rows[1] = []int{1}, []int{2}
+	view.Rows[0][0] = 7
+	view.Rows[1][0] = 7
+}

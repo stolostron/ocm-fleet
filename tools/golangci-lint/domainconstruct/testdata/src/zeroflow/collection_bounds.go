@@ -596,3 +596,31 @@ func DropOnlyReferenceWithPartialClear(valid ID, raw string, opaque func([]*stri
 	}
 	return valid
 }
+
+func ReturnCompletelyFilledRows(valid ID, length int) []projectionTestRow {
+	rows := make([]projectionTestRow, length)
+	for index := range rows {
+		rows[index].Value = valid
+		rows[index].Sibling = valid
+	}
+	return rows
+}
+
+func ReturnRowsWithSkippedField(valid ID, skip bool) []projectionTestRow {
+	rows := make([]projectionTestRow, 2)
+	for index := range rows {
+		rows[index].Value = valid
+		if !skip {
+			rows[index].Sibling = valid
+		}
+	}
+	return rows // want "return may contain an empty zeroflow.ID at path \\[0\\].Sibling"
+}
+
+func ReturnRowsWithPrefilledField(valid ID) []projectionTestRow {
+	rows := []projectionTestRow{{Sibling: valid}, {Sibling: valid}}
+	for index := range rows {
+		rows[index].Value = valid
+	}
+	return rows
+}

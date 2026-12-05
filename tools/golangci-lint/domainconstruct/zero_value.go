@@ -963,7 +963,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 			if view, known := c.collectionOf(location.root); known && sameStorage(view.storage, address{root: location.root}) {
 				view.start = int64(location.path[0])
 				view.end = view.start + 1
-				if filled, _ := c.filledByLoop(view, location.path[1:], t, predecessor, point.block, use, context.use, values); filled {
+				if fill := c.filledByLoop(view, location.path[1:], t, predecessor, point.block, use, context.use, values); fill.complete {
 					alternatives.add(nil)
 					continue
 				}
