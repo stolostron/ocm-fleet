@@ -43,10 +43,14 @@ func (c *checker) repackedSource(value ast.Expr, ancestors []ast.Node) (*repacke
 		binding := c.storageAliases[variable]
 		return binding.repacked, binding.owner
 	case *ast.SelectorExpr, *ast.IndexExpr:
-		if variable, member := c.copiedMemberAssignment(value); variable != nil {
-			if copy := c.storageAliases[variable].copied; copy != nil {
-				return copy.repacked[member], copy.memberOwner(member)
-			}
+		if binding, found := c.projectedCopiedMember(value); found {
+			return binding.repacked, binding.owner
+		}
+	case *ast.StarExpr:
+		targets := c.descriptorBinding(value.X).descriptors
+		if targets != nil && len(targets.targets) == 1 && !targets.mayPointElsewhere {
+			binding := c.descriptorStorage(targets.targets[0])
+			return binding.repacked, binding.owner
 		}
 	case *ast.SliceExpr:
 		base, owner := c.repackedSource(value.X, ancestors)
@@ -134,44 +138,108 @@ func (c *checker) sliceBound(expression ast.Expr, fallback int64) int64 {
 	return unknownSliceBound
 }
 
-// A selected slot follows only the reference stored in it. A handoff of a
-// descriptor can reach the backing slots up to capacity.
+// An element operation uses the available length, optionally truncated to a
+// fixed prefix. Handing off the slice descriptor reaches up to its capacity.
+func (c *checker) sliceElementsOwner(value ast.Expr, count int64, oneElement bool, ancestors []ast.Node) ownership {
+	if count == 0 || c.emptyTransferOperand(value) {
+		return ownership{}
+	}
+	if slice, owner := c.repackedSource(value, ancestors); slice != nil {
+		if owner.policy != nil && !c.approved(owner.policy, ancestors) {
+			return owner
+		}
+		return c.repackedOwner(slice, sliceRead{count: count, oneElement: oneElement}, ancestors)
+	}
+	return c.unapprovedOwner(c.storageReferenceExpression(value), ancestors)
+}
+
 func (c *checker) repackedAccessOwner(slice *repackedSlice, index *ast.IndexExpr, ancestors []ast.Node) ownership {
+	if index == nil {
+		return c.repackedOwner(slice, sliceRead{count: unknownSliceBound, capacity: true}, ancestors)
+	}
+	offset, fixed := c.fixedStorageIndex(index)
+	if !fixed {
+		return c.repackedOwner(slice, sliceRead{count: unknownSliceBound, oneElement: true}, ancestors)
+	}
+	return c.repackedOwner(slice, sliceRead{offset: offset, count: 1}, ancestors)
+}
+
+type sliceRead struct {
+	offset     int64
+	count      int64
+	capacity   bool
+	oneElement bool
+}
+
+func (c *checker) repackedOwner(slice *repackedSlice, read sliceRead, ancestors []ast.Node) ownership {
 	var result ownership
-	for i, view := range slice.views {
-		var owner ownership
-		if index != nil {
-			if offset, fixed := c.fixedStorageIndex(index); fixed {
-				owner = view.slots[view.low+offset]
-			}
-		}
-		if index == nil || c.sliceBound(index.Index, unknownSliceBound) == unknownSliceBound {
-			limit := view.limit
-			if index != nil {
-				limit = view.end
-			}
-			first := int64(0)
-			for slot, candidate := range view.slots {
-				if slot >= view.low && (limit == unknownSliceBound || slot < limit) &&
-					!c.approved(candidate.policy, ancestors) &&
-					(owner.policy == nil || owner.possible && !candidate.possible || owner.possible == candidate.possible && slot < first) {
-					first, owner = slot, candidate
-				}
-			}
-			if index != nil && owner.policy != nil {
-				owner.possible = true
-			}
-		}
-		if owner.policy != nil && c.approved(owner.policy, ancestors) {
-			owner = ownership{}
-		}
-		if i == 0 && !slice.missing {
+	for index, view := range slice.views {
+		owner := c.sliceViewOwner(view, read, ancestors)
+		if index == 0 && !slice.missing {
 			result = owner
 		} else {
 			result = c.joinOwnership(result, owner, ancestors)
 		}
 	}
 	return result
+}
+
+func (c *checker) sliceViewOwner(view storageSliceView, read sliceRead, ancestors []ast.Node) ownership {
+	start := view.low + read.offset
+	end := view.limit
+	lengthKnown := read.capacity || view.end != unknownSliceBound
+	if !read.capacity && lengthKnown {
+		end = view.end
+	}
+	if read.count != unknownSliceBound {
+		end = minEnd(end, start+read.count)
+	}
+	var owner ownership
+	var first, definitelyOwned int64
+	for slot, candidate := range view.slots {
+		if slot < start || end != unknownSliceBound && slot >= end || c.approved(candidate.policy, ancestors) {
+			continue
+		}
+		if !candidate.possible {
+			definitelyOwned++
+		}
+		if owner.policy == nil || owner.possible && !candidate.possible || owner.possible == candidate.possible && slot < first {
+			first, owner = slot, candidate
+		}
+	}
+	if owner.policy != nil && (!lengthKnown || read.oneElement && (end == unknownSliceBound || definitelyOwned < end-start)) {
+		owner.possible = true
+	}
+	return owner
+}
+
+// The largest known length is sufficient to bound the source prefix of copy.
+// If the destination is untracked, an explicit fixed reslice still has a
+// known length.
+func (c *checker) sliceLength(expression ast.Expr) int64 {
+	switch value := c.withoutStorageWrappers(expression).(type) {
+	case *ast.SliceExpr:
+		if high := c.sliceBound(value.High, unknownSliceBound); high != unknownSliceBound {
+			if low := c.sliceBound(value.Low, 0); low != unknownSliceBound {
+				return high - low
+			}
+		}
+	case *ast.CallExpr:
+		if builtin, ok := expressionObject(c.pass.TypesInfo, value.Fun).(*types.Builtin); ok && builtin.Name() == "make" && len(value.Args) >= 2 {
+			return c.sliceBound(value.Args[1], unknownSliceBound)
+		}
+	}
+	if slice, _ := c.repackedSource(expression, nil); slice != nil && !slice.missing {
+		var length int64
+		for _, view := range slice.views {
+			if view.end == unknownSliceBound {
+				return unknownSliceBound
+			}
+			length = max(length, view.end-view.low)
+		}
+		return length
+	}
+	return unknownSliceBound
 }
 
 func (c *checker) mergeRepackedSlices(first, second *repackedSlice, ancestors []ast.Node, joined *sliceJoins) *repackedSlice {
@@ -236,108 +304,4 @@ func (c *checker) joinSliceSlots(first, second map[int64]ownership, ancestors []
 		}
 	}
 	return merged
-}
-
-// A store through a selected descriptor writes through every reaching choice
-// of that descriptor. Other aliases only get a definite replacement if every
-// choice of the destination reaches the same slot in their backing storage.
-func (c *checker) replaceRepackedSlot(slice *repackedSlice, index int64, owner ownership, ancestors []ast.Node) {
-	replacements := make(map[*repackedSlice]*repackedSlice)
-	replace := func(candidate *repackedSlice) *repackedSlice {
-		if candidate == nil {
-			return nil
-		}
-		if replacement, ok := replacements[candidate]; ok {
-			return replacement
-		}
-		replacement := c.sliceAfterStore(candidate, slice, index, owner, ancestors)
-		replacements[candidate] = replacement
-		return replacement
-	}
-	for variable, original := range c.storageAliases {
-		binding := original
-		binding.repacked = replace(binding.repacked)
-		if binding.copied != nil {
-			for member, candidate := range binding.copied.repacked {
-				if updated := replace(candidate); updated != candidate {
-					binding.copied = binding.copied.withRepackedMember(member, updated, binding.copied.memberOwner(member))
-				}
-			}
-		}
-		if binding != original {
-			c.setStorageBinding(variable, binding)
-		}
-	}
-}
-
-func (c *checker) sliceAfterStore(candidate, destination *repackedSlice, index int64, owner ownership, ancestors []ast.Node) *repackedSlice {
-	var result *repackedSlice
-	for i, view := range candidate.views {
-		var updated map[int64]ownership
-		record := func(slot int64) {
-			hits := 0
-			for _, target := range destination.views {
-				if view.origin == target.origin && target.writesSlot(index, slot) {
-					hits++
-				}
-			}
-			if candidate == destination {
-				hits = 0
-				if view.writesSlot(index, slot) {
-					hits = len(destination.views)
-				}
-			}
-			if hits == 0 {
-				return
-			}
-			replacement := owner
-			if hits < len(destination.views) || destination.missing && candidate != destination {
-				replacement = c.joinOwnership(view.slots[slot], owner, ancestors)
-			}
-			previous := view.slots
-			if updated != nil {
-				previous = updated
-			}
-			if previous[slot] == replacement {
-				return
-			}
-			if updated == nil {
-				updated = make(map[int64]ownership, len(view.slots)+1)
-				maps.Copy(updated, view.slots)
-			}
-			if replacement.policy == nil {
-				delete(updated, slot)
-			} else {
-				updated[slot] = replacement
-			}
-		}
-		if index == wholeStorageCopy {
-			for slot := range view.slots {
-				record(slot)
-			}
-		} else {
-			for _, target := range destination.views {
-				if target.origin == view.origin {
-					record(target.low + index)
-				}
-			}
-		}
-		if updated != nil {
-			if result == nil {
-				result = &repackedSlice{views: slices.Clone(candidate.views), missing: candidate.missing}
-			}
-			result.views[i].slots = updated
-		}
-	}
-	if result == nil {
-		return candidate
-	}
-	return result
-}
-
-func (s storageSliceSpan) writesSlot(index, slot int64) bool {
-	if index == wholeStorageCopy {
-		return slot >= s.low && s.end != unknownSliceBound && slot < s.end
-	}
-	return slot == s.low+index
 }

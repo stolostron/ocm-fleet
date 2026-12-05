@@ -225,11 +225,13 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 			owner = ownership{policy: p}
 		}
 	}
-	array, copiesElements := target.Underlying().(*types.Array)
-	if nonemptyArrayPointer(target) || copiesElements && array.Len() != 0 {
-		if _, slice := operandUnderlying(source).(*types.Slice); slice {
-			if candidate := c.unapprovedOwner(call.Args[0], ancestors); candidate.policy != nil &&
-				(!copiesElements || containsMutableStorage(array.Elem(), make(map[types.Type]bool))) {
+	if _, slice := operandUnderlying(source).(*types.Slice); slice {
+		prefix := arrayPointerLength(target)
+		if array, ok := target.Underlying().(*types.Array); ok && referenceBearingValue(array.Elem()) {
+			prefix = array.Len()
+		}
+		if prefix > 0 {
+			if candidate := c.sliceElementsOwner(call.Args[0], prefix, false, ancestors); candidate.policy != nil {
 				owner = candidate
 			}
 		}
@@ -247,7 +249,7 @@ func (c *checker) checkAssignment(target ast.Expr, ancestors []ast.Node) bool {
 	case *ast.Ident:
 		return true
 	case *ast.StarExpr:
-		if binding := c.descriptorBinding(target.X); (binding.member != nil || binding.descriptors != nil) &&
+		if binding := c.descriptorBinding(target.X); binding.descriptors != nil &&
 			(binding.owner.policy == nil || c.approved(binding.owner.policy, ancestors)) {
 			return true // This rebinds the local descriptor.
 		}
@@ -326,7 +328,20 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 				return c.bindingOwner(binding, ancestors)
 			}
 			if addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget) {
-				return c.copiedStorageOwner(binding.copied, c.copiedMember(binding.copied.shape, member), ancestors)
+				switch member := member.(type) {
+				case *ast.SelectorExpr:
+					index := c.pass.TypesInfo.Selections[member].Index()[0]
+					return c.bindingOwner(binding.copied.member(int64(index)), ancestors)
+				case *ast.IndexExpr:
+					if index, fixed := c.fixedStorageIndex(member); fixed {
+						return c.bindingOwner(binding.copied.member(index), ancestors)
+					}
+					owner := c.copiedStorageOwner(binding.copied, ancestors)
+					owner.possible = owner.policy != nil
+					return owner
+				default:
+					return c.copiedStorageOwner(binding.copied, ancestors)
+				}
 			}
 		}
 	case *ast.CallExpr:
@@ -360,6 +375,12 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 				}
 				owner = owner.Underlying().(*types.Struct).Field(index).Type()
 			}
+			if binding, found := c.projectedCopiedMember(expr); found {
+				if addressTarget != nil && !storeUsesReference(c.pass.TypesInfo, addressTarget) {
+					return ownership{}
+				}
+				return c.bindingOwner(binding, ancestors)
+			}
 			return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 		}
 	case *ast.IndexExpr:
@@ -378,6 +399,12 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 				return ownership{} // Replacing an outer slot leaves the pointee alone.
 			}
 			return c.repackedAccessOwner(slice, expr, ancestors)
+		}
+		if binding, found := c.projectedCopiedMember(expr); found {
+			if addressTarget != nil && !storeUsesReference(c.pass.TypesInfo, addressTarget) {
+				return ownership{}
+			}
+			return c.bindingOwner(binding, ancestors)
 		}
 		return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 	case *ast.StarExpr:
