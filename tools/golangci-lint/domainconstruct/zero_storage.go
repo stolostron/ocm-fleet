@@ -152,7 +152,11 @@ func (c *zeroChecker) indexPublication(value ssa.Value, instruction ssa.Instruct
 				}
 			}
 		}
-	} else if location, known := addressOf(value); known && localStorageRoot(location.root) {
+	} else if converted, ok := value.(*ssa.SliceToArrayPointer); ok {
+		if view, known := c.collectionOf(converted); known && !view.dynamicStart {
+			c.indexViewPublication(site, view)
+		}
+	} else if location, known := c.collectionAddress(value); known && localStorageRoot(location.root) {
 		site.storage.address = location
 		c.publications[location.root] = append(c.publications[location.root], site)
 	}

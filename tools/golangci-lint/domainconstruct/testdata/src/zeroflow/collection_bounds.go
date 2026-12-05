@@ -413,3 +413,186 @@ func LimitAllocatedAppend(valid ID) []ID {
 	_ = append(values[:1:1], "")
 	return values
 }
+
+func ReturnCleanDynamicPrefix(valid ID, end int) []ID {
+	values := []ID{valid}
+	return values[:end]
+}
+
+func ReturnDynamicPrefixAfterLoop(valid ID, next func() int) []ID {
+	values := []ID{valid}
+	for {
+		end := next()
+		if end == 0 {
+			values[0] = ""
+			continue
+		}
+		return values[:end] // want "return may contain an empty zeroflow.ID at path \\[0\\]"
+	}
+}
+
+func ReturnCleanDynamicPrefixAfterLoop(valid ID, next func() int) []ID {
+	values := []ID{valid}
+	for {
+		end := next()
+		if end == 0 {
+			continue
+		}
+		return values[:end]
+	}
+}
+
+func ReturnDynamicSuffix(valid ID, end int) []ID {
+	values := make([]ID, 2)
+	values[0] = valid
+	return values[1:end] // want "return may contain an empty zeroflow.ID at path \\[0\\]"
+}
+
+func ReturnCleanDynamicSuffix(valid ID, end int) []ID {
+	values := make([]ID, 2)
+	values[1] = valid
+	return values[1:end]
+}
+
+var publishedBoundedView []ID
+
+func PublishShiftedZeroView() {
+	var values [2]ID
+	publishedBoundedView = values[1:2:2] // want "assignment stores an empty zeroflow.ID at path \\[0\\]"
+}
+
+func ReadShiftedZeroView(valid ID) ID {
+	values := [2]ID{valid}
+	return values[1:2:2][0] // want "return produces an empty zeroflow.ID;"
+}
+
+type projectionTestRow struct{ Value, Sibling ID }
+
+func ReadReallocatedRowField(valid ID, index int) ID {
+	rows := []projectionTestRow{{Value: valid, Sibling: valid}}
+	rows = append(rows, projectionTestRow{Sibling: valid})
+	return rows[index].Value // want "return may produce an empty zeroflow.ID"
+}
+
+func ReadFixedReallocatedRowField(valid ID) ID {
+	rows := []projectionTestRow{{Value: valid, Sibling: valid}}
+	rows = append(rows, projectionTestRow{Sibling: valid})
+	return rows[1].Value // want "return produces an empty zeroflow.ID"
+}
+
+func ReadValidReallocatedRowField(valid ID, index int) ID {
+	rows := []projectionTestRow{{Value: valid, Sibling: valid}}
+	rows = append(rows, projectionTestRow{Value: valid, Sibling: valid})
+	return rows[index].Value
+}
+
+func ReadPotentiallyOverwrittenRowField(valid ID, length int) ID {
+	rows := []projectionTestRow{{Value: valid, Sibling: valid}, {Value: valid, Sibling: valid}}
+	_ = append(rows[:length], projectionTestRow{Sibling: valid})
+	return rows[1].Value // want "return may produce an empty zeroflow.ID"
+}
+
+func ReadPreservedRowField(valid ID, length int) ID {
+	rows := []projectionTestRow{{Value: valid, Sibling: valid}, {Value: valid, Sibling: valid}}
+	_ = append(rows[:length:length], projectionTestRow{Sibling: valid})
+	return rows[1].Value
+}
+
+func ReadFilledRowField(valid ID, index int) ID {
+	rows := make([]projectionTestRow, 2)
+	for j := range rows {
+		rows[j].Value = valid
+	}
+	return rows[index].Value
+}
+
+func ReadPartiallyFilledRowField(valid ID, index int, skip bool) ID {
+	rows := make([]projectionTestRow, 2)
+	for j := range rows {
+		if skip {
+			continue
+		}
+		rows[j].Value = valid
+	}
+	return rows[index].Value // want "return may produce an empty zeroflow.ID"
+}
+
+func ReadUnfilledRowSibling(valid ID, index int) ID {
+	rows := make([]projectionTestRow, 2)
+	for j := range rows {
+		rows[j].Value = valid
+	}
+	return rows[index].Sibling // want "return may produce an empty zeroflow.ID"
+}
+
+func ReturnEmptyFilledRows(valid ID) []projectionTestRow {
+	rows := make([]projectionTestRow, 0)
+	for j := range rows {
+		rows[j].Value = valid
+	}
+	return rows
+}
+
+var publishedLiteralSlot *ID
+
+func WritePublishedLiteralSlot(valid ID) {
+	values := []ID{valid, valid}
+	publishedLiteralSlot = &values[0]
+	var empty ID
+	values[0] = empty // want "assignment stores an empty zeroflow.ID"
+}
+
+func WriteNeighborOfPublishedLiteralSlot(valid ID) {
+	values := []ID{valid, valid}
+	publishedLiteralSlot = &values[0]
+	var empty ID
+	values[1] = empty
+}
+
+var publishedArrayPrefix *[1]ID
+var publishedEmptyArray *[0]ID
+
+func WritePublishedArrayPrefix(valid ID) {
+	values := []ID{valid, valid}
+	publishedArrayPrefix = (*[1]ID)(values)
+	var empty ID
+	values[0] = empty // want "assignment stores an empty zeroflow.ID"
+	values[1] = empty
+}
+
+func WriteUnpublishedEmptyArray(valid ID) {
+	values := []ID{valid, valid}
+	publishedEmptyArray = (*[0]ID)(values)
+	var empty ID
+	values[0] = empty
+}
+
+func DropReferenceWithClear(valid ID, raw string, opaque func([]*string)) ID {
+	if raw != "" {
+		references := []*string{&raw}
+		clear(references)
+		opaque(references)
+		return ID(raw)
+	}
+	return valid
+}
+
+func KeepReferenceWithDisjointClear(valid ID, raw string, opaque func([]*string)) ID {
+	if raw != "" {
+		references := []*string{&raw, nil}
+		clear(references[1:])
+		opaque(references)
+		return ID(raw) // want "return may produce an empty zeroflow.ID"
+	}
+	return valid
+}
+
+func DropOnlyReferenceWithPartialClear(valid ID, raw string, opaque func([]*string)) ID {
+	if raw != "" {
+		references := []*string{&raw, nil}
+		clear(references[:1])
+		opaque(references)
+		return ID(raw)
+	}
+	return valid
+}

@@ -82,6 +82,7 @@ type functionContract struct {
 	Constructions []valueSource
 	DroppedGuards []resultGuard
 	AbsentOnError []int
+	ZeroOnError   []int
 	Payloads      []payloadRule
 	Lengths       []resultLength
 	Effects       []parameterEffect
@@ -264,6 +265,7 @@ func (b *contractBuilder) inferContracts() {
 				fact.Constructions = summary.constructions
 				fact.DroppedGuards = summary.dropped
 				fact.AbsentOnError = summary.absentOnError
+				fact.ZeroOnError = summary.zeroOnError
 			}
 			if lengths := b.inferLengths(object, syntax); len(lengths) != 0 {
 				if fact == nil {

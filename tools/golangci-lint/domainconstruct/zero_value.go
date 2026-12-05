@@ -510,10 +510,14 @@ func (c *zeroChecker) tupleProblem(value *ssa.Extract, t types.Type, context flo
 	case *ssa.Call:
 		results := tuple.Type().(*types.Tuple)
 		for index := range results.Len() {
-			if index != value.Index && c.errorStatus(results.At(index).Type()) &&
-				!c.tupleGuardChecked(tuple, index, isZero, context) {
-				return c.uncheckedCallResult(tuple, value.Index, t, reasonUncheckedError, context.use)
+			if index == value.Index || !c.errorStatus(results.At(index).Type()) || c.tupleGuardChecked(tuple, index, isZero, context) {
+				continue
 			}
+			if fact := c.callContract(&tuple.Call); fact != nil && slices.Contains(fact.ZeroOnError, value.Index) &&
+				c.tupleGuardChecked(tuple, index, notZero, context) {
+				return c.zeroType(t, "", context.use)
+			}
+			return c.uncheckedCallResult(tuple, value.Index, t, reasonUncheckedError, context.use)
 		}
 	case *ssa.Lookup:
 		if value.Index == 0 {
@@ -774,6 +778,23 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 				problem := c.pointeeSourceProblem(source, call, result, location.path, t, use, context, values)
 				return c.afterFieldWrites(problem, fields, t, context.use)
 			}
+			if call, ok := allocation.(*ssa.Call); ok && len(location.path) > 0 && location.path[0] >= 0 {
+				if effect, known := c.appendEffect(&call.Call, context); known && effect.backing == appendAllocates {
+					source, offset := effect.before, int64(location.path[0])
+					if prefix := source.size(); offset >= prefix {
+						offset -= prefix
+						source = effect.added
+					}
+					if end := source.size(); end >= 0 && offset >= end {
+						return nil
+					}
+					slot := source.storage
+					slot.path = append(slices.Clone(slot.path), int(source.start+offset))
+					slot.path = append(slot.path, location.path[1:]...)
+					problem := c.memoryAtProblem(slot, t, flowPoint{point.block, index}, use, context, values, seen)
+					return c.afterFieldWrites(problem, fields, t, context.use)
+				}
+			}
 			switch allocation.(type) {
 			case *ssa.Call, *ssa.Extract:
 				// An opaque factory establishes the initial contents of its result.
@@ -913,8 +934,10 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 			case mutationNonzero:
 				return nil
 			case mutationUnknown:
-				if _, synchronous := call.(*ssa.Call); synchronous && c.iteratorInitializes(call.Common(), location, t, before, context) {
-					return c.afterFieldWrites(nil, fields, t, context.use)
+				if _, synchronous := call.(*ssa.Call); synchronous {
+					if problem, proven := c.iteratorGuardedWrite(call.Common(), location, t, before, context); proven {
+						return c.afterFieldWrites(problem, fields, t, context.use)
+					}
 				}
 				prior := c.memoryHistoryProblem(location, t, before, use, context, values, seen, fields)
 				if prior == nil && !storageHasDomainContract(location, t) {
@@ -935,6 +958,16 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 		edge := c.edgeContext(context, point.block, index)
 		if !edge.possible {
 			continue
+		}
+		if len(location.path) > 1 && location.path[0] >= 0 {
+			if view, known := c.collectionOf(location.root); known && sameStorage(view.storage, address{root: location.root}) {
+				view.start = int64(location.path[0])
+				view.end = view.start + 1
+				if filled, _ := c.filledByLoop(view, location.path[1:], t, predecessor, point.block, use, context.use, values); filled {
+					alternatives.add(nil)
+					continue
+				}
+			}
 		}
 		end := flowPoint{predecessor, len(predecessor.Instrs)}
 		if alternatives.add(c.memoryHistoryProblem(location, t, end, use, edge, values, seen, fields)) {

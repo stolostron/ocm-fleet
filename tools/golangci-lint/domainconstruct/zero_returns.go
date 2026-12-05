@@ -4,14 +4,20 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
 
 func (c *zeroChecker) checkResults(results []ssa.Value, point flowPoint, context flowContext, pos token.Pos) {
 	success := context.clone()
+	var possibleFailure bool
 	for _, result := range results {
 		if c.errorStatus(result.Type()) {
+			if phi, ok := result.(*ssa.Phi); ok && slices.ContainsFunc(phi.Block().Preds, phi.Block().Dominates) &&
+				c.valueTruth(result, success, make(map[ssa.Value]bool)) == unknown {
+				possibleFailure = true
+			}
 			if !c.assume(&success, result, isZero) {
 				return
 			}
@@ -34,6 +40,9 @@ func (c *zeroChecker) checkResults(results []ssa.Value, point flowPoint, context
 	for index, result := range results {
 		if !c.errorStatus(result.Type()) {
 			if problem := c.operandProblemWithReserve(result, point, success, &lateWork); problem != nil {
+				if possibleFailure {
+					problem = problem.uncertain()
+				}
 				c.report(zeroUse{pos: pos, argument: index}, problem, "return", result)
 			}
 		}

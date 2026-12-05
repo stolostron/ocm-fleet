@@ -105,8 +105,14 @@ func (c *checker) checkTransferredReferences(source ast.Expr, ancestors []ast.No
 	if _, scalar := element.(*types.Basic); scalar || element == nil {
 		return
 	}
-	if owner := c.unapprovedOwner(c.mutableStorageBase(source), ancestors); owner != nil &&
-		containsMutableStorage(element, make(map[types.Type]bool)) {
+	if !containsMutableStorage(element, make(map[types.Type]bool)) {
+		return
+	}
+	if literal, ok := c.withoutStorageWrappers(source).(*ast.CompositeLit); ok {
+		c.checkEscapingStorage(literal, ancestors, operation)
+		return
+	}
+	if owner := c.unapprovedOwner(c.mutableStorageBase(source), ancestors); owner != nil {
 		c.reportProtected(source, owner, "domainconstruct.mutable-exposure", operation, "mutable-contents",
 			"do not expose mutable contents of "+owner.name)
 	}
@@ -220,7 +226,8 @@ func (c *checker) checkSend(statement *ast.SendStmt, ancestors []ast.Node) {
 func (c *checker) checkStoreExposure(target, value ast.Expr, ancestors []ast.Node) {
 	info := c.pass.TypesInfo
 	root := storageRootVariable(info, target)
-	if packageVariable(root) || root != nil && storeUsesReference(info, target) && c.isParameter(root, ancestors) {
+	if packageVariable(root) || root != nil && storeUsesReference(info, target) &&
+		(c.storageAliases[root].borrowed || c.isParameter(root, ancestors)) {
 		c.checkEscapingStorage(value, ancestors, "assignment")
 	}
 }
@@ -344,14 +351,20 @@ func (c *checker) checkEscapingStorage(value ast.Expr, ancestors []ast.Node, ope
 }
 
 func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) *policy {
-	if address, ok := ast.Unparen(value).(*ast.UnaryExpr); ok && address.Op == token.AND && c.descriptorVariable(address.X) != nil {
-		return c.unapprovedOwner(address.X, ancestors)
+	if address, ok := ast.Unparen(value).(*ast.UnaryExpr); ok && address.Op == token.AND {
+		if c.descriptorVariable(address.X) != nil {
+			return c.unapprovedOwner(address.X, ancestors)
+		}
+		if _, member := c.copiedMemberAssignment(address.X); member >= 0 &&
+			containsMutableStorage(c.pass.TypesInfo.TypeOf(address.X), make(map[types.Type]bool)) {
+			return c.unapprovedOwner(address.X, ancestors)
+		}
 	}
 	if base := c.mutableStorageBase(value); base != nil {
 		return c.unapprovedOwner(base, ancestors)
 	}
 	switch value := ast.Unparen(value).(type) {
-	case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr:
+	case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr, *ast.TypeAssertExpr:
 		// Copying an aggregate can still return references to its contents.
 		if owner := c.unapprovedOwner(value, ancestors); owner != nil &&
 			containsMutableStorage(c.pass.TypesInfo.TypeOf(value), make(map[types.Type]bool)) {

@@ -215,7 +215,7 @@ func PreviousIterationError(read func() error, stop func() bool) (ID, error) {
 	for {
 		next := read()
 		if next != nil && stop() {
-			return "", previous // want "return produces an empty zeroflow.ID"
+			return "", previous // want "return may produce an empty zeroflow.ID"
 		}
 		previous = next
 	}
@@ -350,7 +350,7 @@ func PublishEmptyViewThenCaptureView(write func(func())) ID {
 
 func PublishCappedViewThenWrite() ID {
 	var values [2]ID
-	published = values[1:2:2] // want "assignment stores an empty zeroflow.ID at path \\[1\\]"
+	published = values[1:2:2] // want "assignment stores an empty zeroflow.ID at path \\[0\\]"
 	writePublishedFirst()
 	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
 }

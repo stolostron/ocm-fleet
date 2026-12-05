@@ -121,3 +121,24 @@ func NewRepairedDecodedRecord(data []byte) (decodedRecord, error) {
 	record.Name = "valid"
 	return record, nil
 }
+
+//domain:constructors NewRecordWithArray
+type recordWithArray struct {
+	Part [1]string
+	Other string
+}
+
+func NewRecordWithArray(data []byte, keep bool) (recordWithArray, error) {
+	value := recordWithArray{Part: [1]string{"present"}}
+	if keep {
+		value.Other = "still present"
+		if err := json.Unmarshal(data, &value.Part); err != nil {
+			return recordWithArray{}, err
+		}
+		return value, nil
+	}
+	if err := json.Unmarshal(data, &value.Part); err != nil {
+		return recordWithArray{}, err
+	}
+	return value, nil // want "return may produce a zero decodeflow.recordWithArray"
+}

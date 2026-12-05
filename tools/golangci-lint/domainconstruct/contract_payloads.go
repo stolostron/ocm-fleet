@@ -332,6 +332,15 @@ func (b *contractBuilder) payloadExpression(expression ast.Expr, result int, env
 			return nil
 		}
 	}
+	if _, slice := shape.(*types.Slice); slice {
+		if call, ok := expression.(*ast.CallExpr); ok && len(call.Args) >= 2 {
+			if builtin, ok := expressionObject(b.pass.TypesInfo, call.Fun).(*types.Builtin); ok && builtin.Name() == "make" {
+				if length := b.pass.TypesInfo.Types[call.Args[1]].Value; zeroLiteral(length) {
+					return nil // An empty slice has no payload even when its capacity is positive.
+				}
+			}
+		}
+	}
 	switch shape.(type) {
 	case *types.Slice, *types.Pointer:
 		if conversion, ok := expression.(*ast.CallExpr); ok && len(conversion.Args) == 1 &&

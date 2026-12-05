@@ -231,3 +231,32 @@ func ImportedGenericInvalid() {
 		presenceflow.Use(id) // want "reason: zero-value"
 	}
 }
+
+func CheckStatusExpressions(value presenceflow.ID, found bool, err error) {
+	presenceflow.Use(presenceflow.CheckComparedPresence(value, found))
+	presenceflow.Use(presenceflow.CheckReversedPresence(value, found))
+	presenceflow.Use(presenceflow.CheckCombinedStatus(value, found, err))
+	presenceflow.Use(presenceflow.CheckNestedStatus(value, found, err))
+}
+
+func DropDistinctFields(value presenceflow.ID, first, second bool) {
+	_ = presenceflow.DropIndependentFields(value, first, second) // want "(?s)reason: unchecked-presence.*operation: call.*path: \"A\"" "(?s)reason: unchecked-presence.*operation: call.*path: \"B\""
+	_ = presenceflow.DropIntoResultLiteral(value, first)         // want "(?s)reason: unchecked-presence.*operation: call.*path: \"A\""
+}
+
+func CheckStructuredFailure(value presenceflow.ID, fail bool) {
+	presenceflow.Use(presenceflow.DropStructuredFailure(value, fail)) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument"
+	presenceflow.Use(presenceflow.CheckStructuredFailure(value, fail))
+}
+
+func ZeroAfterProjectionMutation() {
+	record := &presenceflow.RawRecord{Raw: "ready", Other: "valid"}
+	presenceflow.Use(presenceflow.RestoreAfterClear[presenceflow.ID](record)) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: argument"
+}
+
+func CleanReadOnlyProjection() {
+	record := &presenceflow.RawRecord{Raw: "ready", Other: "valid"}
+	presenceflow.Use(presenceflow.RestoreAfterRead[presenceflow.ID](record))
+	sibling := &presenceflow.RawRecord{Raw: "ready", Other: "valid"}
+	presenceflow.Use(presenceflow.RestoreUnchangedSibling[presenceflow.ID](sibling))
+}

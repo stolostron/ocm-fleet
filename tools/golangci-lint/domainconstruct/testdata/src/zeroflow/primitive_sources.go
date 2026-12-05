@@ -81,3 +81,16 @@ func ConsumeImplicitZero(use func(ID)) {
 	use(implicitRuneZero[ID]())
 	use(implicitStringZero[ID]()) // want "argument is an empty zeroflow.ID"
 }
+
+//domain:constructors NewIndexedByte
+type IndexedByte byte
+
+func NewIndexedByte(raw byte) IndexedByte { return IndexedByte(raw) }
+
+func ReadZeroByte(index int) IndexedByte {
+	return IndexedByte("\x00"[index]) // want "(?s)certainty: known;.*operation: return"
+}
+
+func ReadNonzeroByte(index int) IndexedByte {
+	return IndexedByte("A"[index])
+}

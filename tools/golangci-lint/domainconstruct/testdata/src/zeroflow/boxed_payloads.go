@@ -251,3 +251,18 @@ func MarshalUncheckedEmbeddedValue(load func() (EmbedValue, error)) {
 	envelope, _ := load()
 	json.Marshal(envelope)
 }
+
+func BoxEmptySliceOnFailure() (any, error) {
+	return make([]ID, 0, 1), errors.New("failed")
+}
+
+func BoxNonemptySliceOnFailure() (any, error) {
+	return make([]ID, 1), errors.New("failed")
+}
+
+func UseBoxedSliceFailure(use func(any)) {
+	empty, _ := BoxEmptySliceOnFailure()
+	use(empty)
+	nonempty, _ := BoxNonemptySliceOnFailure()
+	use(nonempty) // want "argument may be an empty zeroflow.ID"
+}

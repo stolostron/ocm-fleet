@@ -8,11 +8,10 @@ import (
 	"golang.org/x/tools/go/ssa"
 )
 
-// A compiler-generated yield writes captured locals and result slots. A checked
-// flag can prove a write occurred, provided every write to the domain local is
-// valid and the flag cannot become true without one. This is a bounded summary
-// of the local loop body, not a contract for arbitrary callbacks or iterators.
-func (c *zeroChecker) iteratorInitializes(call *ssa.CallCommon, location address, t types.Type, before flowPoint, context flowContext) bool {
+// A checked flag can establish the value written by a compiler-generated
+// yield when the flag cannot become true without the write. Keep the proof
+// to valid writes or a single definitely invalid write in the local body.
+func (c *zeroChecker) iteratorGuardedWrite(call *ssa.CallCommon, location address, t types.Type, before flowPoint, context flowContext) (*zeroProblem, bool) {
 	after := flowPoint{before.block, before.index + 1}
 	for _, argument := range call.Args {
 		closure, ok := argument.(*ssa.MakeClosure)
@@ -34,25 +33,32 @@ func (c *zeroChecker) iteratorInitializes(call *ssa.CallCommon, location address
 		}
 		target := function.FreeVars[targetIndex]
 		var writes []*ssa.Store
-		valid := true
+		var failure *zeroProblem
+		direct := true
 		for _, reference := range *target.Referrers() {
 			switch reference := reference.(type) {
 			case *ssa.Store:
 				if reference.Addr != target {
-					valid = false
+					direct = false
 					continue
 				}
 				writes = append(writes, reference)
-				if (!c.returns[reference.Pos()] || context.statusMayChange) &&
-					(c.problem(reference.Val, nil, t, instructionPoint(reference), c.contextAt(reference.Block()), make(map[valueVisit]bool)) != nil || c.work.exhausted()) {
-					valid = false
+				if !c.returns[reference.Pos()] || context.statusMayChange {
+					if problem := c.problem(reference.Val, nil, t, instructionPoint(reference), c.contextAt(reference.Block()), make(map[valueVisit]bool)); problem != nil {
+						if !problem.possible && failure == nil {
+							failure = problem.step("assignment", reference.Pos(), "iterator yield writes an invalid value")
+						} else {
+							direct = false
+						}
+					}
+					direct = direct && !c.work.exhausted()
 				}
 			case *ssa.UnOp, *ssa.DebugRef:
 			default:
-				valid = false
+				direct = false
 			}
 		}
-		if !valid || len(writes) == 0 {
+		if !direct || len(writes) == 0 || failure != nil && len(writes) != 1 {
 			continue
 		}
 		for index, binding := range closure.Bindings {
@@ -98,12 +104,12 @@ func (c *zeroChecker) iteratorInitializes(call *ssa.CallCommon, location address
 					}
 				}
 				if matched && paired {
-					return true
+					return failure, true
 				}
 			}
 		}
 	}
-	return false
+	return nil, false
 }
 
 func (c *zeroChecker) hasDominatingIteratorWrite(writes []*ssa.Store, flag *ssa.Store) bool {

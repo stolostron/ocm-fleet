@@ -40,7 +40,7 @@ func ConcreteStatus() (int, bool, Status) { return 1, true, 0 } // want "domain:
 type ErrorAlias = error
 
 //domain:presence
-func AliasStatus() (int, bool, ErrorAlias) { return 1, true, nil }
+func AliasStatus() (policyID, bool, ErrorAlias) { return NewPolicyID("present"), true, nil }
 
 //domain:presence
 func NamedFlag() (int, Found) { return 1, true } // want "domain:presence requires"
@@ -48,13 +48,13 @@ func NamedFlag() (int, Found) { return 1, true } // want "domain:presence requir
 type BoolAlias = bool
 
 //domain:presence
-func AliasFlag() (int, BoolAlias) { return 1, true }
+func AliasFlag() (policyID, BoolAlias) { return NewPolicyID("present"), true }
 
 type Provider interface {
 	//domain:presence
 	Wrong() (int, string) // want "domain:presence requires"
 	//domain:presence
-	Valid() (int, bool)
+	Valid() (policyID, bool)
 }
 
 type FunctionField struct {
@@ -65,3 +65,31 @@ type FunctionField struct {
 }
 
 type namedLookup func() (int, bool)
+
+//domain:constructors NewPolicyID
+type policyID string
+
+func NewPolicyID(raw string) policyID {
+	if raw == "" {
+		panic("empty policy ID")
+	}
+	return policyID(raw)
+}
+
+func UseUncheckedAliasStatus() (policyID, error) {
+	id, _, err := AliasStatus()
+	if err != nil {
+		return "", err
+	}
+	return id, nil // want "reason: unchecked-presence"
+}
+
+func UseUncheckedAliasFlag() policyID {
+	id, _ := AliasFlag()
+	return id // want "reason: unchecked-presence"
+}
+
+func UseUncheckedMethod(provider Provider) policyID {
+	id, _ := provider.Valid()
+	return id // want "reason: unchecked-presence"
+}

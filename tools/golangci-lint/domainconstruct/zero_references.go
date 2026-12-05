@@ -16,6 +16,7 @@ type referenceSearch struct {
 	cycles              int
 	collectAlternatives bool
 	observation         *ssa.BasicBlock
+	visitOrigin         func(ssa.Value)
 }
 
 type referenceResult struct {
@@ -66,6 +67,9 @@ func (c *zeroChecker) projectedReferences(value ssa.Value, path []int, seen map[
 	seen[visit] = true
 	defer delete(seen, visit)
 	if len(path) == 0 {
+		if search != nil && search.visitOrigin != nil {
+			search.visitOrigin(value)
+		}
 		return referenceResult{value: value, complete: true}
 	}
 	switch value := value.(type) {
@@ -189,6 +193,9 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 					return referenceResult{}
 				}
 				if sameStorage(target, location) {
+					if search.visitOrigin != nil {
+						search.visitOrigin(store.Val)
+					}
 					return referenceResult{value: store.Val, complete: !possiblyChanged}
 				}
 				if pathPrefix(location.path, target.path) {
@@ -302,10 +309,31 @@ func (c *zeroChecker) referenceOrigin(location address, point flowPoint, search 
 // Replay facts from the observation at a dominating merge. A repeated check
 // of the same SSA boolean can exclude a concrete origin on an earlier edge.
 func (c *zeroChecker) referenceEdgeFeasible(observation, merge *ssa.BasicBlock, index int) bool {
-	if observation == nil || len(merge.Preds) < 2 || !merge.Dominates(observation) {
+	if observation == nil || len(merge.Preds) < 2 {
 		return true
 	}
 	context := c.contextAt(observation)
+	if !merge.Dominates(observation) {
+		// A latch can join branches in an earlier iteration without
+		// dominating the use. Replay only facts that survived that iteration.
+		var loop *ssa.BasicBlock
+		for header := observation.Idom(); header != nil && c.work.take(); header = header.Idom() {
+			if header.Dominates(merge) && slices.ContainsFunc(header.Preds, header.Dominates) &&
+				c.blockReachedFromPredecessors(merge, header.Preds) == notZero {
+				loop = header
+				break
+			}
+		}
+		if loop == nil {
+			return true
+		}
+		context = context.clone()
+		for value := range context.facts {
+			if instruction, ok := value.(ssa.Instruction); ok && instruction.Block() != nil && loop.Dominates(instruction.Block()) {
+				delete(context.facts, value)
+			}
+		}
+	}
 	return context.possible && (len(context.facts) == 0 || c.edgeContext(context, merge, index).possible)
 }
 

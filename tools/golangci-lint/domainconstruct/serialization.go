@@ -377,6 +377,11 @@ func (c *serializationChecker) encodingProblem(t types.Type, operand encodingOpe
 		if standardPlainType(t) {
 			return nil
 		}
+		if operand.use.json() {
+			if field := c.jsonShape.selection(t).promotedOptional; field != nil {
+				return &serializationProblem{typ: field.field.Type(), path: field.path, codec: codec}
+			}
+		}
 		for selected := range c.jsonShape.fields(t, operand.use.json()) {
 			if problem := c.promotedCodecProblem(shape, selected, operand); problem != nil {
 				return problem

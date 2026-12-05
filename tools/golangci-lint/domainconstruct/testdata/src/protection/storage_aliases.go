@@ -831,7 +831,16 @@ func WriteAfterSelectWithDefault(record Record, replacements <-chan []int) {
 	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
 }
 
-func WriteAfterSelectWithOnlyDetachingArm(record Record, replacements <-chan []int) {
+func WriteAfterSelectWithOnlyDetachingArm(record Record, ready <-chan struct{}) {
+	items := record.items
+	select {
+	case <-ready:
+		items = []int{1}
+	}
+	items[0] = 7
+}
+
+func WriteAfterSelectWithUnknownOrigin(record Record, replacements <-chan []int) {
 	items := record.items
 	select {
 	case items = <-replacements:
@@ -1520,7 +1529,10 @@ func ReturnInaccessibleConstrainedSliceView[S ~[]int](record Record) S {
 
 func ConvertConstrainedSliceToArray[S ~[]int](record Record) (*[1]int, [1]int, *[0]int) {
 	var items S = record.items
-	return (*[1]int)(items), [1]int(items), (*[0]int)(items) // want "do not expose mutable representation of protection.Record"
+	sharing := (*[1]int)(items) // want "do not expose mutable representation of protection.Record"
+	copied := [1]int(items)
+	empty := (*[0]int)(items)
+	return sharing, copied, empty
 }
 
 func UnrelatedClosure(record Record) {
