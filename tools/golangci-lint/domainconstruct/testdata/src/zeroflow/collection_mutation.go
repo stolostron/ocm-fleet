@@ -193,7 +193,7 @@ func clearArrayError(statuses *[1]error) { statuses[0] = nil }
 func JoinAfterSliceArrayMutation() (ID, error) {
 	statuses := []error{nil, errors.New("failure")}
 	clearArrayError((*[1]error)(statuses[1:]))
-	return "", errors.Join(statuses...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(statuses...) // want "return may produce an empty zeroflow.ID"
 }
 
 func JoinAfterDisjointSliceArrayMutation() (ID, error) {

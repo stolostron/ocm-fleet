@@ -481,7 +481,7 @@ func SharedJoinAfterHandoff() (ID, error) {
 	statuses[0] = errors.New("failure")
 	close(start)
 	<-done
-	return "", errors.Join(statuses...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(statuses...) // want "return may produce an empty zeroflow.ID"
 }
 
 func PrivateJoinAfterHandoff(start chan<- struct{}, done <-chan struct{}) (ID, error) {

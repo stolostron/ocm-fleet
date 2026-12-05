@@ -164,14 +164,14 @@ func ImportedChecked(found bool, err error) {
 func ImportedUnchecked(found bool, err error) {
 	id, _, err := presenceflow.LookupError(found, err)
 	if err == nil {
-		presenceflow.Use(id) // want "reason: unchecked-presence"
+		presenceflow.Use(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible; reason: unchecked-presence.*operation: argument"
 	}
 }
 
 func ImportedUncheckedError(found bool, err error) {
 	id, ok, _ := presenceflow.LookupError(found, err)
 	if ok {
-		presenceflow.Use(id) // want "reason: unchecked-error"
+		presenceflow.Use(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible; reason: unchecked-error.*operation: argument"
 	}
 }
 

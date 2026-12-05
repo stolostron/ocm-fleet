@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -14,13 +13,11 @@ func (c *zeroChecker) checkResults(results []ssa.Value, point flowPoint, context
 	var possibleFailure bool
 	for _, result := range results {
 		if c.errorStatus(result.Type()) {
-			if phi, ok := result.(*ssa.Phi); ok && slices.ContainsFunc(phi.Block().Preds, phi.Block().Dominates) &&
-				c.valueTruth(result, success, make(map[ssa.Value]bool)) == unknown {
-				possibleFailure = true
-			}
-			if !c.assume(&success, result, isZero) {
+			prior, reachable := c.assumeWithPrior(&success, result, isZero)
+			if !reachable {
 				return
 			}
+			possibleFailure = possibleFailure || prior == unknown
 			success.statusMayChange = success.statusMayChange || c.deferChangesStatus(result)
 		}
 	}
@@ -29,9 +26,11 @@ func (c *zeroChecker) checkResults(results []ssa.Value, point flowPoint, context
 		function = function.Parent()
 	}
 	if object, _ := function.Object().(*types.Func); c.contracts.hasPresence(object) && len(results) >= function.Signature.Results().Len() {
-		if !c.assume(&success, results[1], notZero) {
+		prior, reachable := c.assumeWithPrior(&success, results[1], notZero)
+		if !reachable {
 			return
 		}
+		possibleFailure = possibleFailure || prior == unknown
 		success.statusMayChange = success.statusMayChange || c.deferChangesStatus(results[1])
 	}
 	// Status proofs can exhaust their budget before the payload is checked.

@@ -68,7 +68,7 @@ func stablePendingError() error {
 
 func ResetPendingFailure() (ID, error) {
 	pending.reset()
-	return "", pendingError() // want "return produces an empty zeroflow.ID"
+	return "", pendingError() // want "return may produce an empty zeroflow.ID"
 }
 
 func StablePendingFailure() (ID, error) { return "", stablePendingError() }
@@ -130,11 +130,11 @@ func checkedNilSliceStatus() error {
 }
 
 func ByteSliceSuccess() (ID, error) {
-	return "", byteSliceStatus() // want "return produces an empty zeroflow.ID"
+	return "", byteSliceStatus() // want "return may produce an empty zeroflow.ID"
 }
 
 func RuneSliceSuccess() (ID, error) {
-	return "", runeSliceStatus() // want "return produces an empty zeroflow.ID"
+	return "", runeSliceStatus() // want "return may produce an empty zeroflow.ID"
 }
 
 func NilSliceFailure() (ID, error) { return "", checkedNilSliceStatus() }

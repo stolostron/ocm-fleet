@@ -51,20 +51,20 @@ func Declared(decoder encodingvalues.Decoder) {
 func Unchecked(data []byte) {
 	var value encodingvalues.ID
 	json.Unmarshal(data, &value)
-	consume(value) // want "may be an empty encodingvalues.ID"
+	consume(value) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument;.*type: \"encodingvalues[.]ID\""
 }
 
 func Failure(data []byte) {
 	var value encodingvalues.ID
 	if err := json.Unmarshal(data, &value); err != nil {
-		consume(value) // want "may be an empty encodingvalues.ID"
+		consume(value) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument;.*type: \"encodingvalues[.]ID\""
 	}
 }
 
 func MissingField(data []byte) {
 	var envelope struct{ ID encodingvalues.ID }
 	if err := json.Unmarshal(data, &envelope); err != nil { return }
-	consume(envelope.ID) // want "may be an empty encodingvalues.ID"
+	consume(envelope.ID) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument;.*type: \"encodingvalues[.]ID\""
 }
 
 func EncodeStillConsumes() {

@@ -559,7 +559,7 @@ func WriteAfterConditionalCaseFieldReplacement(record boxedRecord, detach bool) 
 		if detach {
 			view.Items = []int{1}
 		}
-		view.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write; certainty: known;.*operation: assignment; value: \"view[.]Items\\[0\\]\""
+		view.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write; certainty: possible;.*operation: assignment; value: \"view[.]Items\\[0\\]\""
 		if detach {
 			view.Other = []int{1}
 		} else {

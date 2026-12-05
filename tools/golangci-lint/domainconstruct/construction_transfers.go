@@ -112,8 +112,8 @@ func (c *checker) checkTransferredReferences(source ast.Expr, ancestors []ast.No
 		c.checkEscapingStorage(literal, ancestors, operation)
 		return
 	}
-	if owner := c.unapprovedOwner(c.mutableStorageBase(source), ancestors); owner != nil {
-		c.reportProtected(source, owner, "domainconstruct.mutable-exposure", operation, "mutable-contents",
+	if owner := c.unapprovedOwner(c.storageReferenceExpression(source), ancestors); owner.policy != nil {
+		c.reportOwnership(source, owner, "domainconstruct.mutable-exposure", operation, "mutable-contents",
 			"do not expose mutable contents of "+owner.name)
 	}
 }
@@ -282,8 +282,8 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 	results := c.enclosingResults(ancestors)
 	if len(statement.Results) == 0 {
 		for result := range results.Variables() {
-			if owner := c.bindingOwner(c.storageAliases[result], ancestors); owner != nil {
-				c.reportProtected(statement, owner, "domainconstruct.mutable-exposure", "return", "mutable-contents",
+			if owner := c.bindingOwner(c.storageAliases[result], ancestors); owner.policy != nil {
+				c.reportOwnership(statement, owner, "domainconstruct.mutable-exposure", "return", "mutable-contents",
 					"do not expose mutable contents of "+owner.name+" through result "+result.Name())
 			}
 		}
@@ -298,8 +298,8 @@ func (c *checker) checkReturn(statement *ast.ReturnStmt, ancestors []ast.Node) {
 }
 
 func (c *checker) checkEscapingStorage(value ast.Expr, ancestors []ast.Node, operation string) {
-	if p := c.exposedStorageOwner(value, ancestors); p != nil {
-		c.reportProtected(value, p, "domainconstruct.mutable-exposure", operation, "mutable-contents",
+	if p := c.exposedStorageOwner(value, ancestors); p.policy != nil {
+		c.reportOwnership(value, p, "domainconstruct.mutable-exposure", operation, "mutable-contents",
 			"do not expose mutable contents of "+p.name)
 		return
 	}
@@ -333,7 +333,7 @@ func (c *checker) checkEscapingStorage(value ast.Expr, ancestors []ast.Node, ope
 	}
 }
 
-func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) *policy {
+func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) ownership {
 	if address, ok := ast.Unparen(value).(*ast.UnaryExpr); ok && address.Op == token.AND {
 		if c.descriptorVariable(address.X) != nil {
 			return c.unapprovedOwner(address.X, ancestors)
@@ -343,18 +343,18 @@ func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) *pol
 			return c.unapprovedOwner(address.X, ancestors)
 		}
 	}
-	if base := c.mutableStorageBase(value); base != nil {
+	if base := c.storageReferenceExpression(value); base != nil {
 		return c.unapprovedOwner(base, ancestors)
 	}
 	switch value := ast.Unparen(value).(type) {
 	case *ast.Ident, *ast.SelectorExpr, *ast.IndexExpr, *ast.StarExpr, *ast.TypeAssertExpr:
 		// Copying an aggregate can still return references to its contents.
-		if owner := c.unapprovedOwner(value, ancestors); owner != nil &&
+		if owner := c.unapprovedOwner(value, ancestors); owner.policy != nil &&
 			containsMutableStorage(c.pass.TypesInfo.TypeOf(value), make(map[types.Type]bool)) {
 			return owner
 		}
 	}
-	return nil
+	return ownership{}
 }
 
 func containsMutableStorage(t types.Type, cache map[types.Type]bool) bool {
@@ -377,6 +377,15 @@ func containsMutableStorage(t types.Type, cache map[types.Type]bool) bool {
 	}
 	cache[t] = mutable
 	return mutable
+}
+
+// Preserve a view's bounds when asking what backing storage it can expose.
+func (c *checker) storageReferenceExpression(value ast.Expr) ast.Expr {
+	base := c.mutableStorageBase(value)
+	if _, view := c.withoutStorageWrappers(value).(*ast.SliceExpr); view && base != nil {
+		return value
+	}
+	return base
 }
 
 func (c *checker) mutableStorageBase(value ast.Expr) ast.Expr {

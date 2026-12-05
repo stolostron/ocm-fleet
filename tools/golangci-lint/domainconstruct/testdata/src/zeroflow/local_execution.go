@@ -187,7 +187,7 @@ func DeferredClearDoesNotChangeJoin() (ID, error) {
 func JoinNeedsDefiniteMembership(length int) (ID, error) {
 	errs := make([]error, length, 2)
 	errs[:2][1] = errors.New("failure")
-	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs...) // want "return may produce an empty zeroflow.ID"
 }
 
 func ShiftedFillDoesNotCoverView(valid ID, length int, use func([]ID)) {
@@ -304,7 +304,7 @@ func RepairConditionalDeferInOrderedPair(enabled bool, valid ID, use func([]ID))
 func IteratorFailureClearedAtExit(values iter.Seq[bool], valid ID) (id ID, err error) {
 	defer func() { err = nil }()
 	for range values {
-		return "", errors.New("failure") // want "return produces an empty zeroflow.ID"
+		return "", errors.New("failure") // want "return may produce an empty zeroflow.ID"
 	}
 	return valid, nil
 }
