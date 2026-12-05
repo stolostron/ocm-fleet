@@ -974,16 +974,28 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		if !edge.possible {
 			continue
 		}
-		if filled, handoff := c.filledByLoop(view, nil, view.element, predecessor, point.block, use, context.use, values); filled || handoff != nil {
+		fill := c.filledByLoop(view, nil, view.element, predecessor, point.block, use, context.use, values)
+		if fill.complete || fill.handoff != nil {
 			var problem *zeroProblem
-			if handoff != nil {
+			if fill.handoff != nil {
 				problem = c.unfilledCollection(view, covered, reasonInputMayBeZero, context.use).uncertain().
-					step("mutation", handoff.Pos(), "shared backing storage may change during a channel handoff")
+					step("mutation", fill.handoff.Pos(), "shared backing storage may change during a channel handoff")
 			}
 			if alternatives.add(problem) {
 				break
 			}
 			continue
+		}
+		if fill.fieldStores && view.end >= 0 && len(view.storage.path) == 0 {
+			// Use field histories for a partially initialized row. The first
+			// missing field in the allocation may have been filled by the loop.
+			problem := c.collectionFieldsProblem(view, point, use, edge, values, covered)
+			if problem != nil || !c.work.exhausted() {
+				if alternatives.add(problem) {
+					break
+				}
+				continue
+			}
 		}
 		previous := view
 		if length, ok := view.length.(ssa.Instruction); ok && point.block.Dominates(predecessor) &&
@@ -995,6 +1007,22 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		}
 	}
 	return alternatives.problem()
+}
+
+func (c *zeroChecker) collectionFieldsProblem(view collectionView, point, use flowPoint,
+	context flowContext, values map[valueVisit]bool, covered []elementRange) *zeroProblem {
+	seen := make(map[memoryVisit]bool)
+	location := address{root: view.storage.root, path: []int{0}}
+	for _, remaining := range uncoveredViews(view, covered) {
+		for slot := remaining.start; slot < remaining.end && c.work.take(); slot++ {
+			location.path[0] = int(slot)
+			if problem := c.memoryAtProblem(location, view.element, point, use, context, values, seen); problem != nil {
+				problem.path = fieldPath(elementLabel(slot), problem.path)
+				return problem
+			}
+		}
+	}
+	return nil
 }
 
 func (c *zeroChecker) collectionZeroWriteProblem(execution executedCall, storage mutationTarget, element types.Type) *zeroProblem {

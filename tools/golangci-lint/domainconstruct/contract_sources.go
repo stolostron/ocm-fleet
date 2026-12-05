@@ -747,6 +747,10 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		return source
 	}
 	switch expression := expression.(type) {
+	case *ast.BinaryExpr:
+		nilness := nilnessEvaluator{builder: e.builder, complete: true, work: &e.work}
+		e.evaluateCondition(expression, state, &nilness)
+		e.complete = e.complete && nilness.complete
 	case *ast.Ident:
 		if variable, ok := expressionObject(e.builder.pass.TypesInfo, expression).(*types.Var); ok {
 			return state.boundValue(variable)
@@ -766,6 +770,7 @@ func (e *sourceEvaluator) expression(expression ast.Expr, state sourceState) val
 		if expression.Op == token.AND {
 			return valueSource{Kind: sourcePointer, Values: []valueSource{e.expression(expression.X, state)}}
 		}
+		e.expression(expression.X, state)
 	case *ast.CompositeLit:
 		info := e.builder.pass.TypesInfo
 		target := info.TypeOf(expression)
@@ -956,11 +961,15 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 // A field read after a helper cannot rely on the caller's pre-call pointee.
 func (e *sourceEvaluator) invalidateCallProjections(call *ast.CallExpr, fact *functionContract, state sourceState) {
 	info := e.builder.pass.TypesInfo
-	function, _ := expressionObject(info, call.Fun).(*types.Func)
-	if function == nil {
+	var signature *types.Signature
+	if function, ok := expressionObject(info, call.Fun).(*types.Func); ok {
+		signature = function.Type().(*types.Signature)
+	} else if callee := info.TypeOf(call.Fun); callee != nil {
+		signature, _ = callee.Underlying().(*types.Signature)
+	}
+	if signature == nil {
 		return
 	}
-	signature := function.Type().(*types.Signature)
 	for parameter := -1; parameter < signature.Params().Len(); parameter++ {
 		if parameter == -1 && signature.Recv() == nil {
 			continue
@@ -986,21 +995,7 @@ func (e *sourceEvaluator) invalidateCallProjections(call *ast.CallExpr, fact *fu
 		if source.Kind != sourceParameter && source.Kind != sourcePointer {
 			continue
 		}
-		var updated valueSource
-		if effect.ZeroField != 0 && effect.ZeroField <= shape.NumFields() {
-			if !e.work.charge(shape.NumFields()) {
-				e.complete = false
-				return
-			}
-			fields := make([]valueSource, shape.NumFields())
-			for index := range fields {
-				fields[index] = projectSource(source, []int{index})
-			}
-			// This zero arose from a write, so it does not exempt an
-			// explicit conversion as a literal zero would.
-			fields[effect.ZeroField-1] = valueSource{Kind: sourceZero}
-			updated = valueSource{Kind: sourcePointer, Values: []valueSource{{Kind: sourceFields, Values: fields}}}
-		}
+		updated := e.afterProjectedWrite(source, shape, effect.ZeroField)
 		state.values[variable] = updated
 		// Only identical parameter origins prove that a copied descriptor
 		// reaches the same pointee at this call.
@@ -1014,6 +1009,33 @@ func (e *sourceEvaluator) invalidateCallProjections(call *ast.CallExpr, fact *fu
 			}
 		}
 	}
+}
+
+// An unknown write invalidates borrowed projections. Keep any visible zero
+// written before the call as one possible outcome of a later field read.
+func (e *sourceEvaluator) afterProjectedWrite(source valueSource, shape *types.Struct, zeroField int) valueSource {
+	definite := zeroField > 0 && zeroField <= shape.NumFields()
+	if !definite && source.Kind != sourcePointer {
+		return valueSource{}
+	}
+	if !e.work.charge(shape.NumFields()) {
+		e.complete = false
+		return valueSource{}
+	}
+	fields := make([]valueSource, shape.NumFields())
+	for index := range fields {
+		field := projectSource(source, []int{index})
+		switch {
+		case definite && index == zeroField-1:
+			// A write does not exempt an explicit conversion as a literal zero would.
+			fields[index] = valueSource{Kind: sourceZero}
+		case definite:
+			fields[index] = field
+		case field.hasZeroSource():
+			fields[index] = combineSources([]valueSource{field, {}})
+		}
+	}
+	return valueSource{Kind: sourcePointer, Values: []valueSource{{Kind: sourceFields, Values: fields}}}
 }
 
 // Keep direct constructions even when projection discards the converted

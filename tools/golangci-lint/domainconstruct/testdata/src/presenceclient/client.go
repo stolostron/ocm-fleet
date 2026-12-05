@@ -260,3 +260,10 @@ func CleanReadOnlyProjection() {
 	sibling := &presenceflow.RawRecord{Raw: "ready", Other: "valid"}
 	presenceflow.Use(presenceflow.RestoreUnchangedSibling[presenceflow.ID](sibling))
 }
+
+func CheckProjectionAfterCallbacks(edit func(*presenceflow.RawRecord), observe func(string)) {
+	presenceflow.Use(presenceflow.RestoreAfterCallback[presenceflow.ID](&presenceflow.RawRecord{Raw: "ready"}, edit))               // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument"
+	presenceflow.Use(presenceflow.RestoreAfterUnrelatedCallback[presenceflow.ID](&presenceflow.RawRecord{Raw: "ready"}, observe))   // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: argument"
+	presenceflow.Use(presenceflow.RestoreAfterResetFollowingCallback[presenceflow.ID](&presenceflow.RawRecord{Raw: "ready"}, edit)) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: argument"
+	presenceflow.Use(presenceflow.RestoreAfterCallbackWithoutZero[presenceflow.ID](&presenceflow.RawRecord{Raw: "ready"}, edit))
+}

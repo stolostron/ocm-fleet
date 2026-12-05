@@ -837,3 +837,40 @@ func SkipConstructionInCondition[T ~string](raw string, value T) bool {
 	}
 	return false
 }
+
+func RestoreAfterCallback[T ~string](record *RawRecord, edit func(*RawRecord)) T {
+	clearRaw(record)
+	alias := record
+	edit(alias)
+	return T(record.Raw)
+}
+
+func RestoreAfterUnrelatedCallback[T ~string](record *RawRecord, observe func(string)) T {
+	clearRaw(record)
+	observe(record.Raw)
+	return T(record.Raw)
+}
+
+func RestoreAfterResetFollowingCallback[T ~string](record *RawRecord, edit func(*RawRecord)) T {
+	clearRaw(record)
+	edit(record)
+	clearRaw(record)
+	return T(record.Raw)
+}
+
+func RestoreAfterCallbackWithoutZero[T ~string](record *RawRecord, edit func(*RawRecord)) T {
+	edit(record)
+	return T(record.Raw)
+}
+
+func ConstructInPredicate[T ~string](raw string, value T) bool {
+	return T(raw) == value
+}
+
+func ObserveInPredicate[T ~string](raw string, value T) bool {
+	return raw == string(value)
+}
+
+func SkipConstructionInPredicate[T ~string](raw string, value T) bool {
+	return false && T(raw) == value
+}

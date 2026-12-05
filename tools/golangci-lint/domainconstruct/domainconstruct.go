@@ -258,6 +258,18 @@ func (c *checker) checkAssignment(target ast.Expr, ancestors []ast.Node) bool {
 func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node, referenceOperand bool) bool {
 	addressTarget := target
 	if referenceOperand {
+		// A repacked slice's slots are local even when its elements point
+		// into protected storage.
+		for base := target; ; {
+			if slice, owner := c.repackedSource(base, ancestors); slice != nil && (owner == nil || c.approved(owner, ancestors)) {
+				return true
+			}
+			view, ok := c.withoutStorageWrappers(base).(*ast.SliceExpr)
+			if !ok {
+				break
+			}
+			base = view.X
+		}
 		// A builtin follows the destination reference. A view over an array
 		// copy still writes the copy's local slots.
 		addressTarget = nil
@@ -311,12 +323,18 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member, access ast
 			variable, _ := c.pass.TypesInfo.Uses[expr].(*types.Var)
 			binding := c.storageAliases[variable]
 			if binding.copied == nil {
+				if binding.repacked != nil && (binding.owner == nil || c.approved(binding.owner, ancestors)) {
+					return c.repackedAccessOwner(binding.repacked.slots, expr, access, addressTarget, ancestors)
+				}
 				return c.bindingOwner(binding, ancestors)
 			}
 			if addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget) {
 				index := c.copiedMember(binding.copied, member)
-				if slots := binding.copied.repacked[index]; slots != nil {
-					return c.repackedAccessOwner(slots, member, access, addressTarget, ancestors)
+				if owner := binding.copied.memberOwner(index); index >= 0 && owner != nil && !c.approved(owner, ancestors) {
+					return owner
+				}
+				if slice := binding.copied.repacked[index]; slice != nil {
+					return c.repackedAccessOwner(slice.slots, member, access, addressTarget, ancestors)
 				}
 				return c.copiedStorageOwner(binding.copied, index, ancestors)
 			}
