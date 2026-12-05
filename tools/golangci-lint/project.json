@@ -15,9 +15,28 @@
     "lint": {
       "inputs": ["goLintConfig"]
     },
+    "test-enrollment": {
+      "executor": "nx:run-commands",
+      "dependsOn": [
+        { "projects": ["ocm-fleet"], "target": "setup:golangci-lint" }
+      ],
+      "options": {
+        "command": "node --test tools/domain-enrollment.test.mjs"
+      },
+      "cache": true,
+      "inputs": [
+        "goLintConfig",
+        "jsRuntime",
+        "{workspaceRoot}/server/**/*",
+        "{workspaceRoot}/tools/domain-audit.mjs",
+        "{workspaceRoot}/tools/domain-enrollment.test.mjs"
+      ],
+      "outputs": []
+    },
     "test": {
       "executor": "nx:noop",
       "dependsOn": [
+        "test-enrollment",
         {
           "projects": ["ocm-fleet"],
           "target": "test:golangci-lint-setup"
