@@ -247,7 +247,7 @@ func (c *checker) checkAssignment(target ast.Expr, ancestors []ast.Node) bool {
 	case *ast.Ident:
 		return true
 	case *ast.StarExpr:
-		if binding := c.descriptorBinding(target.X); binding.descriptors != nil &&
+		if binding := c.descriptorBinding(target.X); (binding.member != nil || binding.descriptors != nil) &&
 			(binding.owner == nil || c.approved(binding.owner, ancestors)) {
 			return true // This rebinds the local descriptor.
 		}
@@ -301,10 +301,10 @@ func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
 // An address operation reaches the copy's owner only across a reference from
 // that copy. Reading or handing off the reference itself also retains its owner.
 func (c *checker) storageAccessOwner(expr, addressTarget ast.Expr, ancestors []ast.Node) *policy {
-	return c.expressionStorageOwner(expr, addressTarget, nil, ancestors)
+	return c.expressionStorageOwner(expr, addressTarget, nil, expr, ancestors)
 }
 
-func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, ancestors []ast.Node) *policy {
+func (c *checker) expressionStorageOwner(expr, addressTarget, member, access ast.Expr, ancestors []ast.Node) *policy {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.Ident:
 		if len(c.storageAliases) != 0 {
@@ -315,6 +315,9 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 			}
 			if addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget) {
 				index := c.copiedMember(binding.copied, member)
+				if slots := binding.copied.repacked[index]; slots != nil {
+					return c.repackedAccessOwner(slots, member, access, addressTarget, ancestors)
+				}
 				return c.copiedStorageOwner(binding.copied, index, ancestors)
 			}
 		}
@@ -325,13 +328,18 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 					return owner
 				}
 			}
-			return c.expressionStorageOwner(source, addressTarget, member, ancestors)
+			return c.expressionStorageOwner(source, addressTarget, member, access, ancestors)
 		}
 		if source := c.emptySpreadAppendSource(expr); source != nil {
-			return c.expressionStorageOwner(c.mutableStorageBase(source), addressTarget, member, ancestors)
+			return c.expressionStorageOwner(c.mutableStorageBase(source), addressTarget, member, access, ancestors)
 		}
 	case *ast.TypeAssertExpr:
-		return c.expressionStorageOwner(c.assertedStorageBase(expr), addressTarget, member, ancestors)
+		base := c.assertedStorageBase(expr)
+		if base == nil && expr.Type != nil && containsMutableStorage(c.pass.TypesInfo.TypeOf(expr.Type), make(map[types.Type]bool)) &&
+			(addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget)) {
+			base = c.boxedStorageBase(expr.X)
+		}
+		return c.expressionStorageOwner(base, addressTarget, member, access, ancestors)
 	case *ast.SelectorExpr:
 		if selection := c.pass.TypesInfo.Selections[expr]; selection != nil && selection.Kind() == types.FieldVal {
 			owner := selection.Recv()
@@ -344,17 +352,21 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 				}
 				owner = owner.Underlying().(*types.Struct).Field(index).Type()
 			}
-			return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
+			return c.expressionStorageOwner(expr.X, addressTarget, expr, access, ancestors)
 		}
 	case *ast.IndexExpr:
-		if p := c.policy(c.pass.TypesInfo.TypeOf(expr.X)); p != nil && !c.approved(p, ancestors) {
+		t := c.pass.TypesInfo.TypeOf(expr.X)
+		if pointer, ok := operandUnderlying(t).(*types.Pointer); ok {
+			t = pointer.Elem() // Indexing a pointer to an array implicitly dereferences it.
+		}
+		if p := c.policy(t); p != nil && !c.approved(p, ancestors) {
 			return p
 		}
-		return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
+		return c.expressionStorageOwner(expr.X, addressTarget, expr, access, ancestors)
 	case *ast.StarExpr:
-		return c.expressionStorageOwner(expr.X, addressTarget, member, ancestors)
+		return c.expressionStorageOwner(expr.X, addressTarget, member, access, ancestors)
 	case *ast.SliceExpr:
-		return c.expressionStorageOwner(expr.X, addressTarget, nil, ancestors)
+		return c.expressionStorageOwner(expr.X, addressTarget, nil, access, ancestors)
 	}
 	return nil
 }

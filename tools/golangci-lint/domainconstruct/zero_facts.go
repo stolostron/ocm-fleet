@@ -261,6 +261,23 @@ func (c *zeroChecker) truthInContext(value ssa.Value, context flowContext, seen 
 		return notZero
 	case *ssa.Alloc, *ssa.MakeChan, *ssa.MakeMap, *ssa.MakeSlice:
 		return notZero
+	case *ssa.Index:
+		if literal, ok := value.X.(*ssa.Const); ok && literal.Value != nil && literal.Value.Kind() == constant.String {
+			contents := constant.StringVal(literal.Value)
+			offset, known := integerValue(value.Index)
+			if !known {
+				offset, known = guardedInteger(value.Index, context)
+			}
+			if len(contents) == 1 && !known {
+				offset, known = 0, true // The only indexed byte on returning executions.
+			}
+			if known && offset >= 0 && offset < int64(len(contents)) {
+				if contents[offset] == 0 {
+					return isZero
+				}
+				return notZero
+			}
+		}
 	case *ssa.MakeInterface:
 		if _, generic := types.Unalias(value.X.Type()).(*types.TypeParam); !generic {
 			return notZero

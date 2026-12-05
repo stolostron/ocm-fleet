@@ -24,6 +24,7 @@ type parameterEffect struct {
 	LocalStorageOnly bool
 	LastWrite        int
 	Publishes        bool
+	ZeroField        int // One-based index of the sole field reset by the helper.
 }
 
 func (fact *functionContract) effectForParameter(index int) parameterEffect {
@@ -54,7 +55,7 @@ func (b *contractBuilder) inferEffects(object *types.Func, declaration *ast.Func
 			continue // Scalar arguments cannot expose mutable caller storage.
 		}
 		effect := b.parameterEffect(parameter, declaration.Body)
-		if effect.Kind != mutationUnknown || effect.Publishes {
+		if effect.Kind != mutationUnknown || effect.Publishes || effect.ZeroField != 0 {
 			effect.Parameter = index
 			effects = append(effects, effect)
 		}
@@ -64,6 +65,9 @@ func (b *contractBuilder) inferEffects(object *types.Func, declaration *ast.Func
 
 func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockStmt) parameterEffect {
 	effect := parameterEffect{Kind: mutationReadOnly}
+	if len(body.List) == 1 {
+		effect.ZeroField = b.directFieldReset(parameter, body.List[0])
+	}
 	// Record only direct writes in the function's top-level statement list.
 	// Early exits and control flow prevent claiming a definite postcondition.
 	writes := make(map[*ast.StarExpr]mutationKind)
@@ -107,7 +111,9 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 					if afterLastWrite {
 						effect.LocalStorageOnly = true // A borrowed argument may address the same global.
 					}
-					if len(node.Rhs) == len(node.Lhs) && expressionObject(b.pass.TypesInfo, node.Rhs[index]) == parameter {
+					if len(node.Rhs) == len(node.Lhs) && b.pass.TypesInfo.TypeOf(node.Rhs[index]) != nil &&
+						expressionObject(b.pass.TypesInfo, node.Rhs[index]) == parameter &&
+						referenceBearingValue(b.pass.TypesInfo.TypeOf(node.Rhs[index])) {
 						effect.Publishes = true
 					}
 				}
@@ -170,6 +176,13 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 						}
 					}
 				}
+			case *ast.SelectorExpr:
+				if selection := b.pass.TypesInfo.Selections[parent]; selection != nil && selection.Kind() == types.FieldVal &&
+					len(selection.Index()) == 1 {
+					_, scalar := selection.Type().Underlying().(*types.Basic)
+					_, returned := ancestors[len(ancestors)-2].(*ast.ReturnStmt)
+					readOnly = scalar && returned
+				}
 			case *ast.BinaryExpr:
 				readOnly = parent.Op == token.EQL || parent.Op == token.NEQ
 			case *ast.CallExpr:
@@ -188,6 +201,28 @@ func (b *contractBuilder) parameterEffect(parameter *types.Var, body *ast.BlockS
 		effect.LastWrite = int(lastWrite - body.Pos())
 	}
 	return effect
+}
+
+func (b *contractBuilder) directFieldReset(parameter *types.Var, statement ast.Stmt) int {
+	assignment, ok := statement.(*ast.AssignStmt)
+	if !ok || assignment.Tok != token.ASSIGN || len(assignment.Lhs) != 1 || len(assignment.Rhs) != 1 {
+		return 0
+	}
+	field, ok := ast.Unparen(assignment.Lhs[0]).(*ast.SelectorExpr)
+	if !ok || expressionObject(b.pass.TypesInfo, field.X) != parameter {
+		return 0
+	}
+	selection := b.pass.TypesInfo.Selections[field]
+	if selection == nil || selection.Kind() != types.FieldVal || !selection.Indirect() || len(selection.Index()) != 1 {
+		return 0
+	}
+	if _, scalar := selection.Type().Underlying().(*types.Basic); !scalar {
+		return 0
+	}
+	if typ := b.pass.TypesInfo.Types[assignment.Rhs[0]]; zeroLiteral(typ.Value) {
+		return selection.Index()[0] + 1
+	}
+	return 0
 }
 
 func (b *contractBuilder) packageStorage(target ast.Expr) bool {
@@ -241,6 +276,23 @@ func (b *contractBuilder) mayChangeAfterWrite(node ast.Node) bool {
 		}
 	case *ast.UnaryExpr:
 		return node.Op == token.ARROW
+	}
+	return false
+}
+
+func referenceBearingValue(t types.Type) bool {
+	if referenceValueType(t) {
+		return true
+	}
+	switch shape := t.Underlying().(type) {
+	case *types.Array:
+		return shape.Len() != 0 && referenceBearingValue(shape.Elem())
+	case *types.Struct:
+		for field := range shape.Fields() {
+			if referenceBearingValue(field.Type()) {
+				return true
+			}
+		}
 	}
 	return false
 }

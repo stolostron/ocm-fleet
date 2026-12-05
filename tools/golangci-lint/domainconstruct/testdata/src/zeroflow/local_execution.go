@@ -304,7 +304,14 @@ func RepairConditionalDeferInOrderedPair(enabled bool, valid ID, use func([]ID))
 func IteratorFailureClearedAtExit(values iter.Seq[bool], valid ID) (id ID, err error) {
 	defer func() { err = nil }()
 	for range values {
-		return "", errors.New("failure") // want "return may produce an empty zeroflow.ID"
+		return "", errors.New("failure") // want "return produces an empty zeroflow.ID"
+	}
+	return valid, nil
+}
+
+func IteratorFailureStatusPreserved(values iter.Seq[bool], valid ID) (id ID, err error) {
+	for range values {
+		return "", errors.New("failure")
 	}
 	return valid, nil
 }

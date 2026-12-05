@@ -108,6 +108,17 @@ ranges over aliases, assigns `target, found = name, true` on a successful
 lookup, and checks `found` before returning `target`. The loop may run zero
 times. The local guard establishes exactly the fact the return needs.
 
+Ownership checks cover deferred arguments as evaluated at registration and
+visible protected writes in a deferred closure body. A captured descriptor
+rebound after registration can reach different storage at function exit.
+Replaying those bindings through function exits is outside the ownership check.
+
+Encoding checks use concrete values discovered during the bounded origin walk,
+including directly boxed scalars. Opaque origins and distinct aggregate origins
+have a finite search budget. When the walk exhausts that budget, an unseen
+payload can go unchecked. A missing-codec diagnostic requires a concrete type
+and an identified codec requirement.
+
 At a cutoff, check the visible operation and drop any inference that depends
 on the hidden effect. For example, returning an aggregate's private map
 exposes it regardless of what a caller later does. Passing a zero local to an
@@ -744,6 +755,11 @@ into its failure result. Generic wrappers retain a bound payload's failure
 source when forwarding its matching error, including with named returns.
 Checking the error makes successful values usable
 without defensive validation, subject to any declared presence guard.
+
+A checked failure can establish a known zero when the concrete scalar
+constructor visibly returns zero on every failure path. A loop-carried error
+can describe an earlier iteration. A guard on the current iteration's error
+leaves the earlier status and the invalidity of its return uncertain.
 
 An API returning `(T, bool)` or `(T, bool, error)` can declare boolean presence:
 

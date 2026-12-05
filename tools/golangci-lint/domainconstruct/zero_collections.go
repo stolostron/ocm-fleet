@@ -556,7 +556,7 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 			}
 			if value.Max != nil {
 				if !view.dynamicStart {
-					view.capacity = capacityBounds{max: -1}
+					view.capacity.min = 0
 					if max, known := integerValue(value.Max); known {
 						view.capacity = exactCapacity(view.start + max)
 					}
@@ -564,6 +564,10 @@ func (c *zeroChecker) collectionOfIn(value ssa.Value, context flowContext) (coll
 			}
 			view.start += low
 			view.value = value
+			if view.end < 0 && !view.dynamicStart && view.capacity.max >= 0 {
+				// A returning reslice cannot extend beyond the backing capacity.
+				view.setLengthBounds(0, max(0, view.capacity.max-view.start))
+			}
 			return view, true
 		}
 	case *ssa.ChangeType:
@@ -628,7 +632,17 @@ func collectionOperandShape(t types.Type) types.Type {
 }
 
 func (c *zeroChecker) collectionStorageProblem(view collectionView, point flowPoint, context flowContext, values map[valueVisit]bool, covered []elementRange, seen map[collectionVisit]bool) *zeroProblem {
-	return c.collectionAtProblem(view, point, point, context, values, covered, seen)
+	view = boundedView(view, context)
+	problem := c.collectionAtProblem(view, point, point, context, values, covered, seen)
+	if problem != nil && !view.dynamicStart {
+		if index, rest, ok := splitElementPath(problem.path); ok && int64(index) >= view.start {
+			if view.shortestEnd != nil && int64(index) >= view.guaranteedEnd() {
+				problem = problem.uncertain()
+			}
+			problem.path = fieldPath(elementLabel(int64(index)-view.start), rest)
+		}
+	}
+	return problem
 }
 
 func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPoint, context flowContext, values map[valueVisit]bool, covered []elementRange, seen map[collectionVisit]bool) *zeroProblem {
@@ -960,7 +974,7 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 		if !edge.possible {
 			continue
 		}
-		if filled, handoff := c.filledByLoop(view, predecessor, point.block, use, context.use, values); filled || handoff != nil {
+		if filled, handoff := c.filledByLoop(view, nil, view.element, predecessor, point.block, use, context.use, values); filled || handoff != nil {
 			var problem *zeroProblem
 			if handoff != nil {
 				problem = c.unfilledCollection(view, covered, reasonInputMayBeZero, context.use).uncertain().
@@ -971,7 +985,12 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 			}
 			continue
 		}
-		if alternatives.add(c.collectionAtProblem(view, flowPoint{predecessor, len(predecessor.Instrs)}, use, edge, values, slices.Clone(covered), seen)) {
+		previous := view
+		if length, ok := view.length.(ssa.Instruction); ok && point.block.Dominates(predecessor) &&
+			length.Block() != nil && point.block.Dominates(length.Block()) {
+			previous.length = nil // The observed length belongs to a later iteration.
+		}
+		if alternatives.add(c.collectionAtProblem(previous, flowPoint{predecessor, len(predecessor.Instrs)}, use, edge, values, slices.Clone(covered), seen)) {
 			break
 		}
 	}
@@ -1360,7 +1379,25 @@ func (c *zeroChecker) collectionWriteToView(destination collectionView, executio
 		}
 		effect, known := c.appendEffectForView(destination, common.Args[1], context)
 		if !known {
-			return nil, false, false
+			writes, known := c.possibleAppendWriteView(common)
+			if !known || !sameStorage(writes.storage, destination.storage) || writes.size() == 0 {
+				return nil, false, false
+			}
+			added, known := c.collectionOfIn(common.Args[1], context)
+			if !known || added.size() != 1 || added.dynamicStart {
+				return nil, false, false
+			}
+			base := len(writes.storage.path)
+			if len(location.path) <= base || !pathPrefix(location.path, writes.storage.path) {
+				return nil, false, false
+			}
+			index := int64(location.path[base])
+			if index < writes.start || writes.end >= 0 && index >= writes.end {
+				return nil, false, false
+			}
+			writes.start, writes.dynamicStart = index, false
+			problem, overlaps := c.copiedFieldProblem(added, writes, location, t, execution, use, values, seen)
+			return problem, false, overlaps
 		}
 		destination, source = effect.writes, effect.added
 	}
@@ -1658,9 +1695,10 @@ func boundedView(view collectionView, context flowContext) collectionView {
 			view.dynamicStart, view.offset = false, nil
 		}
 	}
-	if view.end < 0 && view.length != nil {
+	if view.length != nil && (view.end < 0 || view.shortestEnd != nil) {
 		if upper, known := guardedInteger(view.length, context); known {
-			view.end, view.shortestEnd = view.lengthBase+upper, nil
+			end := minEnd(view.end, max(view.start, view.lengthBase+upper))
+			view.end, view.shortestEnd = end, nil
 		}
 	}
 	return view

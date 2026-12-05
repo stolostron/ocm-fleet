@@ -216,6 +216,7 @@ func ClearDoesNotReachField(n int, valid ID, use func(ID)) {
 	}
 	clear(rows[1:])
 	use(rows[0].ID)
+	use(rows[1].ID) // want "argument is an empty zeroflow.ID"
 }
 
 func CopyFields(valid ID, use func(ID)) {
@@ -443,10 +444,10 @@ func CopyShiftedSource(valid ID, offset int) []ID {
 }
 
 func CopyGuardedSourceOffset(valid ID, offset int) []ID {
-	destination := []ID{valid}
 	if offset != 0 {
-		return destination
+		return []ID{valid}
 	}
+	destination := make([]ID, 1)
 	source := []ID{valid, ""}
 	copy(destination, source[offset:offset][:1])
 	return destination
@@ -526,8 +527,9 @@ func ReturnAfterCopyingRuntimePrefix(raw string, length int) (ID, error) {
 	}
 	source := []*string{&raw}
 	values := make([]*string, 1)
-	copy(values, source[:length])
-	eraseFirstString(values)
+	if copied := copy(values, source[:length]); copied != 0 {
+		eraseFirstString(values)
+	}
 	return ID(raw), nil // want "return may produce an empty zeroflow.ID"
 }
 
@@ -537,8 +539,9 @@ func ReturnAfterCopyingDisjointRuntimePrefix(raw, other string, length int) (ID,
 	}
 	source := []*string{&other, &raw}
 	values := make([]*string, 1)
-	copy(values, source[:length])
-	eraseFirstString(values)
+	if copied := copy(values, source[:length]); copied != 0 {
+		eraseFirstString(values)
+	}
 	return ID(raw), nil
 }
 

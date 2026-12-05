@@ -214,7 +214,7 @@ func SuccessBranch(raw string) {
 func FailureBranch(raw string) {
 	id, err := NewID(raw)
 	if err != nil {
-		Accept(id) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+		Accept(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*type: \"zeroflow[.]ID\""
 	}
 }
 
@@ -222,7 +222,7 @@ func ReassignedError(raw string) {
 	id, err := NewID(raw)
 	err = nil
 	if err == nil {
-		Accept(id) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+		Accept(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*type: \"zeroflow[.]ID\""
 	}
 }
 
@@ -365,4 +365,18 @@ func CorrelatedReturn(condition bool, raw string) (ID, error) {
 		err = errors.New("failure")
 	}
 	return id, err
+}
+
+func idWithFailureFallback(fallback ID, useFallback bool) (ID, error) {
+	if useFallback {
+		return fallback, errors.New("explicit fallback")
+	}
+	return "", errors.New("ID missing")
+}
+
+func FailureWithFallback(fallback ID, useFallback bool) {
+	id, err := idWithFailureFallback(fallback, useFallback)
+	if err != nil {
+		Accept(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*type: \"zeroflow[.]ID\""
+	}
 }

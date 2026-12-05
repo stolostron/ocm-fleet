@@ -31,3 +31,13 @@ func JSONDefaultArrayDecodeIntoAbsentOptional(data []byte) {
 		Name optional.Optional[optionalvalues.ID] `json:"-"`
 	}))
 }
+
+func EncodePromotedOptional(value optional.Optional[string]) {
+	json.Marshal(struct{ optional.Optional[string] }{value}) // want "Optional.*does not declare json serialization"
+}
+
+func EncodeIgnoredOptional(value optional.Optional[string]) {
+	json.Marshal(struct {
+		optional.Optional[string] `json:"-"`
+	}{value})
+}

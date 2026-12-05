@@ -711,3 +711,129 @@ func GenericNamedUnchecked() {
 	id, _ := GenericNamed[ID]()
 	Use(id) // want "reason: unchecked-presence"
 }
+
+//domain:presence
+func lookupWithoutError[T any](value T, found bool) (T, bool) {
+	if !found {
+		var empty T
+		return empty, false
+	}
+	return value, true
+}
+
+func dropWithoutError[T any](value T, found bool) T {
+	out, _ := lookupWithoutError(value, found)
+	return out
+}
+
+func CheckComparedPresence[T any](value T, found bool) T {
+	out, present := lookupWithoutError(value, found)
+	if present == true {
+		return out
+	}
+	return value
+}
+
+func CheckReversedPresence[T any](value T, found bool) T {
+	out, present := lookupWithoutError(value, found)
+	if false != present {
+		return out
+	}
+	return value
+}
+
+func CheckCombinedStatus[T any](value T, found bool, err error) T {
+	out, present, failure := LookupGenericError(value, found, err)
+	if present && failure == nil {
+		return out
+	}
+	return value
+}
+
+func CheckNestedStatus[T any](value T, found bool, err error) T {
+	out, present, failure := LookupGenericError(value, found, err)
+	if present {
+		if failure == nil {
+			return out
+		}
+	}
+	return value
+}
+
+type ResultPair[T any] struct{ A, B T }
+
+func DropIndependentFields[T any](value T, first, second bool) ResultPair[T] {
+	a, _ := lookupWithoutError(value, first)
+	b, _ := lookupWithoutError(value, second)
+	if first {
+		return ResultPair[T]{a, b}
+	}
+	return ResultPair[T]{a, b}
+}
+
+func DropIntoResultLiteral[T any](value T, found bool) ResultPair[T] {
+	return ResultPair[T]{A: dropWithoutError(value, found), B: value}
+}
+
+type failureRecord[T any] struct{ Value T }
+
+func chooseFailureRecord[T any](value T, fail bool) (failureRecord[T], error) {
+	if fail {
+		return failureRecord[T]{}, errors.New("failed")
+	}
+	return failureRecord[T]{Value: value}, nil
+}
+
+func DropStructuredFailure[T any](value T, fail bool) T {
+	record, _ := chooseFailureRecord(value, fail)
+	return record.Value
+}
+
+func CheckStructuredFailure[T any](value T, fail bool) T {
+	record, err := chooseFailureRecord(value, fail)
+	if err != nil {
+		return value
+	}
+	return record.Value
+}
+
+type RawRecord struct{ Raw, Other string }
+
+func clearRaw(record *RawRecord)       { record.Raw = "" }
+func readRaw(record *RawRecord) string { return record.Raw }
+
+func RestoreAfterClear[T ~string](record *RawRecord) T {
+	clearRaw(record)
+	return T(record.Raw)
+}
+
+func RestoreAfterRead[T ~string](record *RawRecord) T {
+	_ = readRaw(record)
+	return T(record.Raw)
+}
+
+func RestoreUnchangedSibling[T ~string](record *RawRecord) T {
+	clearRaw(record)
+	return T(record.Other)
+}
+
+func ConstructInCondition[T ~string](raw string, value T) bool {
+	if T(raw) == value {
+		return true
+	}
+	return false
+}
+
+func ObserveInCondition[T ~string](raw string, value T) bool {
+	if raw == string(value) {
+		return true
+	}
+	return false
+}
+
+func SkipConstructionInCondition[T ~string](raw string, value T) bool {
+	if false && T(raw) == value {
+		return true
+	}
+	return false
+}

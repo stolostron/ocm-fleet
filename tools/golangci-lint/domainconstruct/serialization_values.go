@@ -221,14 +221,25 @@ func (c *serializationChecker) checkBoxedProjection(value ssa.Value, path []int,
 		c.checkBoxedValue(walk.storage.projectedReference(value, path, seen, nil), operand, point, walk)
 		return
 	}
-	search := boxedReferenceSearch(point)
+	search := c.boxedReferenceSearch(operand, point, walk)
 	for candidate := range walk.storage.projectedReferences(value, path, seen, search).origins {
 		c.checkBoxedValue(candidate, operand, point, walk)
 	}
 }
 
-func boxedReferenceSearch(point flowPoint) *referenceSearch {
-	return &referenceSearch{active: make(map[memoryVisit]bool), collectAlternatives: true, observation: point.block}
+func (c *serializationChecker) boxedReferenceSearch(operand encodingOperand, point flowPoint, walk *boxedWalk) *referenceSearch {
+	return &referenceSearch{
+		active: make(map[memoryVisit]bool), collectAlternatives: true, observation: point.block,
+		visitOrigin: func(value ssa.Value) {
+			// A directly boxed scalar has a known type. Check it while it is
+			// visible, even if the retained list of reference origins is full.
+			if box, ok := value.(*ssa.MakeInterface); ok {
+				if _, scalar := box.X.Type().Underlying().(*types.Basic); scalar {
+					c.checkBoxedValue(box, operand, point, walk)
+				}
+			}
+		},
+	}
 }
 
 func (c *serializationChecker) checkBoxedCollection(view collectionView, operand encodingOperand, point, use flowPoint, walk *boxedWalk) {
@@ -279,7 +290,7 @@ func (c *serializationChecker) checkBoxedStorage(location address, t types.Type,
 		c.checkBoxedCollection(view, operand, point, use, walk)
 	default:
 		if operand.operation == "encode" && localStorageRoot(location.root) {
-			for value := range storage.referenceOrigin(location, point, boxedReferenceSearch(use)).origins {
+			for value := range storage.referenceOrigin(location, point, c.boxedReferenceSearch(operand, use, walk)).origins {
 				c.checkBoxedValue(value, operand, use, walk)
 			}
 		} else if value := storage.exactStoredReference(location, point); value != nil {

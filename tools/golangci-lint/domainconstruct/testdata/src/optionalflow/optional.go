@@ -135,7 +135,8 @@ func optionalOrAbsent(valid optionalvalues.ID, err error) (opt.Optional[optional
 
 func optionalOnFailure(valid optionalvalues.ID, err error) (opt.Optional[optionalvalues.ID], error) {
 	if err != nil {
-		return opt.Some(optionalvalues.ID("")), err // want "reason: zero-value"
+		present := opt.Some(optionalvalues.ID("")) // want "(?s)reason: zero-value.*operation: argument"
+		return present, err
 	}
 	return opt.Some(valid), nil
 }
