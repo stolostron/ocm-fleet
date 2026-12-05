@@ -48,6 +48,43 @@ func TestReportsAccumulateAcrossModulesAndReplaceFixedFindings(t *testing.T) {
 	}
 }
 
+func TestFormattingFindingsOnSaveAndInWorkspace(t *testing.T) {
+	editor, root := fixture(t)
+	first := addModule(t, root, "first", "package fixture\nfunc Check(){}\n")
+	second := addModule(t, root, "second", clean)
+	saved := filepath.Join(first, "main.go")
+	tagged := filepath.Join(second, "tagged.go")
+	write(t, tagged, "//go:build format_fixture\n\npackage fixture\nfunc Tagged(){}\n")
+
+	findings := lint(t, editor, first, saved)
+	requireFinding(t, findings, saved, "gofmt")
+	for _, finding := range findings {
+		if finding.Pos.Filename == tagged {
+			t.Fatalf("on-save lint included a different module: %v", finding)
+		}
+	}
+
+	// Syntax outside the active build can fail the formatter while semantic
+	// lint succeeds. Keep the last complete report until both checks recover.
+	invalid := filepath.Join(first, "tagged.go")
+	write(t, invalid, "//go:build format_fixture\n\npackage fixture\nfunc invalid(")
+	findings = lint(t, editor, first, saved)
+	requireFinding(t, findings, saved, "gofmt")
+	requireFinding(t, findings, filepath.Join(first, "go.mod"), "lint-editor")
+	if err := os.Remove(invalid); err != nil {
+		t.Fatal(err)
+	}
+	write(t, saved, clean)
+
+	findings = lint(t, editor, root)
+	requireFinding(t, findings, tagged, "gofmt")
+	for _, finding := range findings {
+		if strings.HasPrefix(finding.Pos.Filename, first+string(filepath.Separator)) {
+			t.Fatalf("fixed module retained an old diagnostic: %v", finding)
+		}
+	}
+}
+
 func TestReportsSurviveFailedRuns(t *testing.T) {
 	editor, root := fixture(t)
 	module := addModule(t, root, "first", unchecked)
@@ -229,7 +266,7 @@ func TestConcurrentModuleRunsDoNotLoseReports(t *testing.T) {
 
 func TestCommandAcceptsGoExtensionFlagsAndPublishesDiagnosticLines(t *testing.T) {
 	editor, root := fixture(t)
-	for _, name := range []string{"golangci-lint", "golangci-lint-editor"} {
+	for _, name := range []string{"golangci-lint", "golangci-lint-editor", "format-go", "goimports"} {
 		data, err := os.ReadFile(filepath.Join(filepath.Dir(editor.binary), name))
 		if err != nil {
 			t.Fatal(err)
@@ -273,11 +310,13 @@ func fixture(t *testing.T) (*editor, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := os.ReadFile("../../../../.golangci.yaml")
-	if err != nil {
-		t.Fatal(err)
+	for _, name := range []string{".golangci.yaml", ".golangci-format.yaml"} {
+		source, err := os.ReadFile(filepath.Join("../../../..", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(root, name), string(source))
 	}
-	write(t, filepath.Join(root, ".golangci.yaml"), string(source))
 	t.Setenv("GOLANGCI_LINT_CACHE", filepath.Join(root, "analysis-cache"))
 	return &editor{workspace: root, binary: binary, cache: filepath.Join(root, ".nx/editor")}, root
 }

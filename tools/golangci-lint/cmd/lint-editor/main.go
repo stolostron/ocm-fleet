@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/golangci/golangci-lint/v2/pkg/exitcodes"
 )
 
 type editor struct {
@@ -108,6 +109,7 @@ func (e *editor) run(ctx context.Context, cwd string, args []string) (findings [
 	defer func() { err = errors.Join(err, lock.Close()) }()
 
 	flags, config := e.arguments(cwd, args)
+	formatConfig := e.formatConfig(config, flags)
 	state := reports{Modules: make(map[string]moduleReport)}
 	data, err := os.ReadFile(filepath.Join(e.cache, "reports.json"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -122,7 +124,7 @@ func (e *editor) run(ctx context.Context, cwd string, args []string) (findings [
 			state = previous
 		}
 	}
-	fingerprint, err := e.fingerprint(config, flags)
+	fingerprint, err := e.fingerprint(config, formatConfig, flags)
 	if err != nil {
 		return collect(state), err
 	}
@@ -135,7 +137,7 @@ func (e *editor) run(ctx context.Context, cwd string, args []string) (findings [
 		return collect(state), err
 	}
 	for _, module := range modules {
-		result, lintErr := e.lint(ctx, module, flags)
+		result, lintErr := e.lint(ctx, module, flags, formatConfig)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -162,7 +164,45 @@ func (e *editor) run(ctx context.Context, cwd string, args []string) (findings [
 	return collect(state), nil
 }
 
-func (e *editor) lint(ctx context.Context, module string, flags []string) (moduleReport, error) {
+func (e *editor) lint(ctx context.Context, module string, flags []string, formatConfig string) (moduleReport, error) {
+	var formatIssues []issue
+	var formatErr error
+	if formatConfig != "" {
+		formatIssues, formatErr = e.checkFormat(ctx, module, formatConfig)
+	}
+	if err := ctx.Err(); err != nil {
+		return moduleReport{}, err
+	}
+	result, lintErr := e.semanticLint(ctx, module, flags)
+	result.Issues = append(result.Issues, formatIssues...)
+	return result, errors.Join(lintErr, formatErr)
+}
+
+func (e *editor) checkFormat(ctx context.Context, module, config string) ([]issue, error) {
+	binary := filepath.Join(filepath.Dir(e.binary), "format-go")
+	cmd := exec.CommandContext(ctx, binary, "--check", "--json", "--config", config, ".")
+	cmd.Dir = module
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	// Allow format-go to cancel its goimports child when the editor cancels.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	data, err := cmd.Output()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == exitcodes.IssuesFound {
+		err = nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("formatting check could not complete; previous findings retained: %w: %s", err, stderr.String())
+	}
+	var result moduleReport
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, fmt.Errorf("decode formatter report: %w", err)
+	}
+	return result.Issues, nil
+}
+
+func (e *editor) semanticLint(ctx context.Context, module string, flags []string) (moduleReport, error) {
 	report := filepath.Join(e.cache, "result.json")
 	if err := os.Remove(report); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return moduleReport{}, err
@@ -213,9 +253,30 @@ func (e *editor) arguments(cwd string, args []string) ([]string, string) {
 	return append(flags, "--config="+config), config
 }
 
-func (e *editor) fingerprint(config string, flags []string) (string, error) {
+func (e *editor) formatConfig(config string, flags []string) string {
+	// Alternate configs retain golangci-lint's own formatter policy. The
+	// --enable-only diagnostic runs also preserve their upstream selection.
+	if filepath.Clean(config) != filepath.Join(e.workspace, ".golangci.yaml") {
+		return ""
+	}
+	for i, flag := range flags {
+		if flag == "--no-config" ||
+			(flag == "--enable-only" && i+1 < len(flags) && flags[i+1] != "") ||
+			(strings.HasPrefix(flag, "--enable-only=") && flag != "--enable-only=") {
+			return ""
+		}
+	}
+	return filepath.Join(e.workspace, ".golangci-format.yaml")
+}
+
+func (e *editor) fingerprint(config, formatConfig string, flags []string) (string, error) {
 	hash := sha256.New()
-	for _, path := range []string{e.binary, config} {
+	files := []string{e.binary, config}
+	if formatConfig != "" {
+		dir := filepath.Dir(e.binary)
+		files = append(files, formatConfig, filepath.Join(dir, "format-go"), filepath.Join(dir, "goimports"))
+	}
+	for _, path := range files {
 		file, err := os.Open(path)
 		if err != nil {
 			return "", err
@@ -332,7 +393,7 @@ func collect(state reports) []issue {
 	slices.SortFunc(findings, func(a, b issue) int {
 		return strings.Compare(a.Pos.String()+a.FromLinter+a.Text, b.Pos.String()+b.FromLinter+b.Text)
 	})
-	return findings
+	return slices.Compact(findings)
 }
 
 func failure(file string, err error) issue {

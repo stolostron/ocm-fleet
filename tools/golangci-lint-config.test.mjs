@@ -15,6 +15,12 @@ const binary = fileURLToPath(
   new URL("../bin/tools/golangci-lint", import.meta.url),
 );
 const config = fileURLToPath(new URL("../.golangci.yaml", import.meta.url));
+const formatConfig = fileURLToPath(
+  new URL("../.golangci-format.yaml", import.meta.url),
+);
+const formatter = fileURLToPath(
+  new URL("../bin/tools/format-go", import.meta.url),
+);
 
 test("identifies the exact custom executable in its version for analysis caching", async () => {
   const digest = createHash("sha256")
@@ -27,10 +33,10 @@ test("identifies the exact custom executable in its version for analysis caching
   );
 });
 
-test("validates the shared config with our pinned linter", async () => {
-  await assert.doesNotReject(
-    run(binary, ["config", "verify", "--config", config]),
-  );
+test("validates both shared policies with our pinned linter", async () => {
+  for (const path of [config, formatConfig]) {
+    await run(binary, ["config", "verify", "--config", path]);
+  }
 });
 
 test("accepts formatted Go code with checked errors", async (t) => {
@@ -329,7 +335,7 @@ test("domain audit separates application and test helpers and writes navigable p
 });
 
 test("formatting preserves registration comments and produces lint-clean, stable imports", async (t) => {
-  const { directory, lint } = await fixture(t);
+  const { directory, format, lint } = await fixture(t);
   // A local dependency reproduces third-party import grouping without downloads.
   await writeFile(
     join(directory, "go.mod"),
@@ -369,12 +375,6 @@ func Check(value int) string {return fmt.Sprint(first.Value(value) + parser.Valu
 func Label(value int) string {return strconv.Itoa(value)}
 `,
   );
-  const format = () =>
-    run(binary, ["fmt", "--config", config, "./..."], {
-      cwd: directory,
-      env: { ...process.env, GOWORK: "off" },
-    });
-
   await format();
   const formatted = await readFile(path, "utf8");
   assert.match(formatted, /\/\/ Register custom handlers/);
@@ -386,6 +386,7 @@ func Label(value int) string {return strconv.Itoa(value)}
       throw error;
     }),
   );
+  await format(["--check"]);
   await format();
   assert.equal(await readFile(path, "utf8"), formatted);
 });
@@ -551,15 +552,16 @@ test("excludes generated code only with the standard header", async (t) => {
 });
 
 test("reports formatting issues without modifying sources", async (t) => {
-  const { directory, lint } = await fixture(t);
+  const { directory, format, lint } = await fixture(t);
   const path = join(directory, "main.go");
   const source = "package lintfixture\n\nfunc Check() int {return 1}\n";
   await writeFile(path, source);
-  await assert.rejects(lint(), (error) => {
+  await lint();
+  await assert.rejects(format(["--check"]), (error) => {
     assert.equal(error.code, 1);
     assert.match(
       error.stdout + error.stderr,
-      /File is not properly formatted \((?:gofmt|goimports)\)/,
+      /File needs Go formatting \(gofmt\)/,
     );
     return true;
   });
@@ -644,8 +646,8 @@ func Order(values []float64) {
   await lint();
 });
 
-// Real modules exercise config paths, formatter checks, exclusions, and exit
-// statuses without third-party dependencies or running the fixture's Go code.
+// Real modules exercise both policies and their exit statuses without
+// running the fixture's Go code.
 async function fixture(t, { project = "" } = {}) {
   const root = await mkdtemp(join(tmpdir(), "ocm-fleet-lint-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -664,8 +666,8 @@ async function fixture(t, { project = "" } = {}) {
   );
   return {
     directory,
-    format: () =>
-      run(binary, ["fmt", "--config", configuration, "./..."], {
+    format: (args = []) =>
+      run(formatter, [...args, "--config", formatConfig, "."], {
         cwd: directory,
         env: { ...process.env, GOWORK: "off" },
       }),

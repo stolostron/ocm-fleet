@@ -250,7 +250,17 @@ test("workspace verification propagates a selected module's lint failure while r
 
 test("workspace lint reports findings without editing source", async (t) => {
   const { root, task, source } = await fixture(t);
-  await assert.rejects(task("lint:go", "ocm-fleet"));
+  const tagged =
+    "//go:build format_fixture\n\npackage lintfixture\nfunc Tagged(){}\n";
+  const taggedPath = join(root, "server/tagged.go");
+  await writeFile(taggedPath, tagged);
+  await assert.rejects(task("lint:go", "ocm-fleet"), (error) => {
+    const diagnostics = error.stdout + error.stderr;
+    assert.match(diagnostics, /main\.go:\d+:\d+: .*\(gofmt\)/);
+    assert.match(diagnostics, /tagged\.go:\d+:\d+: .*\(gofmt\)/);
+    return true;
+  });
+  assert.equal(await readFile(taggedPath, "utf8"), tagged);
   assert.equal(await readFile(join(root, "server/main.go"), "utf8"), source);
 });
 
@@ -331,7 +341,9 @@ async function fixture(t, { serverTestPolicy = false } = {}) {
       join(root, "bin/tools", name),
     );
   }
-  await cp(join(repository, ".golangci.yaml"), join(root, ".golangci.yaml"));
+  for (const path of [".golangci.yaml", ".golangci-format.yaml"]) {
+    await cp(join(repository, path), join(root, path));
+  }
   const { targetDefaults, namedInputs } = parseJson(
     await readFile(join(repository, "nx.json"), "utf8"),
   );
@@ -340,7 +352,10 @@ async function fixture(t, { serverTestPolicy = false } = {}) {
     targetDefaults,
     namedInputs: {
       goSource: ["{projectRoot}/**/*"],
-      goLintConfig: ["{workspaceRoot}/.golangci.yaml"],
+      goLintConfig: [
+        "{workspaceRoot}/.golangci.yaml",
+        "{workspaceRoot}/.golangci-format.yaml",
+      ],
       goRuntime: namedInputs.goRuntime,
       uiSource: ["{projectRoot}/**/*.js"],
       eslintConfig: [],
@@ -364,10 +379,8 @@ async function fixture(t, { serverTestPolicy = false } = {}) {
     ]),
   );
   targets["lint:go:config"] = {
-    executor: "nx:run-commands",
-    options: {
-      command: "bin/tools/golangci-lint config verify --config .golangci.yaml",
-    },
+    ...project.targets["lint:go:config"],
+    dependsOn: [],
     cache: false,
   };
   await writeJSON(join(root, "project.json"), {
@@ -394,7 +407,7 @@ async function fixture(t, { serverTestPolicy = false } = {}) {
     project.targets.lint.inputs = [
       "{projectRoot}/**/*.go",
       "{projectRoot}/go.mod",
-      "{workspaceRoot}/.golangci.yaml",
+      "goLintConfig",
     ];
     project.targets.test = {
       executor: "nx:run-commands",
