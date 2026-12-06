@@ -638,13 +638,24 @@ func (c *zeroChecker) parameterFieldStorage(value *ssa.Field) (address, bool) {
 	return address{}, false
 }
 
-// SSA can keep a by-value parameter in a local slot to address its fields.
+// A pointer parameter's field has the incoming descriptor until a write can
+// reach the header. SSA can also keep a by-value parameter in a local slot.
 func (c *zeroChecker) loadedParameterField(load *ssa.UnOp, location address) (address, bool) {
-	allocation, local := location.root.(*ssa.Alloc)
-	if !local || allocation.Heap || len(location.path) == 0 || allocation.Referrers() == nil {
+	if len(location.path) == 0 {
 		return address{}, false
 	}
 	end := instructionPoint(load)
+	if parameter, incoming := location.root.(*ssa.Parameter); incoming && parameter.Parent() == load.Parent() {
+		start := flowPoint{block: load.Parent().Blocks[0]}
+		if c.storageUnchanged(location, start, end, make(map[*ssa.BasicBlock]bool)) && !c.work.exhausted() {
+			return location, true
+		}
+		return address{}, false
+	}
+	allocation, local := location.root.(*ssa.Alloc)
+	if !local || allocation.Heap || allocation.Referrers() == nil {
+		return address{}, false
+	}
 	for _, reference := range *allocation.Referrers() {
 		if !c.work.take() {
 			return address{}, false

@@ -13,7 +13,7 @@ func TestSliceViewCutoffPreservesOnlyVisibleEvidence(t *testing.T) {
 		for index := range views {
 			views[index].storageSliceSpan = storageSliceSpan{origin: &ast.CompositeLit{}, end: 1, limit: 1}
 			if evidence.policy != nil {
-				views[index].slots = map[int64]ownership{0: evidence}
+				views[index].slots = []sliceSlotRange{{start: 0, end: 1, binding: sliceSlotBinding{owner: evidence}}}
 			}
 		}
 		return &repackedSlice{views: views}

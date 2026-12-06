@@ -3,7 +3,6 @@ package domainconstruct
 import (
 	"go/ast"
 	"go/types"
-	"maps"
 	"slices"
 )
 
@@ -19,18 +18,45 @@ type sliceWrite struct {
 	kind        sliceWriteKind
 	destination *repackedSlice
 	index       int64
-	owner       ownership
+	element     sliceSlotBinding
 	source      *repackedSlice
 	sourceLen   int64
 }
 
-func (c *checker) applyAssignedSliceCopies(values []ast.Expr, ancestors []ast.Node) {
-	for _, value := range values {
-		if call, ok := ast.Unparen(value).(*ast.CallExpr); ok {
-			if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok && builtin.Name() == "copy" {
-				c.applySliceCopy(call, ancestors)
+func (c *checker) sliceWriteBuiltin(call *ast.CallExpr) string {
+	if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok {
+		switch builtin.Name() {
+		case "copy", "clear":
+			return builtin.Name()
+		}
+	}
+	return ""
+}
+
+// Finish checking and applying each call before evaluating its sibling.
+// Deferred calls still check the operands at registration.
+func (c *checker) finishSliceCall(call *ast.CallExpr, ancestors []ast.Node) {
+	operation := c.sliceWriteBuiltin(call)
+	if operation == "" {
+		return
+	}
+	c.checkCallTransfers(call, ancestors)
+	if len(ancestors) != 0 {
+		switch statement := ancestors[len(ancestors)-1].(type) {
+		case *ast.DeferStmt:
+			if statement.Call == call {
+				return
+			}
+		case *ast.GoStmt:
+			if statement.Call == call {
+				return
 			}
 		}
+	}
+	if operation == "copy" {
+		c.applySliceCopy(call, ancestors)
+	} else if slice, _ := c.repackedSource(call.Args[0], ancestors); slice != nil {
+		c.applySliceWrite(sliceWrite{destination: slice, kind: sliceClear}, ancestors, nil)
 	}
 }
 
@@ -42,10 +68,15 @@ func (c *checker) applySliceCopy(call *ast.CallExpr, ancestors []ast.Node) {
 	if destination == nil {
 		return
 	}
-	source, _ := c.repackedSource(call.Args[1], ancestors)
+	operand := call.Args[1]
+	source, _ := c.repackedSource(operand, ancestors)
+	owner := c.sliceElementsOwner(operand, unknownSliceBound, false, ancestors)
+	if owner.policy == nil {
+		owner = c.sliceElementsOwner(operand, unknownSliceBound, false, nil)
+	}
 	c.applySliceWrite(sliceWrite{
-		kind: sliceCopy, destination: destination, source: source, sourceLen: c.sliceLength(call.Args[1]),
-		owner: c.storageBindingOwner(call.Args[1], ancestors),
+		kind: sliceCopy, destination: destination, source: source, sourceLen: c.sliceLength(operand),
+		element: sliceSlotBinding{owner: owner, borrowed: c.borrowedStorage(operand)},
 	}, ancestors, nil)
 }
 
@@ -107,62 +138,28 @@ func (c *checker) sliceAfterWrite(candidate *repackedSlice, write sliceWrite, an
 			destinations = destinations[index : index+1]
 			missing = false
 		}
-		var updated map[int64]ownership
-		update := func(slot int64) {
-			prior := view.slots[slot]
-			var owner ownership
-			if missing {
-				owner = prior
-			}
+		bounds, affected := write.boundaries(view, destinations)
+		if !affected {
+			continue
+		}
+		var updated []sliceSlotRange
+		for start, end := range sliceIntervals(bounds) {
+			prior := sliceSlotAt(view.slots, start)
+			binding := prior
 			for index, destination := range destinations {
 				next := prior
 				if view.origin == destination.origin {
-					next = c.slotAfterWrite(prior, write, destination, slot, ancestors)
+					next = c.slotAfterWrite(prior, write, destination, start, ancestors)
 				}
 				if index == 0 && !missing {
-					owner = next
+					binding = next
 				} else {
-					owner = c.joinOwnership(owner, next, ancestors)
+					binding = c.joinSliceSlot(binding, next, ancestors)
 				}
 			}
-			if owner == prior {
-				return
-			}
-			if updated == nil {
-				updated = make(map[int64]ownership, len(view.slots)+1)
-				maps.Copy(updated, view.slots)
-			}
-			if owner.policy == nil {
-				delete(updated, slot)
-			} else {
-				updated[slot] = owner
-			}
+			updated = appendSliceSlots(updated, start, end, binding)
 		}
-		// Iterate sparse tracked slots and offsets supplied by the write. The
-		// amount of work stays independent of the collection's declared size.
-		for slot := range view.slots {
-			update(slot)
-		}
-		for _, destination := range destinations {
-			if destination.origin != view.origin {
-				continue
-			}
-			switch write.kind {
-			case sliceAssign:
-				update(destination.low + write.index)
-			case sliceCopy:
-				if write.source != nil {
-					for _, source := range write.source.views {
-						for slot := range source.slots {
-							if slot >= source.low {
-								update(destination.low + slot - source.low)
-							}
-						}
-					}
-				}
-			}
-		}
-		if updated != nil {
+		if !slices.Equal(view.slots, updated) {
 			if result == candidate {
 				result = &repackedSlice{views: slices.Clone(candidate.views), missing: candidate.missing}
 			}
@@ -172,72 +169,118 @@ func (c *checker) sliceAfterWrite(candidate *repackedSlice, write sliceWrite, an
 	return result
 }
 
-func (c *checker) slotAfterWrite(prior ownership, write sliceWrite, destination storageSliceView, slot int64, ancestors []ast.Node) ownership {
+// Include all boundaries where a slot's old binding, the destination coverage,
+// or the copied source binding can change.
+func (write sliceWrite) boundaries(view storageSliceView, destinations []storageSliceView) ([]int64, bool) {
+	var bounds []int64
+	affected := false
+	for _, destination := range destinations {
+		if destination.origin != view.origin {
+			continue
+		}
+		affected = true
+		start := destination.low
+		end := minEnd(destination.end, destination.limit)
+		if write.kind == sliceAssign {
+			start += write.index
+			if !destination.dynamicLow {
+				end = start + 1
+			}
+		}
+		bounds = append(bounds, start, end)
+		if write.kind != sliceCopy || destination.dynamicLow {
+			continue
+		}
+		if write.source == nil && write.sourceLen != unknownSliceBound {
+			bounds = append(bounds, start+write.sourceLen)
+		}
+		if write.source != nil {
+			for _, source := range write.source.views {
+				if sourceEnd := minEnd(source.limit, source.end); sourceEnd != unknownSliceBound {
+					bounds = append(bounds, start+sourceEnd-source.low)
+				}
+				if !source.dynamicLow {
+					bounds = sliceSlotBoundaries(bounds, source.slots, start-source.low)
+				}
+			}
+		}
+	}
+	return sliceSlotBoundaries(bounds, view.slots, 0), affected
+}
+
+func (c *checker) slotAfterWrite(prior sliceSlotBinding, write sliceWrite, destination storageSliceView, slot int64, ancestors []ast.Node) sliceSlotBinding {
 	offset := slot - destination.low
-	if write.kind == sliceAssign {
+	if write.kind == sliceAssign && !destination.dynamicLow {
 		if offset == write.index {
-			return write.owner
+			return write.element
 		}
 		return prior
 	}
 	reach := destination.elementReach(offset)
-	if reach == isZero {
+	if reach == isZero || write.kind == sliceAssign && offset < write.index {
 		return prior
 	}
-	var owner ownership
-	if write.kind == sliceCopy {
-		owner, reach = c.copiedSlotOwner(prior, write, offset, reach, ancestors)
+	switch write.kind {
+	case sliceCopy:
+		if destination.dynamicLow {
+			return c.joinSliceSlot(prior, write.element, ancestors)
+		}
+		return c.copiedSlotBinding(prior, write, offset, reach, ancestors)
+	case sliceAssign:
+		return c.joinSliceSlot(prior, write.element, ancestors)
+	case sliceClear:
+		if reach == notZero {
+			return sliceSlotBinding{}
+		}
 	}
-	switch reach {
-	case isZero:
-		return prior
-	case unknown:
-		return c.joinOwnership(prior, owner, ancestors)
-	default:
-		return owner
-	}
+	return c.joinSliceSlot(prior, sliceSlotBinding{}, ancestors)
 }
 
-func (c *checker) copiedSlotOwner(prior ownership, write sliceWrite, offset int64, destination truth, ancestors []ast.Node) (ownership, truth) {
+func (c *checker) copiedSlotBinding(prior sliceSlotBinding, write sliceWrite, offset int64, destination truth, ancestors []ast.Node) sliceSlotBinding {
 	if write.source == nil {
 		switch {
 		case write.sourceLen == unknownSliceBound:
-			return write.owner, unknown
+			return c.joinSliceSlot(prior, write.element, ancestors)
 		case offset >= write.sourceLen:
-			return ownership{}, isZero
+			return prior
+		case destination == unknown:
+			return c.joinSliceSlot(prior, write.element, ancestors)
 		default:
-			return write.owner, destination
+			return write.element
 		}
 	}
-	var owner ownership
+	binding := prior
 	if write.source.missing {
-		owner = c.joinOwnership(prior, write.owner, ancestors)
+		binding = c.joinSliceSlot(prior, write.element, ancestors)
 	}
 	for index, source := range write.source.views {
 		next := prior
 		if reach := source.elementReach(offset); reach != isZero {
-			next = source.slots[source.low+offset]
+			if source.dynamicLow {
+				next = write.element
+			} else {
+				next = sliceSlotAt(source.slots, source.low+offset)
+			}
 			if destination == unknown || reach == unknown {
-				next = c.joinOwnership(prior, next, ancestors)
+				next = c.joinSliceSlot(prior, next, ancestors)
 			}
 		}
 		if index == 0 && !write.source.missing {
-			owner = next
+			binding = next
 		} else {
-			owner = c.joinOwnership(owner, next, ancestors)
+			binding = c.joinSliceSlot(binding, next, ancestors)
 		}
 	}
-	return owner, notZero // Each source alternative has accounted for a skipped write.
+	return binding
 }
 
 func (view storageSliceView) elementReach(offset int64) truth {
-	if slot := view.low + offset; offset >= 0 && (view.limit == unknownSliceBound || slot < view.limit) {
-		if view.end == unknownSliceBound {
-			return unknown
-		}
-		if slot < view.end {
-			return notZero
-		}
+	end := minEnd(view.limit, view.end)
+	if offset < 0 || end != unknownSliceBound && view.low+offset >= end {
+		return isZero
 	}
-	return isZero
+	if view.dynamicLow || view.end == unknownSliceBound {
+		return unknown
+	}
+	return notZero
 }

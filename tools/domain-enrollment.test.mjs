@@ -162,6 +162,135 @@ test("enrolled server functions detect shared labels and an unchecked alias resu
   }
 });
 
+test("enrolled manifest methods retain ownership through shallow copies", async (t) => {
+  const { root, server, config } = await temporaryEnrollment(t);
+  const delivery = {
+    path: "internal/domain/delivery.go",
+    name: "(d *Delivery) Manifests",
+  };
+  const strategy = {
+    path: "internal/domain/inline_manifest.go",
+    name: "(s *InlineManifestStrategy) Generate",
+  };
+  const deliveryPath = join(server, delivery.path);
+  const strategyPath = join(server, strategy.path);
+  const deliverySource = await readFile(deliveryPath, "utf8");
+  const strategySource = await readFile(strategyPath, "utf8");
+  const accessor =
+    "func (d *Delivery) Manifests() []Manifest { return d.manifests }";
+  const generateCopy = "\tcopy(result, s.Manifests)";
+  assert.ok(deliverySource.includes(accessor));
+  assert.ok(strategySource.includes(generateCopy));
+
+  const runtimeTest = join(
+    server,
+    "internal/domain/enrolled_manifest_copy_test.go",
+  );
+  for (const shared of [false, true]) {
+    const copy = (destination, source) =>
+      shared
+        ? `\tcopy(${destination}, ${source})`
+        : `\tfor index, manifest := range ${source} {
+		manifest.Raw = append([]byte(nil), manifest.Raw...)
+		${destination}[index] = manifest
+	}`;
+    await writeFile(
+      deliveryPath,
+      deliverySource.replace(
+        accessor,
+        `func (d *Delivery) Manifests() []Manifest {
+	out := make([]Manifest, len(d.manifests))
+${copy("out", "d.manifests")}
+	return out
+}`,
+      ),
+    );
+    await writeFile(
+      strategyPath,
+      strategySource
+        .replace(
+          "type InlineManifestStrategy struct",
+          "//\n//domain:constructors NewInlineManifestStrategy\ntype InlineManifestStrategy struct",
+        )
+        .replace(generateCopy, copy("result", "s.Manifests")) +
+        `
+func NewInlineManifestStrategy(manifests []Manifest) *InlineManifestStrategy {
+	return &InlineManifestStrategy{Manifests: manifests}
+}
+`,
+    );
+    await writeFile(
+      runtimeTest,
+      `package domain
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestEnrolledManifestCopy(t *testing.T) {
+	makeManifests := func() []Manifest {
+		return []Manifest{{ManifestType: "test.manifest", Raw: []byte("\\\"abc\\\"")}}
+	}
+	t.Run("Delivery", func(t *testing.T) {
+		delivery := NewDelivery("delivery", "fulfillment", "target", makeManifests(), 1, time.Unix(0, 0))
+		delivery.Manifests()[0].Raw[1] = 'x'
+		if got := delivery.manifests[0].Raw[1] == 'x'; got != ${shared} {
+			t.Errorf("returned bytes share delivery storage = %t", got)
+		}
+	})
+	t.Run("InlineManifestStrategy", func(t *testing.T) {
+		strategy := NewInlineManifestStrategy(makeManifests())
+		result, err := strategy.Generate(context.Background(), GenerateContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result[0].Raw[1] = 'x'
+		if got := strategy.Manifests[0].Raw[1] == 'x'; got != ${shared} {
+			t.Errorf("returned bytes share strategy storage = %t", got)
+		}
+	})
+}
+`,
+    );
+    const packages = ["./internal/domain"];
+    await promisify(execFile)(
+      "go",
+      ["test", "-count=1", "-run=^TestEnrolledManifestCopy$", ...packages],
+      { cwd: server, env: { ...process.env, GOWORK: "off" } },
+    );
+    const issues = await lintEnrollment(
+      root,
+      server,
+      config,
+      shared ? "shallow-manifests" : "detached-manifests",
+      packages,
+    );
+    for (const [method, type, value] of [
+      [delivery, "Delivery", "out"],
+      [strategy, "InlineManifestStrategy", "result"],
+    ]) {
+      assert.deepEqual(
+        await functionFindings(server, method, issues),
+        shared
+          ? [
+              {
+                Rule: "domainconstruct.mutable-exposure",
+                Certainty: "possible",
+                Operation: "return",
+                Type: domainPackage + "." + type,
+                Value: value,
+                Path: "",
+              },
+            ]
+          : [],
+        method.name,
+      );
+    }
+  }
+});
+
 async function temporaryEnrollment(t) {
   const root = await mkdtemp(join(tmpdir(), "fleet-domain-enrollment-"));
   t.after(() => rm(root, { recursive: true, force: true }));

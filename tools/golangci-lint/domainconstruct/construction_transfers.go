@@ -266,7 +266,11 @@ func (c *checker) storeDestination(target ast.Expr) storageReach {
 // An assignment through a parameter's pointer, map, or slice reaches caller
 // storage. Replacing a descriptor in a by-value parameter stays local.
 func storeUsesReference(info *types.Info, target ast.Expr) bool {
-	for {
+	return storeUsesReferenceBelow(info, target, nil)
+}
+
+func storeUsesReferenceBelow(info *types.Info, target, stop ast.Expr) bool {
+	for ast.Unparen(target) != stop {
 		switch targetExpr := ast.Unparen(target).(type) {
 		case *ast.StarExpr:
 			return true
@@ -293,6 +297,7 @@ func storeUsesReference(info *types.Info, target ast.Expr) bool {
 			return false
 		}
 	}
+	return false
 }
 
 func (c *checker) checkLiteralTransfers(literal *ast.CompositeLit, ancestors []ast.Node) {

@@ -58,10 +58,18 @@ func run(pass *analysis.Pass) (any, error) {
 func (c *checker) walk(root ast.Node, ancestors []ast.Node) {
 	ast.Inspect(root, func(node ast.Node) bool {
 		if node == nil {
+			finished := ancestors[len(ancestors)-1]
 			ancestors = ancestors[:len(ancestors)-1]
+			if call, ok := finished.(*ast.CallExpr); ok {
+				c.finishSliceCall(call, ancestors)
+			}
 			return true
 		}
 		if !c.check(node, ancestors) {
+			return false
+		}
+		if comparison, ok := node.(*ast.BinaryExpr); ok && (comparison.Op == token.LAND || comparison.Op == token.LOR) {
+			c.walkShortCircuit(comparison, append(ancestors, comparison))
 			return false
 		}
 		ancestors = append(ancestors, node)
@@ -85,6 +93,9 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 	case *ast.CallExpr:
 		if c.pass.TypesInfo.Types[node.Fun].IsType() {
 			return c.checkConversion(node, ancestors)
+		}
+		if c.sliceWriteBuiltin(node) != "" {
+			return true // Check the write after evaluating the operands.
 		}
 		c.checkCallTransfers(node, ancestors)
 		c.checkGenericConstruction(node, ancestors)
@@ -395,7 +406,7 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 			if owner.policy != nil && !c.approved(owner.policy, ancestors) {
 				return owner
 			}
-			if ast.Unparen(addressTarget) == expr {
+			if addressTarget != nil && !storeUsesReferenceBelow(c.pass.TypesInfo, addressTarget, expr) {
 				return ownership{} // Replacing an outer slot leaves the pointee alone.
 			}
 			return c.repackedAccessOwner(slice, expr, ancestors)

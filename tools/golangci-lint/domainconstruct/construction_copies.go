@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/types"
 	"maps"
+	"slices"
 )
 
 // A shallow copy retains each reference-bearing member's binding. The default
@@ -170,39 +171,37 @@ func (c *checker) projectedCopiedMember(value ast.Expr) (storageBinding, bool) {
 
 func (c *checker) copiedLocation(value ast.Expr) (descriptorTarget, bool) {
 	var target descriptorTarget
-	for base, index := c.valueMember(value); base != nil; base, index = c.valueMember(base) {
+	for {
+		var base ast.Expr
+		switch member := c.withoutStorageWrappers(value).(type) {
+		case *ast.SelectorExpr:
+			selection := c.pass.TypesInfo.Selections[member]
+			if selection == nil || selection.Kind() != types.FieldVal || selection.Indirect() {
+				return descriptorTarget{}, false
+			}
+			for _, index := range slices.Backward(selection.Index()) {
+				target.path = append(target.path, int64(index))
+			}
+			base = member.X
+		case *ast.IndexExpr:
+			index, fixed := c.fixedStorageIndex(member)
+			if _, array := operandUnderlying(c.pass.TypesInfo.TypeOf(member.X)).(*types.Array); !array || !fixed {
+				return descriptorTarget{}, false
+			}
+			target.path = append(target.path, index)
+			base = member.X
+		default:
+			return descriptorTarget{}, false
+		}
 		if c.policy(c.pass.TypesInfo.TypeOf(base)) != nil {
-			break // Keep construction permission checks on enrolled representations.
+			return descriptorTarget{}, false // Enrolled representations use their policy.
 		}
-		target.path = append(target.path, index)
 		if identifier, ok := ast.Unparen(base).(*ast.Ident); ok {
-			variable := c.localStorageVariable(identifier, true)
-			if variable == nil {
-				break
-			}
-			target.variable = variable
-			// Member paths are stored leaf-first to keep traversal iterative.
-			return target, true
+			target.variable = c.localStorageVariable(identifier, true)
+			return target, target.variable != nil
 		}
+		value = base
 	}
-	return descriptorTarget{}, false
-}
-
-func (c *checker) valueMember(value ast.Expr) (ast.Expr, int64) {
-	switch value := c.withoutStorageWrappers(value).(type) {
-	case *ast.SelectorExpr:
-		selection := c.pass.TypesInfo.Selections[value]
-		if selection != nil && selection.Kind() == types.FieldVal && !selection.Indirect() && len(selection.Index()) == 1 {
-			return value.X, int64(selection.Index()[0])
-		}
-	case *ast.IndexExpr:
-		if _, array := operandUnderlying(c.pass.TypesInfo.TypeOf(value.X)).(*types.Array); array {
-			if index, fixed := c.fixedStorageIndex(value); fixed {
-				return value.X, index
-			}
-		}
-	}
-	return nil, 0
 }
 
 func (c *checker) fixedStorageIndex(access *ast.IndexExpr) (int64, bool) {

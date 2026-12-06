@@ -124,8 +124,17 @@ joined descriptor possible.
 A range or spread reads elements up to the view's length. A copy also respects
 the destination's length, and a slice-to-array conversion reads the converted
 prefix. A descriptor handed off to a caller exposes slots up to capacity.
-A definite copy or clear replaces the covered slot bindings. A write to a
-possibly covered slot preserves both outcomes.
+Copying into fresh outer storage retains the references carried by the
+source elements. The analyzer records these references over ranges, including
+when a protected source has an unknown length. A definite copy or clear
+replaces the covered bindings. A write to a possibly covered slot preserves
+both outcomes. A fixed upper bound limits the read even when the lower bound
+varies.
+
+A named view retains its known length. A slice recovered from a caller's
+interface value retains the caller's backing. Calls that copy or clear slots
+apply their effects as the expression is evaluated, including in comparisons
+and before the next call on the right side of a parallel assignment.
 
 A sequential loop can establish a whole row with either a row assignment or
 individual writes to its required fields. For a bounded collection with
@@ -775,8 +784,10 @@ A checked failure can establish a known zero when the concrete scalar
 constructor visibly returns zero on every failure path. A visible call
 that could overwrite the projected zero through a compatible borrowed pointer
 weakens that evidence. This includes pointers packed into variadic arguments
-and calls evaluated inside a comparison. A write to an independent allocation
-preserves the earlier fact. A loop-carried error
+and calls evaluated inside a comparison or unary expression. For a mutating
+variadic spread with unresolved elements, compatible pointer projections can
+lose their definite-zero proof. Read-only variadic calls and direct writes
+to independent allocations preserve the earlier fact. A loop-carried error
 can describe an earlier iteration. A guard on the current iteration's error
 leaves the earlier status and the invalidity of its return uncertain.
 
@@ -978,7 +989,9 @@ unfilled slots past the original length, up to that high bound.
 A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
-prefix written by every feasible source. This covers direct branch joins and
+prefix written by every feasible source. A destination sized from an incoming
+slice field is fully filled by a copy from the same field when its descriptor
+stays unchanged. This covers direct branch joins and
 summarized slice allocations. A shifted copy with unresolved offset can
 contribute a possible zero from the reachable source range. A field written by
 a copy or by append into spare capacity is traced to its source at the write.

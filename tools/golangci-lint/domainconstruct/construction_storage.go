@@ -17,6 +17,7 @@ type storageBinding struct {
 	write       *descriptorWrite
 	fresh       bool
 	borrowed    storageReach
+	length      sliceLengthFact
 }
 
 type storageReach uint8
@@ -434,24 +435,61 @@ func discardStorageLocals(bindings map[*types.Var]storageBinding, node ast.Node)
 	})
 }
 
-// A directly held descriptor pointer keeps its named target live after the
-// lexical scope ends. The variable itself cannot be named outside that scope.
+// Descriptor pointers reachable from outside a scope keep their targets live.
 func pruneStorageLocals(bindings map[*types.Var]storageBinding, local func(*types.Var) bool) {
-	live := make(map[*types.Var]bool)
-	for variable, binding := range bindings {
-		if local(variable) {
-			continue
-		}
-		if binding.descriptors != nil {
-			for _, target := range binding.descriptors.targets {
-				live[target.variable] = true
+	var live map[*types.Var]bool
+	var visited map[*copiedStorage]bool
+	var retain func(storageBinding)
+	retain = func(binding storageBinding) {
+		if copy := binding.copied; copy != nil && len(copy.members) != 0 && !visited[copy] {
+			if visited == nil {
+				visited = make(map[*copiedStorage]bool)
 			}
+			visited[copy] = true
+			for _, member := range copy.members {
+				retain(member)
+			}
+		}
+		if targets := binding.descriptors; targets != nil {
+			for _, target := range targets.targets {
+				if live[target.variable] {
+					continue
+				}
+				if live == nil {
+					live = make(map[*types.Var]bool)
+				}
+				live[target.variable] = true
+				retain(bindings[target.variable])
+			}
+		}
+	}
+	for variable, binding := range bindings {
+		if !local(variable) {
+			retain(binding)
 		}
 	}
 	for variable := range bindings {
 		if local(variable) && !live[variable] {
 			delete(bindings, variable)
 		}
+	}
+}
+
+// Evaluate the right operand on its own path when its execution is conditional.
+func (c *checker) walkShortCircuit(comparison *ast.BinaryExpr, ancestors []ast.Node) {
+	c.walk(comparison.X, ancestors)
+	left := c.pass.TypesInfo.Types[comparison.X].Value
+	if left != nil && constant.BoolVal(left) == (comparison.Op == token.LAND) {
+		c.walk(comparison.Y, ancestors)
+		return
+	}
+	skipped := c.storageAliases
+	c.storageAliases = maps.Clone(skipped)
+	c.walk(comparison.Y, ancestors)
+	evaluated := c.storageAliases
+	c.storageAliases = skipped
+	if left == nil {
+		c.mergeStorageAliases(evaluated, ancestors)
 	}
 }
 
@@ -528,10 +566,18 @@ func (c *checker) mergeStorageBinding(prior, incoming storageBinding, ancestors 
 	}
 	prior.descriptors = mergeDescriptorTargets(prior.descriptors, incoming.descriptors)
 	prior.fresh = prior.fresh && incoming.fresh
-	if prior.borrowed != incoming.borrowed {
-		prior.borrowed = storagePossiblyBorrowed
+	prior.borrowed = joinStorageReach(prior.borrowed, incoming.borrowed)
+	if prior.length != incoming.length {
+		prior.length = sliceLengthFact{}
 	}
 	return prior
+}
+
+func joinStorageReach(first, second storageReach) storageReach {
+	if first == second {
+		return first
+	}
+	return storagePossiblyBorrowed
 }
 
 // An owner survives a branch join if either path reaches it. The claim is
@@ -617,7 +663,6 @@ func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node)
 			for _, spec := range declaration.Specs {
 				spec := spec.(*ast.ValueSpec)
 				c.walk(spec, declarationAncestors)
-				c.applyAssignedSliceCopies(spec.Values, declarationAncestors)
 				c.bindLocalStorage(len(spec.Names), func(index int) ast.Expr { return spec.Names[index] }, spec.Values, declarationAncestors)
 			}
 		} else {
@@ -625,7 +670,6 @@ func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node)
 		}
 	case *ast.AssignStmt:
 		c.walk(statement, ancestors)
-		c.applyAssignedSliceCopies(statement.Rhs, ancestors)
 		if statement.Tok == token.ASSIGN || statement.Tok == token.DEFINE {
 			c.bindLocalStorage(len(statement.Lhs), func(index int) ast.Expr { return statement.Lhs[index] }, statement.Rhs, ancestors)
 		}
@@ -637,12 +681,6 @@ func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node)
 				switch builtin.Name() {
 				case "panic":
 					return false
-				case "clear":
-					if slice, _ := c.repackedSource(call.Args[0], ancestors); slice != nil {
-						c.applySliceWrite(sliceWrite{destination: slice, kind: sliceClear}, ancestors, nil)
-					}
-				case "copy":
-					c.applySliceCopy(call, ancestors)
 				}
 			}
 		}
@@ -848,8 +886,8 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 				} else if indexed, ok := destination.(*ast.IndexExpr); ok {
 					if index, fixed := c.fixedStorageIndex(indexed); fixed {
 						if slice, _ := c.repackedSource(indexed.X, ancestors); slice != nil {
-							owner := c.storageBindingOwner(source, ancestors)
-							updates = append(updates, storageUpdate{binding: storageBinding{owner: owner}, member: index, slice: slice})
+							value := c.sliceElementBinding(source, ancestors)
+							updates = append(updates, storageUpdate{binding: storageBinding{owner: value.owner, borrowed: value.borrowed}, member: index, slice: slice})
 						}
 					}
 				}
@@ -884,7 +922,8 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 		case *types.Struct, *types.Array:
 			value.copied = c.copiedStorageSource(source, shape, ancestors)
 		}
-		if _, slice := shape.(*types.Slice); slice {
+		switch shape.(type) {
+		case *types.Slice, *types.Interface:
 			if repacked, owner := c.repackedSource(source, ancestors); repacked != nil {
 				value.repacked, value.owner = repacked, owner
 			}
@@ -893,6 +932,9 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 			value.owner = c.storageBindingOwner(source, ancestors)
 		}
 		if source != nil {
+			if _, slice := shape.(*types.Slice); slice {
+				value.length = c.sliceLengthForBinding(source)
+			}
 			value.fresh = c.freshStorageReplacement(source)
 			value.borrowed = c.borrowedStorage(source)
 		}
@@ -912,7 +954,7 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 	// Evaluate every source before applying the writes in assignment order.
 	for index, update := range updates {
 		if update.slice != nil {
-			c.applySliceWrite(sliceWrite{destination: update.slice, kind: sliceAssign, index: update.member, owner: update.binding.owner}, ancestors, updates[index+1:])
+			c.applySliceWrite(sliceWrite{destination: update.slice, kind: sliceAssign, index: update.member, element: sliceSlotBinding{owner: update.binding.owner, borrowed: update.binding.borrowed}}, ancestors, updates[index+1:])
 			continue
 		}
 		value := update.binding
@@ -939,10 +981,21 @@ func (c *checker) memberStorageReplacement(source ast.Expr, ancestors []ast.Node
 			}
 		}
 	}
-	if slice, owner := c.repackedSource(source, ancestors); slice != nil {
-		return storageBinding{repacked: slice, owner: owner, borrowed: c.borrowedStorage(source)}
+	var length sliceLengthFact
+	if _, slice := operandUnderlying(c.pass.TypesInfo.TypeOf(source)).(*types.Slice); slice {
+		length = c.sliceLengthForBinding(source)
 	}
-	return storageBinding{owner: c.storageBindingOwner(source, ancestors), borrowed: c.borrowedStorage(source)}
+	if slice, owner := c.repackedSource(source, ancestors); slice != nil {
+		return storageBinding{repacked: slice, owner: owner, borrowed: c.borrowedStorage(source), length: length}
+	}
+	return storageBinding{owner: c.storageBindingOwner(source, ancestors), borrowed: c.borrowedStorage(source), length: length}
+}
+
+func (c *checker) sliceLengthForBinding(source ast.Expr) sliceLengthFact {
+	if length := c.sliceLength(source); length != unknownSliceBound {
+		return sliceLengthFact{length: length, known: true}
+	}
+	return sliceLengthFact{}
 }
 
 func (c *checker) descriptorStorage(target descriptorTarget) storageBinding {
@@ -999,8 +1052,22 @@ func (c *checker) borrowedStorage(source ast.Expr) storageReach {
 			if binding, found := c.projectedCopiedMember(value); found {
 				return binding.borrowed
 			}
+			if slice, _ := c.repackedSource(value.X, nil); slice != nil {
+				return c.repackedSlotBorrowed(slice, value)
+			}
 			source = value.X
 			continue
+		case *ast.TypeAssertExpr:
+			if value.Type != nil && referenceBearingValue(c.pass.TypesInfo.TypeOf(value.Type)) {
+				source = value.X
+				continue
+			}
+		case *ast.CallExpr:
+			if c.pass.TypesInfo.Types[value.Fun].IsType() && len(value.Args) == 1 &&
+				interfaceValueType(c.pass.TypesInfo.TypeOf(value)) {
+				source = value.Args[0]
+				continue
+			}
 		case *ast.StarExpr:
 			if targets := c.descriptorBinding(value.X).descriptors; targets != nil {
 				var reach storageReach

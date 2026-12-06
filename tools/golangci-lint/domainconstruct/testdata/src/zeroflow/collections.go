@@ -347,3 +347,17 @@ func SequentialFieldFillOmitted() []struct{ Name ID } {
 	rows := make([]struct{ Name ID }, 2)
 	return rows // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;.*path: \"\\[0\\][.]Name\""
 }
+
+func CopyPointerSliceField(input *sliceInput) []ID {
+	ids := make([]ID, len(input.ids))
+	copy(ids, input.ids)
+	return ids
+}
+
+func CopyPointerSliceFieldAfterRebinding(input *sliceInput, valid ID) []ID {
+	input.ids = []ID{valid}
+	ids := make([]ID, len(input.ids))
+	input.ids = nil
+	copy(ids, input.ids)
+	return ids // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;.*path: \"\\[0\\]\""
+}

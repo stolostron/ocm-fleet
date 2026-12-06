@@ -910,10 +910,10 @@ func (e *sourceEvaluator) call(call *ast.CallExpr, result int, state sourceState
 		e.recordConstruction(target, conversion)
 		return conversion
 	}
-	// Argument constructions run even when the callee has no source summary.
+	// Argument constructions and effects run before the call, including for opaque callees.
 	for _, argument := range call.Args {
 		switch argument := ast.Unparen(argument).(type) {
-		case *ast.CallExpr, *ast.CompositeLit, *ast.BinaryExpr:
+		case *ast.CallExpr, *ast.CompositeLit, *ast.BinaryExpr, *ast.UnaryExpr:
 			e.expression(argument, state)
 		}
 	}
@@ -979,7 +979,11 @@ func (e *sourceEvaluator) invalidateCallProjections(call *ast.CallExpr, fact *fu
 		if effect.Kind == mutationReadOnly {
 			continue
 		}
-		if signature.Variadic() && parameter == signature.Params().Len()-1 && !call.Ellipsis.IsValid() {
+		if signature.Variadic() && parameter == signature.Params().Len()-1 {
+			if call.Ellipsis.IsValid() {
+				e.invalidateProjectedSpread(call.Args[len(call.Args)-1], state)
+				continue
+			}
 			bound := info.TypeOf(call.Fun).Underlying().(*types.Signature)
 			if first := bound.Params().Len() - 1; first < len(call.Args) {
 				for _, argument := range call.Args[first:] {
@@ -994,6 +998,50 @@ func (e *sourceEvaluator) invalidateCallProjections(call *ast.CallExpr, fact *fu
 			e.invalidateProjectedArgument(argument.expression, effect.ZeroField, state)
 		}
 	}
+}
+
+// An unresolved variadic slice can carry compatible local or borrowed
+// pointers. Only weaken evidence already present on their projected fields.
+func (e *sourceEvaluator) invalidateProjectedSpread(expression ast.Expr, state sourceState) {
+	info := e.builder.pass.TypesInfo
+	if info.Types[expression].IsNil() {
+		return
+	}
+	if literal, ok := ast.Unparen(expression).(*ast.CompositeLit); ok && len(literal.Elts) == 0 {
+		return
+	}
+	if variable := e.statusVariable(expression); variable != nil {
+		source := state.values[variable]
+		if source.Kind == sourceZero || source.Kind == sourceSlice && source.Length.Constant == 0 {
+			return
+		}
+	}
+	slice, ok := info.TypeOf(expression).Underlying().(*types.Slice)
+	if !ok {
+		return
+	}
+	pointer, ok := slice.Elem().Underlying().(*types.Pointer)
+	if !ok {
+		return
+	}
+	shape, ok := pointer.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return
+	}
+	for variable, source := range state.values {
+		if !e.work.take() {
+			e.complete = false
+			return
+		}
+		if source.Kind == sourcePointer && source.hasProjectedZero() &&
+			types.Identical(pointer, variable.Type().Underlying()) {
+			state.values[variable] = e.afterProjectedWrite(source, shape, 0)
+		}
+	}
+}
+
+func (source valueSource) hasProjectedZero() bool {
+	return len(source.Values) == 1 && source.Values[0].hasZeroSource()
 }
 
 func (e *sourceEvaluator) invalidateProjectedArgument(argument ast.Expr, zeroField int, state sourceState) {
