@@ -41,7 +41,6 @@ type Infra struct {
 	DeliveryReporterFactory DeliveryReporterFactory
 	Vault                   domain.Vault
 	AgentRegistrar          AgentRegistrar
-	fulfillmentObserver     domain.FulfillmentObserver
 }
 
 // InfraFactory creates infra for a test. Typically shared across engine tests
@@ -578,8 +577,9 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 	t.Run("StartOrchestration_AlreadyRunning", func(t *testing.T) {
 		infra := infraFactory(t)
 		acquisition := testutil.NewGate()
-		infra.fulfillmentObserver = ObserveLockAcquisition(acquisition.Block)
-		wfs := registerWorkflows(t, infra, registryFactory)
+		wfs := registerWorkflows(t, infra, registryFactory,
+			domain.WithFulfillmentObserver(ObserveLockAcquisition(acquisition.Block)),
+		)
 		ctx, cancel := context.WithTimeout(t.Context(), testutil.ContractTimeout)
 		defer cancel()
 		defer acquisition.Release()
@@ -623,7 +623,7 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 
 	t.Run("TransientFailure_ContinueAsNew_ThenSucceeds", func(t *testing.T) {
 		infra := infraFactory(t)
-		wfs := registerWorkflowsWithAgents(t, infra, registryFactory, func(reporter domain.DeliveryReporter) {
+		wfs := registerWorkflowsWithAgents(t, infra, registryFactory, nil, func(reporter domain.DeliveryReporter) {
 			if infra.AgentRegistrar != nil {
 				infra.AgentRegistrar.Register(TransientFailTargetType, &transientFailAgent{
 					reporter:       reporter,
@@ -675,7 +675,7 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 		if infra.AgentRegistrar != nil {
 			infra.AgentRegistrar.Register(TerminalFailTargetType, agent) // no reporter needed; never completes asynchronously
 		}
-		wfs := registerWorkflowsWithAgents(t, infra, registryFactory)
+		wfs := registerWorkflowsWithAgents(t, infra, registryFactory, nil)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
@@ -722,7 +722,7 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 	t.Run("DeleteRetry_ContinueAsNew_ThenSucceeds", func(t *testing.T) {
 		infra := infraFactory(t)
 		var agent *transientRemoveAgent
-		wfs := registerWorkflowsWithAgents(t, infra, registryFactory, func(reporter domain.DeliveryReporter) {
+		wfs := registerWorkflowsWithAgents(t, infra, registryFactory, nil, func(reporter domain.DeliveryReporter) {
 			agent = &transientRemoveAgent{reporter: reporter, failsRemaining: transientFailCount}
 			if infra.AgentRegistrar != nil {
 				infra.AgentRegistrar.Register(TransientRemoveTargetType, agent)
@@ -775,7 +775,7 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 
 	t.Run("AsyncDeliveryFailure_RetriesAndConverges", func(t *testing.T) {
 		infra := infraFactory(t)
-		wfs := registerWorkflowsWithAgents(t, infra, registryFactory, func(reporter domain.DeliveryReporter) {
+		wfs := registerWorkflowsWithAgents(t, infra, registryFactory, nil, func(reporter domain.DeliveryReporter) {
 			if infra.AgentRegistrar != nil {
 				infra.AgentRegistrar.Register(AsyncFailTargetType, &asyncFailThenSucceedAgent{reporter: reporter})
 			}
@@ -820,12 +820,12 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 
 }
 
-// registerWorkflows builds workflow specs from infra, registers the
-// default test agents ([outputAgent] and [authFailThenSucceedAgent]),
+// registerWorkflows builds workflow specs from infra and orchestration options,
+// registers the default test agents ([outputAgent] and [authFailThenSucceedAgent]),
 // and returns the registered workflow interfaces.
-func registerWorkflows(t *testing.T, infra Infra, registryFactory RegistryFactory) workflows {
+func registerWorkflows(t *testing.T, infra Infra, registryFactory RegistryFactory, orchestrationOptions ...domain.OrchestrationWorkflowOption) workflows {
 	t.Helper()
-	return registerWorkflowsWithAgents(t, infra, registryFactory, func(reporter domain.DeliveryReporter) {
+	return registerWorkflowsWithAgents(t, infra, registryFactory, orchestrationOptions, func(reporter domain.DeliveryReporter) {
 		if infra.AgentRegistrar != nil {
 			infra.AgentRegistrar.Register(OutputTargetType, &outputAgent{reporter: reporter})
 			infra.AgentRegistrar.Register(AuthFailTargetType, &authFailThenSucceedAgent{reporter: reporter})
@@ -1304,10 +1304,9 @@ func (a *asyncFailThenSucceedAgent) Remove(_ context.Context, _ domain.TargetInf
 	return nil
 }
 
-// registerWorkflowsWithAgents is like registerWorkflows but skips the
-// default agent registration, allowing the caller to register custom
-// agents before calling this.
-func registerWorkflowsWithAgents(t *testing.T, infra Infra, registryFactory RegistryFactory, agentSetup ...func(domain.DeliveryReporter)) workflows {
+// registerWorkflowsWithAgents builds workflow specs and runs the supplied
+// agent setup callbacks in place of the default agent registration.
+func registerWorkflowsWithAgents(t *testing.T, infra Infra, registryFactory RegistryFactory, orchestrationOptions []domain.OrchestrationWorkflowOption, agentSetup ...func(domain.DeliveryReporter)) workflows {
 	t.Helper()
 	reg := registryFactory(t)
 
@@ -1318,15 +1317,15 @@ func registerWorkflowsWithAgents(t *testing.T, infra Infra, registryFactory Regi
 		}
 	}
 
+	defaultOrchestrationOptions := []domain.OrchestrationWorkflowOption{
+		domain.WithVault(infra.Vault),
+		domain.WithAckRetryInterval(5 * time.Second),
+		domain.WithRetryDelay(10 * time.Millisecond),
+	}
 	orchSpec := domain.NewOrchestrationWorkflowSpec(
 		infra.Store, infra.Delivery, domain.StrategyFactory{Store: infra.Store}, reg,
-		domain.WithVault(infra.Vault),
-		domain.WithAckRetryInterval(5*time.Second),
-		domain.WithRetryDelay(10*time.Millisecond),
+		append(defaultOrchestrationOptions, orchestrationOptions...)...,
 	)
-	if infra.fulfillmentObserver != nil {
-		orchSpec.Observer = infra.fulfillmentObserver
-	}
 	orchWf, err := reg.RegisterOrchestration(orchSpec)
 	if err != nil {
 		t.Fatalf("RegisterOrchestration: %v", err)
