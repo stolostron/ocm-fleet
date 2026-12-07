@@ -368,10 +368,8 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 		if source := c.emptySpreadAppendSource(expr); source != nil {
 			return c.expressionStorageOwner(c.mutableStorageBase(source), addressTarget, member, ancestors)
 		}
-		if c.sliceCloneOperand(expr) != nil {
-			if slice := c.repackedAllocation(expr, ancestors); slice != nil {
-				return c.repackedAccessOwner(slice, ancestors)
-			}
+		if slice := c.repackedAllocation(expr, ancestors); slice != nil {
+			return c.repackedAccessOwner(slice, ancestors)
 		}
 	case *ast.TypeAssertExpr:
 		base := c.assertedStorageBase(expr)

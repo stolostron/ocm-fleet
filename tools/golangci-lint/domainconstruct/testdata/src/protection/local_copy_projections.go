@@ -1,5 +1,20 @@
 package protection
 
+type wireView struct {
+	Items []int
+	Count int
+}
+
+func ReturnKeyedConvertedField(r ShallowRecord) []int {
+	view := wireView(shallowView{Count: 1, Items: r.view.Items})
+	return view.Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
+}
+
+func ReturnDetachedConvertedField(r ShallowRecord) []int {
+	view := wireView(shallowView{Count: 1, Items: append([]int(nil), r.view.Items...)})
+	return view.Items
+}
+
 func ReturnShallowCopiedRows(r ShallowRecord) []shallowView {
 	out := make([]shallowView, len(r.rows))
 	copy(out, r.rows)

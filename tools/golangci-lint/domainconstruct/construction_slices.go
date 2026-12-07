@@ -36,13 +36,14 @@ type storageSliceSpan struct {
 	origin             ast.Expr
 	low, end, limit    int64
 	dynamicLow         bool // low is the earliest possible beginning.
-	originalEnd        bool // The high bound is still the allocation's initial length.
+	dynamicLimit       bool // limit can be an upper bound on the reachable capacity.
+	originalEnd        bool // The view ends at the initial length, or addresses a slot within it.
 	endsAtBackingLimit bool // An unknown length reaches the original allocation's end.
 }
 
 type sliceLengthFact struct {
-	length  int64
-	tracked bool
+	length, maxLength int64
+	tracked           bool
 }
 
 func (c *checker) repackedSource(value ast.Expr, ancestors []ast.Node) (*repackedSlice, ownership) {
@@ -120,7 +121,13 @@ func (c *checker) repackedAllocation(expression ast.Expr, ancestors []ast.Node) 
 			return c.sliceAfterWrite(clone, write, ancestors)
 		}
 		builtin, ok := expressionObject(c.pass.TypesInfo, value.Fun).(*types.Builtin)
-		if !ok || builtin.Name() != "make" || len(value.Args) < 2 {
+		if !ok || len(value.Args) < 2 {
+			return nil
+		}
+		if builtin.Name() == "append" {
+			return c.repackedAppend(value, ancestors)
+		}
+		if builtin.Name() != "make" {
 			return nil
 		}
 		view.end = c.sliceBound(value.Args[1], unknownSliceBound)
@@ -152,11 +159,17 @@ func (c *checker) repackedView(base *repackedSlice, expression *ast.SliceExpr) *
 		}
 		if !part.dynamicLow {
 			part.end = c.absoluteSliceBound(part.low, expression.High, part.end)
-			part.limit = c.absoluteSliceBound(part.low, expression.Max, part.limit)
 		} else if expression.High != nil {
 			// A relative high bound on a dynamically shifted view does not
 			// identify an absolute endpoint.
 			part.end = part.limit
+		}
+		if expression.Max != nil {
+			limit := c.absoluteSliceBound(part.low, expression.Max, unknownSliceBound)
+			part.dynamicLimit = part.dynamicLow || limit == unknownSliceBound
+			if !part.dynamicLow {
+				part.limit = minEnd(part.limit, limit)
+			}
 		}
 		if low == unknownSliceBound {
 			part.dynamicLow = true
@@ -238,6 +251,9 @@ func (c *checker) sliceViewOwner(view storageSliceView, read sliceRead, ancestor
 		if candidate.policy == nil {
 			continue
 		}
+		if read.capacity && view.dynamicLimit && (view.end == unknownSliceBound || max(start, span.start) >= view.end) {
+			candidate.possible = true
+		}
 		if owner.policy == nil || owner.possible && !candidate.possible {
 			owner = candidate
 		}
@@ -260,37 +276,75 @@ func (view storageSliceView) readBounds(read sliceRead) (int64, int64) {
 	return start, end
 }
 
-// An exact length bounds a copy even when the backing storage is borrowed.
 func (c *checker) sliceLength(expression ast.Expr) int64 {
+	return c.sliceLengthForBinding(expression).length
+}
+
+// A length bound limits the elements a copy can read even when the backing
+// storage is borrowed. The exact length determines whether it must copy.
+func (c *checker) sliceLengthForBinding(expression ast.Expr) sliceLengthFact {
+	bounds := sliceLengthFact{length: unknownSliceBound, maxLength: unknownSliceBound, tracked: true}
 	if expression != nil && c.emptyTransferOperand(expression) {
-		return 0
+		return fixedSliceLength(0)
 	}
 	switch value := c.withoutStorageWrappers(expression).(type) {
 	case *ast.Ident:
 		variable, _ := c.pass.TypesInfo.ObjectOf(value).(*types.Var)
 		if bound := c.storageAliases[variable].length; bound.tracked {
-			return bound.length
+			return bound
 		}
 	case *ast.SelectorExpr, *ast.IndexExpr:
 		if binding, found := c.projectedMember(value); found && binding.length.tracked {
-			return binding.length.length
+			return binding.length
 		}
 	case *ast.SliceExpr:
-		if high := c.sliceBound(value.High, unknownSliceBound); high != unknownSliceBound {
-			if low := c.sliceBound(value.Low, 0); low != unknownSliceBound {
-				return high - low
-			}
+		arrayLength := int64(unknownSliceBound)
+		if array, ok := compositeShape(c.pass.TypesInfo.TypeOf(value.X)).(*types.Array); ok {
+			arrayLength = array.Len()
+		}
+		high := c.sliceBound(value.High, arrayLength)
+		low := c.sliceBound(value.Low, 0)
+		if high != unknownSliceBound && low != unknownSliceBound {
+			return fixedSliceLength(high - low)
+		}
+		if limit := minEnd(high, c.sliceBound(value.Max, arrayLength)); limit != unknownSliceBound {
+			bounds.maxLength = limit - max(low, 0)
 		}
 	case *ast.CallExpr:
 		if source := c.sliceCloneOperand(value); source != nil {
-			return c.sliceLength(source)
+			return c.sliceLengthForBinding(source)
 		}
 		if builtin, ok := expressionObject(c.pass.TypesInfo, value.Fun).(*types.Builtin); ok && builtin.Name() == "make" && len(value.Args) >= 2 {
-			return c.sliceBound(value.Args[1], unknownSliceBound)
+			return fixedSliceLength(c.sliceBound(value.Args[1], unknownSliceBound))
 		}
 	}
 	slice, _ := c.repackedSource(expression, nil)
-	return repackedLength(slice)
+	if length := repackedLength(slice); length != unknownSliceBound {
+		return fixedSliceLength(length)
+	}
+	if slice != nil && !slice.missing {
+		maxLength := int64(0)
+		for _, view := range slice.views {
+			length := view.maxLength()
+			if length == unknownSliceBound {
+				return bounds
+			}
+			maxLength = max(maxLength, length)
+		}
+		bounds.maxLength = minEnd(bounds.maxLength, maxLength)
+	}
+	return bounds
+}
+
+func fixedSliceLength(length int64) sliceLengthFact {
+	return sliceLengthFact{length: length, maxLength: length, tracked: true}
+}
+
+func (view storageSliceView) maxLength() int64 {
+	if end := minEnd(view.end, view.limit); end != unknownSliceBound {
+		return max(0, end-view.low)
+	}
+	return unknownSliceBound
 }
 
 func repackedLength(slice *repackedSlice) int64 {

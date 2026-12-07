@@ -15,6 +15,26 @@ type sliceSlotAddress struct {
 	path  []int64 // Value members from the selected field back to the slot.
 }
 
+// Express a fixed address as a one-slot view. A branch can then join two
+// addresses in the same coordinates as other views of their backing.
+func (address sliceSlotAddress) fixedSlotView() *sliceSlotAddress {
+	if slices.ContainsFunc(address.slice.views, func(view storageSliceView) bool { return view.dynamicLow }) {
+		return &address
+	}
+	views := slices.Clone(address.slice.views)
+	for index := range views {
+		view := &views[index]
+		start := view.low + address.index
+		view.storageSliceSpan = storageSliceSpan{
+			origin: view.origin, low: start, end: start + 1, limit: start + 1,
+			originalEnd: view.originalEnd, // A fixed address within the original length cannot populate spare capacity.
+		}
+	}
+	address.slice = &repackedSlice{views: views, missing: address.slice.missing}
+	address.index = 0
+	return &address
+}
+
 func (c *checker) sliceSlotAtExpression(value ast.Expr, ancestors []ast.Node) (sliceSlotAddress, ast.Expr, ownership) {
 	base, path := c.copiedMemberPath(value)
 	if slot := c.sliceIndex(base); slot != nil {

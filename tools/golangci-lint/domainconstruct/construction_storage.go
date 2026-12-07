@@ -386,6 +386,7 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 		switch shape := shape.(type) {
 		case *types.Map:
 			source.owner = c.storageBindingOwner(statement.X, ancestors)
+			source.borrowed = c.borrowedStorage(statement.X)
 		case *types.Slice:
 			if ownershipBearingValue(shape.Elem()) {
 				source = c.rangeSliceElement(statement.X, shape.Elem(), ancestors)
@@ -405,9 +406,13 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 			if mapping || index == 1 {
 				binding = source
 			}
+			carriesReference := ownershipBearingValue(variable.Type())
+			if !carriesReference {
+				binding.borrowed = storageLocal
+			}
 			switch shape := operandUnderlying(variable.Type()); shape.(type) {
 			case *types.Struct, *types.Array:
-				if ownershipBearingValue(variable.Type()) {
+				if carriesReference {
 					binding = storageBinding{copied: copiedStorageWithDefault(shape, binding)}
 				} else {
 					binding = storageBinding{}
@@ -608,8 +613,8 @@ func (c *checker) mergeStorageAliases(aliases map[*types.Var]storageBinding, anc
 }
 
 func (c *checker) mergeStorageBinding(prior, incoming storageBinding, ancestors []ast.Node, joined *sliceJoins) storageBinding {
+	prior.copied = c.mergeCopiedStorage(prior, incoming, ancestors, joined)
 	prior.owner = c.joinOwnership(prior.owner, incoming.owner, ancestors)
-	prior.copied = c.mergeCopiedStorage(prior.copied, incoming.copied, ancestors, joined)
 	prior.repacked = c.mergeRepackedSlices(prior.repacked, incoming.repacked, ancestors, joined)
 	prior.slotAddress = c.mergeSlotAddress(prior.slotAddress, incoming.slotAddress, ancestors, joined)
 	if prior.write != incoming.write {
@@ -619,7 +624,11 @@ func (c *checker) mergeStorageBinding(prior, incoming storageBinding, ancestors 
 	prior.fresh = prior.fresh && incoming.fresh
 	prior.borrowed = joinStorageReach(prior.borrowed, incoming.borrowed)
 	if prior.length != incoming.length {
-		prior.length = sliceLengthFact{length: unknownSliceBound, tracked: true}
+		maximum := int64(unknownSliceBound)
+		if prior.length.tracked && incoming.length.tracked && prior.length.maxLength >= 0 && incoming.length.maxLength >= 0 {
+			maximum = max(prior.length.maxLength, incoming.length.maxLength)
+		}
+		prior.length = sliceLengthFact{length: unknownSliceBound, maxLength: maximum, tracked: true}
 	}
 	return prior
 }
@@ -1043,10 +1052,6 @@ func (c *checker) memberStorageReplacement(source ast.Expr, ancestors []ast.Node
 	return storageBinding{owner: c.storageBindingOwner(source, ancestors), borrowed: c.borrowedStorage(source), length: length}
 }
 
-func (c *checker) sliceLengthForBinding(source ast.Expr) sliceLengthFact {
-	return sliceLengthFact{length: c.sliceLength(source), tracked: true}
-}
-
 func (c *checker) descriptorStorage(target descriptorTarget) storageBinding {
 	return bindingAtPath(c.storageAliases[target.variable], target.path)
 }
@@ -1137,6 +1142,8 @@ func (c *checker) borrowedStorage(source ast.Expr) storageReach {
 			continue
 		case *ast.SliceExpr:
 			switch operandUnderlying(c.pass.TypesInfo.TypeOf(value.X)).(type) {
+			case *types.Array:
+				return c.storeDestination(value.X)
 			case *types.Slice, *types.Pointer:
 				source = value.X
 				continue
@@ -1243,7 +1250,7 @@ func (c *checker) descriptorBinding(value ast.Expr) storageBinding {
 		if value.Op == token.AND {
 			if address, root, owner := c.sliceSlotAtExpression(value.X, nil); root != nil &&
 				address.index != unknownSliceBound && owner.policy == nil && !address.slice.missing {
-				return storageBinding{slotAddress: &address}
+				return storageBinding{slotAddress: address.fixedSlotView()}
 			}
 			if variable := c.descriptorVariable(value.X); variable != nil {
 				return storageBinding{descriptors: &descriptorTargets{targets: []descriptorTarget{{variable: variable}}}}

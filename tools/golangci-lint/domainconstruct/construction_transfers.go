@@ -25,11 +25,11 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 			if c.copyMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors, true)
 				if reach := c.borrowedStorage(call.Args[0]); reach != storageLocal {
-					count := c.sliceLength(call.Args[0])
-					if count == unknownSliceBound || c.sliceLength(call.Args[1]) == unknownSliceBound {
+					bounds := c.sliceLengthForBinding(call.Args[0])
+					if bounds.length == unknownSliceBound || c.sliceLength(call.Args[1]) == unknownSliceBound {
 						reach = storagePossiblyBorrowed // Either operand can make the copy empty.
 					}
-					c.checkTransferredReferences(call.Args[1], count, ancestors, "copy", reach)
+					c.checkTransferredReferences(call.Args[1], bounds.maxLength, ancestors, "copy", reach)
 				}
 			}
 			return
@@ -40,7 +40,9 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 			if c.appendMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors, true)
 			} else if len(call.Args) > 1 && !c.emptyTransferOperand(call.Args[0]) {
-				c.checkTransferredReferences(call.Args[0], unknownSliceBound, ancestors, "append", storageBorrowed)
+				if prefix, owner := c.repackedSource(call.Args[0], ancestors); prefix == nil || owner.policy != nil {
+					c.checkTransferredReferences(call.Args[0], unknownSliceBound, ancestors, "append", storageBorrowed)
+				}
 			}
 			if call.Ellipsis.IsValid() {
 				c.checkTransferredReferences(call.Args[1], unknownSliceBound, ancestors, "append", storageBorrowed)
@@ -99,7 +101,7 @@ func (c *checker) checkCallExposure(call *ast.CallExpr, callee types.Object, sig
 
 func (c *checker) copyMayWrite(call *ast.CallExpr) bool {
 	// A tuple-producing call has no directly selected destination.
-	return len(call.Args) == 2 && c.sliceLength(call.Args[0]) != 0 && c.sliceLength(call.Args[1]) != 0
+	return len(call.Args) == 2 && c.sliceLengthForBinding(call.Args[0]).maxLength != 0 && c.sliceLengthForBinding(call.Args[1]).maxLength != 0
 }
 
 func (c *checker) checkTransferredReferences(source ast.Expr, count int64, ancestors []ast.Node, operation string, reach storageReach) {

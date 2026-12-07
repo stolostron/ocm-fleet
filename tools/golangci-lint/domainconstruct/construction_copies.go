@@ -50,10 +50,13 @@ func (c *checker) copiedStorageSource(source ast.Expr, shape types.Type, ancesto
 			return nil
 		}
 		copy := &copiedStorage{shape: shape}
+		literalShape := compositeShape(c.pass.TypesInfo.TypeOf(source))
 		index := int64(0)
 		for _, element := range source.Elts {
 			if pair, ok := element.(*ast.KeyValueExpr); ok {
-				switch shape := shape.(type) {
+				// The key names a field on the literal, including when the
+				// expression was unwrapped from a shallow struct conversion.
+				switch shape := literalShape.(type) {
 				case *types.Struct:
 					field := expressionObject(c.pass.TypesInfo, pair.Key)
 					for position := range shape.NumFields() {
@@ -137,15 +140,16 @@ func (c *checker) copiedStorageOwner(copy *copiedStorage, ancestors []ast.Node) 
 	return ownership{}
 }
 
-func (c *checker) mergeCopiedStorage(first, second *copiedStorage, ancestors []ast.Node, joined *sliceJoins) *copiedStorage {
+func (c *checker) mergeCopiedStorage(prior, incoming storageBinding, ancestors []ast.Node, joined *sliceJoins) *copiedStorage {
+	first, second := prior.copied, incoming.copied
 	if first == second {
 		return first
 	}
 	if first == nil {
-		first = &copiedStorage{shape: second.shape}
+		first = &copiedStorage{shape: second.shape, initial: storageBinding{owner: prior.owner, borrowed: prior.borrowed}}
 	}
 	if second == nil {
-		second = &copiedStorage{shape: first.shape}
+		second = &copiedStorage{shape: first.shape, initial: storageBinding{owner: incoming.owner, borrowed: incoming.borrowed}}
 	}
 	if first.initial == second.initial && maps.Equal(first.members, second.members) {
 		return first

@@ -18,11 +18,11 @@ func (c *checker) widenLoopLengths(body *ast.BlockStmt, post ast.Stmt, incoming 
 			return
 		}
 		binding := c.descriptorStorage(target)
-		if !binding.length.tracked || binding.length.length == unknownSliceBound ||
+		if !binding.length.tracked || binding.length.maxLength == unknownSliceBound ||
 			binding.length.length == 0 && assignsEmpty {
 			return
 		}
-		binding.length.length = unknownSliceBound
+		binding.length = fixedSliceLength(unknownSliceBound)
 		root := c.storageAliases[target.variable]
 		c.setStorageBinding(target.variable, replaceDescriptor(root, target.variable.Type(), target.path, binding))
 	}
@@ -286,6 +286,9 @@ func (c *checker) applyCompleteSliceFill(body *ast.BlockStmt, index, value *type
 		for index, target := range assignment.Lhs {
 			base, path := c.copiedMemberPath(target)
 			if identifier, ok := ast.Unparen(base).(*ast.Ident); ok && identifier.Name != "_" {
+				if len(path) != 0 && !ownershipBearingValue(c.pass.TypesInfo.TypeOf(target)) {
+					continue // A scalar edit preserves the row's reference members.
+				}
 				variable, _ := c.pass.TypesInfo.ObjectOf(identifier).(*types.Var)
 				if reads == nil {
 					reads = make(map[*types.Var]*sliceSlotAddress)

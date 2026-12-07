@@ -155,6 +155,77 @@ func CloneScalars(r ShallowRecord) []int {
 	return slices.Clone(r.view.Items)
 }
 
+func ReturnAppendWithSpareCapacity(r ShallowRecord) []shallowView {
+	out := make([]shallowView, 1, 2)
+	copy(out, r.rows[:1])
+	return append(out, shallowView{}) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
+}
+
+func ReturnNamedAllocatingAppend(r ShallowRecord) []shallowView {
+	out := make([]shallowView, 1)
+	copy(out, r.rows[:1])
+	out = append(out, shallowView{})
+	return out // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
+}
+
+func ReturnAppendWithUnknownLength(r ShallowRecord) []shallowView {
+	out := slices.Clone(r.rows)
+	return append(out, shallowView{}) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: return"
+}
+
+func ReturnAppendWithDetachedPrefix(r ShallowRecord) []shallowView {
+	out := make([]shallowView, 1, 2)
+	copy(out, r.rows[:1])
+	out[0].Items = slices.Clone(out[0].Items)
+	return append(out, shallowView{})
+}
+
+func DetachReusedAppendPrefix(r ShallowRecord) []shallowView {
+	out := make([]shallowView, 1, 2)
+	copy(out, r.rows[:1])
+	result := append(out, shallowView{})
+	out[0].Items = nil
+	return result
+}
+
+func ReturnAllocatingAppendPrefixAfterRebind(r ShallowRecord) []shallowView {
+	out := slices.Clone(r.rows[:1])
+	result := append(out[:1:1], shallowView{})
+	out[0].Items = nil
+	return result // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
+}
+
+func ReturnAppendOverwritingSpareSlot(r ShallowRecord) []shallowView {
+	rows := []shallowView{{Items: []int{1}}, {Items: r.view.Items}}
+	return append(rows[:1], shallowView{})
+}
+
+func ReturnResliceOfCappedPrefix(r ShallowRecord, n, capacity int) []shallowView {
+	rows := []shallowView{{Items: []int{1}}, {Items: r.view.Items}}
+	prefix := rows[:1:1]
+	return prefix[:n:capacity]
+}
+
+func ReturnPossiblyEmptyCapacity(r ShallowRecord, n, capacity int) []shallowView {
+	rows := []shallowView{{Items: r.view.Items}, {Items: []int{1}}}
+	prefix := rows[:1:1]
+	return prefix[:n:capacity] // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: return"
+}
+
+func CopyIntoBoundedPrefix(r ShallowRecord, start int) []shallowView {
+	dst := make([]shallowView, 1)
+	src := []shallowView{{Items: []int{1}}, {Items: r.view.Items}}
+	copy(dst[start:1], src)
+	return dst
+}
+
+func CopySharedFirstSlotIntoBoundedPrefix(r ShallowRecord, start int) []shallowView {
+	dst := make([]shallowView, 1)
+	src := []shallowView{{Items: r.view.Items}, {Items: []int{1}}}
+	copy(dst[start:1], src)
+	return dst // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: return"
+}
+
 func CopyWithPossiblyEmptySource(r ShallowRecord, dst []shallowView) {
 	copy(dst[:1], r.rows)     // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: copy"
 	copy(dst[:1], r.rows[:1]) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: copy"

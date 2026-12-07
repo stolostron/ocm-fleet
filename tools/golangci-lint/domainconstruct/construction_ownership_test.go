@@ -49,6 +49,7 @@ func main() {
 		{"ReplaceBeforeJoinedAliasRead", "view := slots[:1]; alias := view", "view = slots[1:]; alias = view", "alias[0]"},
 		{"CopiedSliceField", "copy := struct{ rows [][]int }{slots}; alias := copy; view := copy.rows[1:]", "view[0] = other", "alias.rows[1]"},
 		{"FreshStore", "view := make([][]int, 2); view[0], view[1] = other, other; alias := view", "view[0] = record.row.items; view[1] = record.row.items", "alias[0]"},
+		{"SelectedRowPointer", "rows := []row{{slots[0]}, {slots[1]}}; selected := &rows[0]", "selected = &rows[1]", "selected.items"},
 	}
 	writeLines := make(map[int]string)
 	count := 0
@@ -77,8 +78,8 @@ func main() {
 				}
 				target := test.target
 				if rewrite {
-					fmt.Fprintf(&source, "selected := %s\n", target)
-					target = "selected"
+					fmt.Fprintf(&source, "items := %s\n", target)
+					target = "items"
 				}
 				line := strings.Count(source.String(), "\n") + 1
 				fmt.Fprintf(&source, "%s[0] = 7\n}\n\n", target)

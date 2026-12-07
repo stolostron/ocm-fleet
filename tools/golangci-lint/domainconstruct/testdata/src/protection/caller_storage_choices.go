@@ -48,3 +48,50 @@ func StoreThroughCopiedBranchSelectedRow(r ShallowRecord, sinks []wrappedSink, f
 	row := sinks[0]
 	row.Sink.Items = r.view.Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: assignment"
 }
+
+func StoreIntoCallerMapBatches(r ShallowRecord, batches map[string][]shallowView) {
+	for _, batch := range batches {
+		batch[0].Items = r.view.Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: assignment"
+	}
+}
+
+func StoreIntoLocalMapBatches(r ShallowRecord) {
+	batches := map[string][]shallowView{"a": make([]shallowView, 1)}
+	for _, batch := range batches {
+		batch[0].Items = r.view.Items
+	}
+}
+
+type rowBatch struct{ Rows []shallowView }
+
+func CopyIntoCallerBatch(r ShallowRecord, batch rowBatch) {
+	copy(batch.Rows[:1], r.rows[:1]) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: copy"
+}
+
+func CopyIntoSelectedBatch(r ShallowRecord, batch rowBatch, fresh bool) {
+	if fresh {
+		batch = rowBatch{Rows: make([]shallowView, 1)}
+	}
+	copy(batch.Rows[:1], r.rows[:1]) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: copy"
+}
+
+func CopyIntoLocalBatch(r ShallowRecord, batch rowBatch) {
+	batch = rowBatch{Rows: make([]shallowView, 1)}
+	copy(batch.Rows[:1], r.rows[:1])
+}
+
+type arrayBatch struct{ Rows [1]shallowView }
+
+func CopyIntoCallerArrayField(r ShallowRecord, batch *arrayBatch) {
+	copy(batch.Rows[:], r.rows[:1]) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: copy"
+}
+
+func CopyIntoLocalArrayField(r ShallowRecord, batch arrayBatch) {
+	copy(batch.Rows[:], r.rows[:1])
+}
+
+func CopyIntoCallerBoundedPrefix(r ShallowRecord, dst []shallowView, start int) {
+	src := []shallowView{{Items: []int{1}}, {Items: r.view.Items}}
+	prefix := dst[start:1]
+	copy(prefix, src)
+}

@@ -36,6 +36,54 @@ func ReturnFixedRowPointer(r ShallowRecord) *shallowView {
 	return &out[0] // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
 }
 
+func StoreThroughSelectedRow(r ShallowRecord, second bool) []shallowView {
+	out := make([]shallowView, 2)
+	row := &out[0]
+	if second {
+		row = &out[1]
+	}
+	row.Items = r.view.Items
+	return out // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
+}
+
+func ReturnFirstRowAfterSelectedStore(r ShallowRecord, first bool) []int {
+	out := make([]shallowView, 2)
+	row := &out[1]
+	if first {
+		row = &out[0]
+	}
+	(*row).Items = r.view.Items
+	return out[0].Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: return"
+}
+
+func DetachSelectedRow(r ShallowRecord, second bool) *shallowView {
+	out := []shallowView{{Items: r.view.Items}, {Items: r.view.Items}}
+	row := &out[0]
+	if second {
+		row = &out[1]
+	}
+	row.Items = slices.Clone(row.Items)
+	return row
+}
+
+func ReturnSelectedRow(r ShallowRecord, second bool) *shallowView {
+	out := []shallowView{{Items: r.view.Items}, {Items: r.view.Items}}
+	row := &out[0]
+	if second {
+		row = &out[1]
+	}
+	return row // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
+}
+
+func ReturnPossiblySharedSelectedRow(r ShallowRecord, second bool) *shallowView {
+	out := []shallowView{{Items: r.view.Items}, {Items: []int{1}}}
+	row := &out[0]
+	if second {
+		row = &out[1]
+	}
+	return row // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: return"
+}
+
 func WriteThroughNestedSliceAlias(r ShallowRecord) []shallowView {
 	items := make([]shallowView, 1)
 	groups := [][]shallowView{items}
@@ -80,6 +128,26 @@ func ClearOnlyPrefix(r ShallowRecord, n, k int) []shallowView {
 	return dst // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: return"
 }
 
+func ClearVariableSuffix(r ShallowRecord, keep int) []shallowView {
+	out := slices.Clone(r.rows)
+	clear(out[keep:])
+	return out[:keep] // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: return"
+}
+
+func ClearFixedSuffix(r ShallowRecord) []shallowView {
+	out := slices.Clone(r.rows[:2])
+	clear(out[1:])
+	return out[1:2:2]
+}
+
+func ClearCloneAfterFixedRowStore(r ShallowRecord) []shallowView {
+	out := slices.Clone(r.rows)
+	row := &out[0]
+	row.Items = r.view.Items
+	clear(out)
+	return out
+}
+
 func ClearLeavesSpareCapacity(r ShallowRecord, n int) []shallowView {
 	dst := make([]shallowView, n, n+1)
 	full := dst[:n+1]
@@ -105,6 +173,15 @@ func CopyFieldFromSameRowViaTemporary(r ShallowRecord) ([]int, []int) {
 		rows[i].A = temp
 	}
 	return rows[0].A, rows[1].A // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return; value: \"rows\\[0\\][.]A\""
+}
+
+func ReplaceScalarInRangeRow(r ShallowRecord) ([]int, []int) {
+	rows := []shallowView{{Items: r.view.Items}, {Items: []int{1}}}
+	for i, row := range rows {
+		row.Count = 2
+		rows[i] = row
+	}
+	return rows[0].Items, rows[1].Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return; value: \"rows\\[0\\][.]Items\""
 }
 
 func SwapFieldsWithinSameRow(r ShallowRecord) ([]int, []int) {
