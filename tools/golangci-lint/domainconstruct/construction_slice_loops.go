@@ -13,18 +13,25 @@ func (c *checker) widenLoopLengths(body *ast.BlockStmt, post ast.Stmt, incoming 
 	if len(incoming) == 0 {
 		return
 	}
+	forgetLength := func(binding storageBinding, assignsEmpty bool) storageBinding {
+		if binding.length.tracked {
+			if binding.length.length == 0 && assignsEmpty {
+				binding.length.capacity = unknownSliceBound
+			} else {
+				binding.length = fixedSliceLength(unknownSliceBound)
+			}
+		}
+		return binding
+	}
 	widen := func(target descriptorTarget, assignsEmpty bool) {
 		if _, storedBeforeLoop := incoming[target.variable]; !storedBeforeLoop {
 			return
 		}
 		binding := c.descriptorStorage(target)
-		if !binding.length.tracked || binding.length.maxLength == unknownSliceBound ||
-			binding.length.length == 0 && assignsEmpty {
-			return
+		if widened := forgetLength(binding, assignsEmpty); widened != binding {
+			root := c.storageAliases[target.variable]
+			c.setStorageBinding(target.variable, replaceDescriptor(root, target.variable.Type(), target.path, widened))
 		}
-		binding.length = fixedSliceLength(unknownSliceBound)
-		root := c.storageAliases[target.variable]
-		c.setStorageBinding(target.variable, replaceDescriptor(root, target.variable.Type(), target.path, binding))
 	}
 	visit := func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -54,6 +61,14 @@ func (c *checker) widenLoopLengths(body *ast.BlockStmt, post ast.Stmt, incoming 
 				default:
 					if member, ok := c.copiedLocation(target); ok {
 						widen(member, empty)
+					} else if address, root, _ := c.sliceSlotAtExpression(target, nil); root != nil && address.index != unknownSliceBound {
+						binding := c.slotAddressBinding(address, storageBinding{}, nil)
+						if widened := forgetLength(binding, empty); widened != binding {
+							c.applySliceWrite(sliceWrite{
+								kind: sliceAssign, destination: address.slice, index: address.index,
+								path: address.path, row: address.row, element: widened, selection: address.selection,
+							}, nil, nil)
+						}
 					}
 				}
 			}

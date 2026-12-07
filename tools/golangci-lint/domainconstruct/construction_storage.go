@@ -18,6 +18,7 @@ type storageBinding struct {
 	write       *descriptorWrite
 	fresh       bool
 	borrowed    storageReach
+	mapValues   storageReach
 	length      sliceLengthFact
 }
 
@@ -406,6 +407,9 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 			if mapping || index == 1 {
 				binding = source
 			}
+			if mapping && index == 1 {
+				binding.borrowed = c.mapRangeValueReach(statement.X)
+			}
 			carriesReference := ownershipBearingValue(variable.Type())
 			if !carriesReference {
 				binding.borrowed = storageLocal
@@ -623,12 +627,21 @@ func (c *checker) mergeStorageBinding(prior, incoming storageBinding, ancestors 
 	prior.descriptors = mergeDescriptorTargets(prior.descriptors, incoming.descriptors)
 	prior.fresh = prior.fresh && incoming.fresh
 	prior.borrowed = joinStorageReach(prior.borrowed, incoming.borrowed)
+	prior.mapValues = joinStorageReach(prior.mapValues, incoming.mapValues)
 	if prior.length != incoming.length {
-		maximum := int64(unknownSliceBound)
-		if prior.length.tracked && incoming.length.tracked && prior.length.maxLength >= 0 && incoming.length.maxLength >= 0 {
-			maximum = max(prior.length.maxLength, incoming.length.maxLength)
+		bounds := fixedSliceLength(unknownSliceBound)
+		if prior.length.tracked && incoming.length.tracked {
+			if prior.length.length == incoming.length.length {
+				bounds.length = prior.length.length
+			}
+			if prior.length.capacity == incoming.length.capacity {
+				bounds.capacity = prior.length.capacity
+			}
 		}
-		prior.length = sliceLengthFact{length: unknownSliceBound, maxLength: maximum, tracked: true}
+		if prior.length.tracked && incoming.length.tracked && prior.length.maxLength >= 0 && incoming.length.maxLength >= 0 {
+			bounds.maxLength = max(prior.length.maxLength, incoming.length.maxLength)
+		}
+		prior.length = bounds
 	}
 	return prior
 }
@@ -697,6 +710,11 @@ func (c *checker) leaveStorageScope(node ast.Node) {
 }
 
 func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node) bool {
+	// A statement binds the append result evaluated by its RHS, even if the
+	// append itself or a later operand changed a slot in the old backing.
+	previousAppends := c.appendResults
+	c.appendResults = nil
+	defer func() { c.appendResults = previousAppends }()
 	switch statement := statement.(type) {
 	case *ast.BlockStmt:
 		return c.checkBlock(statement, ancestors)
@@ -816,7 +834,7 @@ func (c *checker) closureRebind(literal *ast.FuncLit, ancestors []ast.Node) (*ty
 
 func (c *checker) freshStorageReplacement(value ast.Expr) bool {
 	info := c.pass.TypesInfo
-	if info.Types[value].IsNil() {
+	if c.nilStorage(value) {
 		return true
 	}
 	switch operandUnderlying(info.TypeOf(value)).(type) {
@@ -998,6 +1016,16 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 			}
 			value.fresh = c.freshStorageReplacement(source)
 			value.borrowed = c.borrowedStorage(source)
+			if _, mapping := shape.(*types.Map); mapping {
+				if literal, ok := c.withoutStorageWrappers(source).(*ast.CompositeLit); ok {
+					if reach := c.literalMapValueReach(literal); reach != storageLocal && c.readOnlyRangeMap(destinations[0].variable) {
+						value.mapValues = reach
+					}
+				}
+			}
+		} else if _, slice := shape.(*types.Slice); slice && len(sources) == 0 {
+			value.length = fixedSliceLength(0)
+			value.fresh = true
 		}
 		var write *descriptorWrite
 		if selected != nil && source != nil && (value.owner.policy != nil || c.freshStorageReplacement(source)) {
@@ -1117,6 +1145,9 @@ func (c *checker) borrowedStorage(source ast.Expr) storageReach {
 				continue
 			}
 		case *ast.CallExpr:
+			if c.appendCall(value) {
+				return c.appendBorrowed(value)
+			}
 			if c.pass.TypesInfo.Types[value.Fun].IsType() && len(value.Args) == 1 &&
 				interfaceValueType(c.pass.TypesInfo.TypeOf(value)) {
 				source = value.Args[0]
@@ -1320,7 +1351,7 @@ func (c *checker) withoutStorageWrappers(value ast.Expr) ast.Expr {
 		}
 		source := c.storageConversionSource(call)
 		if source == nil {
-			source = c.emptySpreadAppendSource(call)
+			source = c.identityAppendSource(call)
 		}
 		if source == nil {
 			return value

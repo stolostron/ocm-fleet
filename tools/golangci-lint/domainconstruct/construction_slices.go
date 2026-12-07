@@ -28,6 +28,7 @@ type repackedSlice struct {
 
 type storageSliceView struct {
 	storageSliceSpan
+	choice          sliceSlotChoice
 	slots           []sliceSlotRange // Indices relative to the backing allocation.
 	wrotePastLength bool             // An extended view may have populated spare capacity.
 }
@@ -35,14 +36,16 @@ type storageSliceView struct {
 type storageSliceSpan struct {
 	origin             ast.Expr
 	low, end, limit    int64
-	dynamicLow         bool // low is the earliest possible beginning.
-	dynamicLimit       bool // limit can be an upper bound on the reachable capacity.
-	originalEnd        bool // The view ends at the initial length, or addresses a slot within it.
-	endsAtBackingLimit bool // An unknown length reaches the original allocation's end.
+	dynamicLow         bool          // low is the earliest possible beginning.
+	dynamicLimit       bool          // limit can be an upper bound on the reachable capacity.
+	originalEnd        bool          // The view ends at the initial length, or addresses a slot within it.
+	appendedEnd        *ast.CallExpr // The append length covers the previously populated slots.
+	endsAtBackingLimit bool          // An unknown length reaches the original allocation's end.
 }
 
 type sliceLengthFact struct {
 	length, maxLength int64
+	capacity          int64
 	tracked           bool
 }
 
@@ -155,6 +158,7 @@ func (c *checker) repackedView(base *repackedSlice, expression *ast.SliceExpr) *
 		part := &view.views[index]
 		if expression.High != nil || expression.Max != nil {
 			part.originalEnd = false
+			part.appendedEnd = nil
 			part.endsAtBackingLimit = false
 		}
 		if !part.dynamicLow {
@@ -283,10 +287,7 @@ func (c *checker) sliceLength(expression ast.Expr) int64 {
 // A length bound limits the elements a copy can read even when the backing
 // storage is borrowed. The exact length determines whether it must copy.
 func (c *checker) sliceLengthForBinding(expression ast.Expr) sliceLengthFact {
-	bounds := sliceLengthFact{length: unknownSliceBound, maxLength: unknownSliceBound, tracked: true}
-	if expression != nil && c.emptyTransferOperand(expression) {
-		return fixedSliceLength(0)
-	}
+	bounds := fixedSliceLength(unknownSliceBound)
 	switch value := c.withoutStorageWrappers(expression).(type) {
 	case *ast.Ident:
 		variable, _ := c.pass.TypesInfo.ObjectOf(value).(*types.Var)
@@ -304,19 +305,37 @@ func (c *checker) sliceLengthForBinding(expression ast.Expr) sliceLengthFact {
 		}
 		high := c.sliceBound(value.High, arrayLength)
 		low := c.sliceBound(value.Low, 0)
-		if high != unknownSliceBound && low != unknownSliceBound {
-			return fixedSliceLength(high - low)
+		limit := c.sliceBound(value.Max, arrayLength)
+		if value.Max == nil && arrayLength == unknownSliceBound && low != unknownSliceBound {
+			limit = c.sliceLengthForBinding(value.X).capacity
 		}
-		if limit := minEnd(high, c.sliceBound(value.Max, arrayLength)); limit != unknownSliceBound {
+		if low != unknownSliceBound && limit != unknownSliceBound {
+			bounds.capacity = limit - low
+		}
+		if c.emptyTransferOperand(expression) {
+			bounds.length, bounds.maxLength = 0, 0
+			return bounds
+		}
+		if high != unknownSliceBound && low != unknownSliceBound {
+			bounds.length, bounds.maxLength = high-low, high-low
+			return bounds
+		}
+		if limit := minEnd(high, limit); limit != unknownSliceBound {
 			bounds.maxLength = limit - max(low, 0)
 		}
 	case *ast.CallExpr:
 		if source := c.sliceCloneOperand(value); source != nil {
-			return c.sliceLengthForBinding(source)
+			bounds := c.sliceLengthForBinding(source)
+			bounds.capacity = unknownSliceBound
+			return bounds
 		}
 		if builtin, ok := expressionObject(c.pass.TypesInfo, value.Fun).(*types.Builtin); ok && builtin.Name() == "make" && len(value.Args) >= 2 {
 			return fixedSliceLength(c.sliceBound(value.Args[1], unknownSliceBound))
 		}
+	}
+	if expression != nil && c.emptyTransferOperand(expression) {
+		bounds.length, bounds.maxLength = 0, 0
+		return bounds
 	}
 	slice, _ := c.repackedSource(expression, nil)
 	if length := repackedLength(slice); length != unknownSliceBound {
@@ -337,7 +356,7 @@ func (c *checker) sliceLengthForBinding(expression ast.Expr) sliceLengthFact {
 }
 
 func fixedSliceLength(length int64) sliceLengthFact {
-	return sliceLengthFact{length: length, maxLength: length, tracked: true}
+	return sliceLengthFact{length: length, maxLength: length, capacity: unknownSliceBound, tracked: true}
 }
 
 func (view storageSliceView) maxLength() int64 {
@@ -402,6 +421,9 @@ func (c *checker) joinSliceViews(first, second *repackedSlice, ancestors []ast.N
 		}
 		merged.views[index].slots = c.joinSliceSlots(merged.views[index].slots, incoming.slots, ancestors)
 		merged.views[index].wrotePastLength = merged.views[index].wrotePastLength || incoming.wrotePastLength
+		if merged.views[index].choice != incoming.choice {
+			merged.views[index].choice = sliceSlotChoice{}
+		}
 	}
 	return merged
 }

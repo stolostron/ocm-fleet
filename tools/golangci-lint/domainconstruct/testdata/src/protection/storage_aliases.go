@@ -1303,8 +1303,8 @@ func AppendProtectedPointer(record LinkedRecord, independent *int) []*int {
 }
 
 func AppendProtectedLiteralMember(record Record, independent []int) []itemViewResult {
-	items := append([]itemViewResult(nil), itemViewResult{Items: record.items}) // want "do not expose mutable contents of protection.Record"
-	return append(items, itemViewResult{Items: independent})
+	items := append([]itemViewResult(nil), itemViewResult{Items: record.items})
+	return append(items, itemViewResult{Items: independent}) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
 }
 
 func ReturnOwnedIndexedPointer(record LinkedRecord) *int {

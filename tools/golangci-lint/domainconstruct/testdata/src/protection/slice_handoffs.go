@@ -66,6 +66,30 @@ func DetachSelectedRow(r ShallowRecord, second bool) *shallowView {
 	return row
 }
 
+func DetachThroughSameSelectedRow(r ShallowRecord, second bool) []shallowView {
+	out := make([]shallowView, 2)
+	row := &out[0]
+	if second {
+		row = &out[1]
+	}
+	*row = r.rows[0]
+	alias := row
+	alias.Items = slices.Clone(alias.Items)
+	return out
+}
+
+func ReturnAddressOfReachableRow(r ShallowRecord, second bool) *shallowView {
+	base := []shallowView{{}, {Items: r.view.Items}}
+	out := base[:1]
+	if second {
+		out = []shallowView{{}, {Items: []int{1}}}
+	}
+	if len(out) < 2 {
+		return nil
+	}
+	return &out[1]
+}
+
 func ReturnSelectedRow(r ShallowRecord, second bool) *shallowView {
 	out := []shallowView{{Items: r.view.Items}, {Items: r.view.Items}}
 	row := &out[0]

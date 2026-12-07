@@ -121,9 +121,12 @@ to a fixed slot keeps the backing it addressed if the slice is later rebound.
 If a branch selects between fixed slots, a store through the pointer changes
 the selected slot on each path. A return of the whole slice can expose a
 protected reference on every path even when the reference occupies different slots.
+Repeated writes through an unchanged pointer follow the same selected slot.
+A fixed address considers the views whose length can contain the index.
 An inner slice retains its backing when copied into an outer slot. Stores
 through a caller's slice are checked against the backing reached at the store,
-including after naming a field, ranging over a caller's map, or slicing an
+including after naming a field, ranging over a caller's map or the visible
+values of a local map literal, or slicing an
 array reached through a caller's pointer. A branch that selects fresh backing
 makes the exposure possible, including when the slice is held in a by-value
 wrapper. A shallow conversion preserves the source's field bindings. The
@@ -134,9 +137,14 @@ A range or spread reads elements up to the view's length. A copy also respects
 the destination's length, and a slice-to-array conversion reads the converted
 prefix. A descriptor handed off to a caller exposes slots up to capacity.
 Copying into fresh outer storage with `copy`, `slices.Clone`, or an assignment
-in a loop retains the references carried by the source elements. The result
-of `append` retains those references in its existing prefix even when it
-allocates new backing. When either operand of `copy` can be empty, a transfer
+in a loop retains the references carried by the source elements. An append
+retains references in both its existing prefix and its added elements.
+For identifiable local backing, check the references that survive at the
+handoff. For caller-reachable backing, check the write at the append. If reuse
+is possible and allocation is also possible, the write reports **possible**.
+Clearing the result covers the added slots. Clearing a shorter alias can
+leave those slots reachable through its capacity.
+When either operand of `copy` can be empty, a transfer
 into caller storage is possible. A definite copy or clear replaces the
 covered bindings. The original length can cover every populated slot even
 when the numeric length is unknown. A clear with a variable start preserves
@@ -145,7 +153,7 @@ also populate spare capacity. A fixed upper bound limits a transfer even
 when the lower bound varies. A reslice also inherits a known parent capacity
 as an upper bound.
 
-A named view retains its known length. A type assertion or type switch on a
+A named view retains its known length and capacity. A type assertion or type switch on a
 caller interface retains the backing of the recovered slice. Calls that copy
 or clear slots apply their effects as the expression is evaluated, including
 in comparisons and before the next call on the right side of a parallel
@@ -304,8 +312,8 @@ field, a pointer read from a protected collection, a map field, or a slice
 with accessible backing storage also exposes the representation.
 A copied array or struct can expose protected contents when it retains
 mutable references, including when the copy dereferences a protected pointer.
-Returns, stores into global or directly addressed caller storage, channel sends,
-and explicit `append` elements check exposed storage through interface
+Returns, stores into global or caller-reachable storage, and channel sends
+check exposed storage through interface
 conversions, `new(value)` initializers, and members of aggregate literals.
 A store into a field of a package variable uses the same root as a retaining
 helper. Replacing a field of an ordinary by-value parameter stays local.
@@ -392,12 +400,10 @@ length. An empty spread to `append` preserves the destination's owner.
 A copy writes zero elements when either operand is provably empty. An empty
 `clear` is a read-only use even when the array view has backing capacity.
 A further slice of a zero-capacity view is still empty.
-Ownership checks use the supplied destination and source expressions. Copies
-and spread appends from protected storage can expose pointers, slices, and maps,
-including those inside array or struct elements. An explicitly appended
-reference can expose protected contents too. An append that forces allocation can also
-expose references copied from its nonempty destination prefix. Read-only slice
-views are allowed as inputs to `len` and as sources of scalar copies.
+Copies and appends can retain pointers, slices, and maps from their elements,
+including references inside arrays and structs. An append that reuses
+backing also changes the slots visible through existing aliases. Read-only
+slice views are allowed as inputs to `len` and as sources of scalar copies.
 Simple generic helpers that convert a raw argument into a protected
 type or return a nonzero struct literal of a type parameter are checked at
 their instantiated calls, including imported helpers. Retained conversions and

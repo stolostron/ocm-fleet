@@ -16,16 +16,16 @@ const (
 )
 
 type sliceWrite struct {
-	kind           sliceWriteKind
-	destination    *repackedSlice
-	index          int64
-	path           []int64
-	row            types.Type
-	element        storageBinding
-	source         *repackedSlice
-	sourceLen      int64
-	fillRead       *sliceSlotAddress
-	throughPointer bool
+	kind        sliceWriteKind
+	destination *repackedSlice
+	index       int64
+	path        []int64
+	row         types.Type
+	element     storageBinding
+	source      *repackedSlice
+	sourceLen   int64
+	fillRead    *sliceSlotAddress
+	selection   *sliceSlotAddress
 }
 
 func (c *checker) sliceWriteBuiltin(call *ast.CallExpr) string {
@@ -33,6 +33,10 @@ func (c *checker) sliceWriteBuiltin(call *ast.CallExpr) string {
 		switch builtin.Name() {
 		case "copy", "clear":
 			return builtin.Name()
+		case "append":
+			if len(call.Args) >= 2 {
+				return builtin.Name()
+			}
 		}
 	}
 	return ""
@@ -58,10 +62,15 @@ func (c *checker) finishSliceCall(call *ast.CallExpr, ancestors []ast.Node) {
 			}
 		}
 	}
-	if operation == "copy" {
+	switch operation {
+	case "append":
+		c.applyAppend(call, ancestors)
+	case "copy":
 		c.applySliceCopy(call, ancestors)
-	} else if slice, _ := c.repackedSource(call.Args[0], ancestors); slice != nil {
-		c.applySliceWrite(sliceWrite{destination: slice, kind: sliceClear}, ancestors, nil)
+	case "clear":
+		if slice, _ := c.repackedSource(call.Args[0], ancestors); slice != nil {
+			c.applySliceWrite(sliceWrite{destination: slice, kind: sliceClear}, ancestors, nil)
+		}
 	}
 }
 
@@ -112,10 +121,9 @@ func (c *checker) sliceAssignment(destination, source ast.Expr, ancestors []ast.
 		kind = sliceFill
 		read = c.fillRead(source, fill, ancestors)
 	}
-	_, indexed := root.(*ast.IndexExpr)
 	return sliceWrite{
 		kind: kind, destination: address.slice, index: address.index, path: address.path, row: address.row,
-		element: c.memberStorageReplacement(source, ancestors), fillRead: read, throughPointer: !indexed,
+		element: c.memberStorageReplacement(source, ancestors), fillRead: read, selection: address.selection,
 	}
 }
 
@@ -143,6 +151,9 @@ func (c *checker) applySliceWrite(write sliceWrite, ancestors []ast.Node, pendin
 		if updated := replaceSliceBindings(binding, replace, &copies); updated != binding {
 			c.setStorageBinding(variable, updated)
 		}
+	}
+	for call, result := range c.appendResults {
+		c.appendResults[call] = replace(result)
 	}
 	for index := range pending {
 		pending[index].binding = replaceSliceBindings(pending[index].binding, replace, &copies)
@@ -203,7 +214,7 @@ func replaceSliceBindings(binding storageBinding, replace func(*repackedSlice) *
 }
 
 func (c *checker) sliceAfterWrite(candidate *repackedSlice, write sliceWrite, ancestors []ast.Node) *repackedSlice {
-	if write.throughPointer && candidate != write.destination && !write.destination.missing && len(write.destination.views) > 1 &&
+	if write.selection != nil && candidate != write.destination && !write.destination.missing && len(write.destination.views) > 1 &&
 		len(candidate.views)*len(write.destination.views) <= maxLocalSliceViews {
 		return c.sliceAfterSelectedWrite(candidate, write, ancestors)
 	}
@@ -234,10 +245,15 @@ func (c *checker) sliceAfterSelectedWrite(candidate *repackedSlice, write sliceW
 	changed := false
 	for _, view := range candidate.views {
 		for _, destination := range write.destination.views {
+			if view.choice.selection == write.selection && view.choice.target != destination.storageSliceSpan {
+				continue
+			}
 			updated, wrote := c.sliceViewAfterWrite(view, write, []storageSliceView{destination}, false, ancestors)
+			updated.choice = sliceSlotChoice{write.selection, destination.storageSliceSpan}
 			changed = changed || wrote
 			if !slices.ContainsFunc(views, func(other storageSliceView) bool {
-				return other.storageSliceSpan == updated.storageSliceSpan && other.wrotePastLength == updated.wrotePastLength && slices.Equal(other.slots, updated.slots)
+				return other.storageSliceSpan == updated.storageSliceSpan && other.choice == updated.choice &&
+					other.wrotePastLength == updated.wrotePastLength && slices.Equal(other.slots, updated.slots)
 			}) {
 				views = append(views, updated)
 			}
@@ -272,9 +288,10 @@ func (c *checker) sliceViewAfterWrite(view storageSliceView, write sliceWrite, d
 		updated = appendSliceSlots(updated, start, end, binding)
 	}
 	pastLength := view.wrotePastLength
-	if view.originalEnd && write.kind != sliceClear {
+	if (view.originalEnd || view.appendedEnd != nil) && write.kind != sliceClear {
 		pastLength = pastLength || slices.ContainsFunc(destinations, func(destination storageSliceView) bool {
-			return destination.origin == view.origin && !destination.originalEnd
+			return destination.origin == view.origin && !destination.originalEnd &&
+				(destination.appendedEnd == nil || destination.appendedEnd != view.appendedEnd)
 		})
 	}
 	if pastLength == view.wrotePastLength && slices.Equal(view.slots, updated) {
@@ -369,7 +386,7 @@ func (c *checker) slotAfterWrite(prior storageBinding, write sliceWrite, destina
 // Copies through the original length can populate only slots reached by
 // that length. A reslice can expose spare capacity beyond it.
 func (view storageSliceView) coversTrackedTail() bool {
-	return view.endsAtBackingLimit || view.originalEnd && !view.wrotePastLength
+	return view.endsAtBackingLimit || (view.originalEnd || view.appendedEnd != nil) && !view.wrotePastLength
 }
 
 func (c *checker) copiedSlotBinding(prior storageBinding, write sliceWrite, offset int64, destination truth, ancestors []ast.Node) storageBinding {

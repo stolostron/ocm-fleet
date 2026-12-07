@@ -34,22 +34,23 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 			}
 			return
 		case "append":
-			if call.Ellipsis.IsValid() && len(call.Args) == 2 && c.emptyTransferOperand(call.Args[1]) {
+			if c.identityAppendSource(call) != nil && call.Ellipsis.IsValid() {
 				return
 			}
 			if c.appendMayWrite(call) {
 				c.checkWrite(call.Args[0], ancestors, true)
-			} else if len(call.Args) > 1 && !c.emptyTransferOperand(call.Args[0]) {
-				if prefix, owner := c.repackedSource(call.Args[0], ancestors); prefix == nil || owner.policy != nil {
-					c.checkTransferredReferences(call.Args[0], unknownSliceBound, ancestors, "append", storageBorrowed)
+				if reach := c.appendBorrowed(call); reach != storageLocal && c.appendLength(call) != 0 {
+					if call.Ellipsis.IsValid() {
+						c.checkTransferredReferences(call.Args[1], unknownSliceBound, ancestors, "append", reach)
+					} else {
+						for _, element := range call.Args[1:] {
+							c.checkEscapingStorageAt(element, ancestors, "append", reach)
+						}
+					}
 				}
 			}
 			if call.Ellipsis.IsValid() {
-				c.checkTransferredReferences(call.Args[1], unknownSliceBound, ancestors, "append", storageBorrowed)
 				return // A spread already has the destination element type, or appends string bytes.
-			}
-			for _, element := range call.Args[1:] {
-				c.checkEscapingStorage(element, ancestors, "append")
 			}
 		default:
 			return
@@ -182,10 +183,14 @@ func (c *checker) appendCount(call *ast.CallExpr) constant.Value {
 	return nil
 }
 
-func (c *checker) emptySpreadAppendSource(call *ast.CallExpr) ast.Expr {
-	if len(call.Args) == 2 && call.Ellipsis.IsValid() {
-		if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok &&
-			builtin.Name() == "append" && c.emptyTransferOperand(call.Args[1]) {
+func (c *checker) identityAppendSource(call *ast.CallExpr) ast.Expr {
+	if builtin, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Builtin); ok && builtin.Name() == "append" {
+		if len(call.Args) == 1 {
+			if _, slice := operandUnderlying(c.pass.TypesInfo.TypeOf(call.Args[0])).(*types.Slice); slice {
+				return call.Args[0]
+			}
+		}
+		if len(call.Args) == 2 && call.Ellipsis.IsValid() && c.emptyTransferOperand(call.Args[1]) {
 			return call.Args[0]
 		}
 	}
@@ -194,6 +199,9 @@ func (c *checker) emptySpreadAppendSource(call *ast.CallExpr) ast.Expr {
 
 func (c *checker) emptyTransferOperand(value ast.Expr) bool {
 	value = c.withoutStorageWrappers(value)
+	if c.nilStorage(value) {
+		return true
+	}
 	switch value := value.(type) {
 	case *ast.CompositeLit:
 		return len(value.Elts) == 0
@@ -205,6 +213,15 @@ func (c *checker) emptyTransferOperand(value ast.Expr) bool {
 		}
 	}
 	return isZeroExpression(c.pass.TypesInfo, value)
+}
+
+func (c *checker) nilStorage(value ast.Expr) bool {
+	info := c.pass.TypesInfo
+	if info.Types[value].IsNil() {
+		return true
+	}
+	call, ok := ast.Unparen(value).(*ast.CallExpr)
+	return ok && len(call.Args) == 1 && info.Types[call.Fun].IsType() && info.Types[ast.Unparen(call.Args[0])].IsNil()
 }
 
 func (c *checker) constantMakeLength(call *ast.CallExpr) constant.Value {

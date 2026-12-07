@@ -35,6 +35,8 @@ type checker struct {
 	closureDefs          map[*types.Var]*ast.FuncLit
 	functionUses         map[*types.Var]int
 	directCalls          map[*types.Var]*ast.CallExpr
+	readOnlyRangeMaps    map[*types.Var]bool
+	appendResults        map[*ast.CallExpr]*repackedSlice
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -365,7 +367,7 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 			}
 			return c.expressionStorageOwner(source, addressTarget, member, ancestors)
 		}
-		if source := c.emptySpreadAppendSource(expr); source != nil {
+		if source := c.identityAppendSource(expr); source != nil {
 			return c.expressionStorageOwner(c.mutableStorageBase(source), addressTarget, member, ancestors)
 		}
 		if slice := c.repackedAllocation(expr, ancestors); slice != nil {

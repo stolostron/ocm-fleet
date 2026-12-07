@@ -9,28 +9,40 @@ import (
 // A pointer to a local slice slot captures the current backing. It does
 // not follow a subsequent rebind of the slice descriptor.
 type sliceSlotAddress struct {
-	slice *repackedSlice
-	row   types.Type
-	index int64
-	path  []int64 // Value members from the selected field back to the slot.
+	slice     *repackedSlice
+	row       types.Type
+	index     int64
+	path      []int64 // Value members from the selected field back to the slot.
+	selection *sliceSlotAddress
+}
+
+type sliceSlotChoice struct {
+	selection *sliceSlotAddress
+	target    storageSliceSpan
 }
 
 // Express a fixed address as a one-slot view. A branch can then join two
 // addresses in the same coordinates as other views of their backing.
 func (address sliceSlotAddress) fixedSlotView() *sliceSlotAddress {
-	if slices.ContainsFunc(address.slice.views, func(view storageSliceView) bool { return view.dynamicLow }) {
+	views := slices.DeleteFunc(slices.Clone(address.slice.views), func(view storageSliceView) bool {
+		return view.elementReach(address.index) == isZero
+	})
+	if len(views) == 0 {
+		return nil
+	}
+	address.slice = &repackedSlice{views: views, missing: address.slice.missing}
+	if slices.ContainsFunc(views, func(view storageSliceView) bool { return view.dynamicLow }) {
 		return &address
 	}
-	views := slices.Clone(address.slice.views)
 	for index := range views {
 		view := &views[index]
 		start := view.low + address.index
 		view.storageSliceSpan = storageSliceSpan{
 			origin: view.origin, low: start, end: start + 1, limit: start + 1,
 			originalEnd: view.originalEnd, // A fixed address within the original length cannot populate spare capacity.
+			appendedEnd: view.appendedEnd,
 		}
 	}
-	address.slice = &repackedSlice{views: views, missing: address.slice.missing}
 	address.index = 0
 	return &address
 }
@@ -43,7 +55,7 @@ func (c *checker) sliceSlotAtExpression(value ast.Expr, ancestors []ast.Node) (s
 			if !fixed {
 				index = unknownSliceBound
 			}
-			return sliceSlotAddress{slice, c.pass.TypesInfo.TypeOf(slot), index, path}, slot, owner
+			return sliceSlotAddress{slice: slice, row: c.pass.TypesInfo.TypeOf(slot), index: index, path: path}, slot, owner
 		}
 	}
 
@@ -112,5 +124,6 @@ func (c *checker) mergeSlotAddress(first, second *sliceSlotAddress, ancestors []
 	}
 	address := *first
 	address.slice = c.mergeRepackedSlices(first.slice, other, ancestors, joined)
+	address.selection = &address
 	return &address
 }

@@ -95,3 +95,32 @@ func CopyIntoCallerBoundedPrefix(r ShallowRecord, dst []shallowView, start int) 
 	prefix := dst[start:1]
 	copy(prefix, src)
 }
+
+func StoreIntoLocalMapOfCallerBatches(r ShallowRecord, dst []shallowView) {
+	batches := map[string][]shallowView{"batch": dst}
+	dst = make([]shallowView, 1)
+	for _, batch := range batches {
+		batch[0].Items = r.view.Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: assignment"
+	}
+}
+
+func StoreThroughRangeAssignmentFromMapLiteral(r ShallowRecord, dst, other []shallowView) {
+	for _, dst = range map[string][]shallowView{"batch": other} {
+		dst[0].Items = r.view.Items // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: assignment"
+	}
+}
+
+func CopyIntoReboundBatchInLoop(r ShallowRecord, dst []shallowView, start int) {
+	batches := []rowBatch{{Rows: dst[start:1]}}
+	for range 2 {
+		copy(batches[0].Rows, []shallowView{{Items: []int{1}}, {Items: r.view.Items}}) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: possible;.*operation: copy"
+		batches[0].Rows = dst[:2]
+	}
+}
+
+func CopyIntoUnchangedBatchInLoop(r ShallowRecord, dst []shallowView, start int) {
+	batches := []rowBatch{{Rows: dst[start:1]}}
+	for range 2 {
+		copy(batches[0].Rows, []shallowView{{Items: []int{1}}, {Items: r.view.Items}})
+	}
+}
