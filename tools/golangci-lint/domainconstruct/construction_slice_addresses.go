@@ -1,0 +1,96 @@
+package domainconstruct
+
+import (
+	"go/ast"
+	"go/types"
+	"slices"
+)
+
+// A pointer to a local slice slot captures the current backing. It does
+// not follow a subsequent rebind of the slice descriptor.
+type sliceSlotAddress struct {
+	slice *repackedSlice
+	row   types.Type
+	index int64
+	path  []int64 // Value members from the selected field back to the slot.
+}
+
+func (c *checker) sliceSlotAtExpression(value ast.Expr, ancestors []ast.Node) (sliceSlotAddress, ast.Expr, ownership) {
+	base, path := c.copiedMemberPath(value)
+	if slot := c.sliceIndex(base); slot != nil {
+		if slice, owner := c.repackedSource(slot.X, ancestors); slice != nil {
+			index, fixed := c.fixedStorageIndex(slot)
+			if !fixed {
+				index = unknownSliceBound
+			}
+			return sliceSlotAddress{slice, c.pass.TypesInfo.TypeOf(slot), index, path}, slot, owner
+		}
+	}
+
+	pointer, path := c.slotPointerPath(base, path)
+	if pointer != nil {
+		if target := c.descriptorBinding(pointer).slotAddress; target != nil {
+			address := *target
+			address.path = append(path, target.path...)
+			return address, ast.Unparen(base), ownership{}
+		}
+	}
+	return sliceSlotAddress{}, nil, ownership{}
+}
+
+func (c *checker) slotPointerPath(base ast.Expr, path []int64) (ast.Expr, []int64) {
+	switch expression := ast.Unparen(base).(type) {
+	case *ast.StarExpr:
+		return expression.X, path
+	case *ast.SelectorExpr:
+		info := c.pass.TypesInfo
+		selection := info.Selections[expression]
+		if selection == nil || selection.Kind() != types.FieldVal || !selection.Indirect() {
+			return nil, nil
+		}
+		pointer, ok := operandUnderlying(info.TypeOf(expression.X)).(*types.Pointer)
+		if !ok {
+			return nil, nil
+		}
+		t := pointer.Elem()
+		for _, index := range selection.Index() {
+			structure, ok := operandUnderlying(t).(*types.Struct)
+			if !ok {
+				return nil, nil // An embedded pointer follows a different backing.
+			}
+			t = structure.Field(index).Type()
+		}
+		for _, index := range slices.Backward(selection.Index()) {
+			path = append(path, int64(index))
+		}
+		return expression.X, path
+	}
+	return nil, nil
+}
+
+func (c *checker) slotAddressBinding(address sliceSlotAddress, fallback storageBinding, ancestors []ast.Node) storageBinding {
+	read := sliceRead{count: unknownSliceBound}
+	if address.index != unknownSliceBound {
+		read.offset, read.count = address.index, 1
+	}
+	return c.sliceMemberAcrossViews(address.slice, read, address.path, fallback, ancestors)
+}
+
+func (c *checker) mergeSlotAddress(first, second *sliceSlotAddress, ancestors []ast.Node, joined *sliceJoins) *sliceSlotAddress {
+	if first == second {
+		return first
+	}
+	if first == nil {
+		first, second = second, first
+	}
+	var other *repackedSlice
+	if second != nil {
+		if first.index != second.index || !types.Identical(first.row, second.row) || !slices.Equal(first.path, second.path) {
+			return nil
+		}
+		other = second.slice
+	}
+	address := *first
+	address.slice = c.mergeRepackedSlices(first.slice, other, ancestors, joined)
+	return &address
+}

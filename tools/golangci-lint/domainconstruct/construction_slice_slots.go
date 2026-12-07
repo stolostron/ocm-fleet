@@ -23,36 +23,32 @@ func (c *checker) projectedMember(value ast.Expr) (storageBinding, bool) {
 	return binding, slot != nil
 }
 
-func (c *checker) projectedSliceMember(value ast.Expr, ancestors []ast.Node) (storageBinding, *ast.IndexExpr, ownership) {
-	slot, path := c.sliceMemberPath(value)
-	if slot == nil {
+func (c *checker) projectedSliceMember(value ast.Expr, ancestors []ast.Node) (storageBinding, ast.Expr, ownership) {
+	address, root, owner := c.sliceSlotAtExpression(value, ancestors)
+	if root == nil {
 		return storageBinding{}, nil, ownership{}
-	}
-	slice, owner := c.repackedSource(slot.X, ancestors)
-	if slice == nil {
-		return storageBinding{}, nil, ownership{}
-	}
-	read := sliceRead{count: unknownSliceBound}
-	if offset, fixed := c.fixedStorageIndex(slot); fixed {
-		read.offset, read.count = offset, 1
 	}
 	var fallback storageBinding
-	if slice.missing {
+	if slot, indexed := root.(*ast.IndexExpr); indexed && address.slice.missing {
 		// The untracked alternative can be caller backing, even if every
 		// tracked slot holds an independent value.
 		fallback = defaultSliceElement(c.pass.TypesInfo.TypeOf(value), storageBinding{owner: owner, borrowed: c.borrowedStorage(slot.X)})
 	}
-	return c.sliceMemberAcrossViews(slice, read, path, fallback, ancestors), slot, owner
+	return c.slotAddressBinding(address, fallback, ancestors), root, owner
 }
 
 func (c *checker) sliceMemberPath(value ast.Expr) (*ast.IndexExpr, []int64) {
 	base, path := c.copiedMemberPath(value)
+	return c.sliceIndex(base), path
+}
+
+func (c *checker) sliceIndex(base ast.Expr) *ast.IndexExpr {
 	if slot, ok := c.withoutStorageWrappers(base).(*ast.IndexExpr); ok {
 		if _, slice := operandUnderlying(c.pass.TypesInfo.TypeOf(slot.X)).(*types.Slice); slice {
-			return slot, path
+			return slot
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 func (c *checker) sliceMemberAcrossViews(slice *repackedSlice, read sliceRead, path []int64, fallback storageBinding, ancestors []ast.Node) storageBinding {
@@ -111,15 +107,6 @@ func (c *checker) sliceMemberInView(view storageSliceView, read sliceRead, path 
 		result = c.mergeStorageBinding(result, storageBinding{}, ancestors, nil)
 	}
 	return result
-}
-
-func (c *checker) sliceElementBinding(value ast.Expr, ancestors []ast.Node) storageBinding {
-	switch shape := operandUnderlying(c.pass.TypesInfo.TypeOf(value)); shape.(type) {
-	case *types.Struct, *types.Array:
-		return storageBinding{copied: c.copiedStorageSource(value, shape, ancestors)}
-	default:
-		return storageBinding{owner: c.storageBindingOwner(value, ancestors), borrowed: c.borrowedStorage(value)}
-	}
 }
 
 func (c *checker) joinSliceSlots(first, second []sliceSlotRange, ancestors []ast.Node) []sliceSlotRange {

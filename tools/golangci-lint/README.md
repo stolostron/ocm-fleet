@@ -116,11 +116,14 @@ times. The local guard establishes exactly the fact the return needs.
 A copied struct retains the ownership of each reference-bearing field, whether
 it came from a map lookup, a slice slot, or a range value. A fresh outer slice
 can carry protected and independent references in different slots or fields.
-A field replacement updates just that field in the backing slot. Stores
+A field replacement updates just that field in the backing slot. A pointer
+to a fixed slot keeps the backing it addressed if the slice is later rebound.
+An inner slice retains its backing when copied into an outer slot. Stores
 through a caller's slice are checked against the backing reached at the store,
 including after naming a field, slicing, or rebinding. A branch that selects
 fresh backing makes the exposure possible, including a store through a
-reference in one of its elements.
+reference in one of its elements. The snapshot contract treats a copied
+`time.Time` as a value. An explicit `*time.Time` still carries writable storage.
 
 A range or spread reads elements up to the view's length. A copy also respects
 the destination's length, and a slice-to-array conversion reads the converted
@@ -128,9 +131,11 @@ prefix. A descriptor handed off to a caller exposes slots up to capacity.
 Copying into fresh outer storage with `copy`, `slices.Clone`, or an assignment
 in a loop retains the references carried by the source elements. When either
 operand of `copy` can be empty, a transfer into caller storage is possible.
-A definite copy or clear replaces the covered bindings. A write to a possibly
-covered slot preserves both outcomes. A fixed upper bound limits the read even
-when the lower bound varies.
+A definite copy or clear replaces the covered bindings. The original length
+can cover every populated slot even when the numeric length is unknown. A
+write through a possibly extended view can also populate spare capacity.
+A write to a possibly covered slot preserves both outcomes. A fixed upper
+bound limits the read even when the lower bound varies.
 
 A named view retains its known length. A type assertion or type switch on a
 caller interface retains the backing of the recovered slice. Calls that copy
@@ -141,10 +146,14 @@ operand effects, and `unsafe` operations are outside this proof.
 
 A sequential loop can establish a whole row with either a row assignment or
 individual writes to its required fields. Straight-line per-index replacements
-in a range or counted loop update the fields of every slot in a stable view
-with proven coverage. A loop that may skip replacements retains possible
-references. For a bounded collection with partial field writes, the diagnostic
-follows the field whose initialization remains unproven.
+in a range or counted loop update each slot in a stable view with proven
+coverage. A read at the same index supplies that row's binding. A whole-slice
+copy from the changing view stops this proof. Copies in a loop account for
+slice lengths that visible rebindings can change between iterations. A loop
+that may skip replacements retains possible references. For a bounded
+collection with partial field writes, the diagnostic follows the field whose
+initialization remains unproven. A later field reset can invalidate the
+nonzero value established by a complete fill.
 
 A deferred closure body still receives checks for visible protected writes.
 A captured descriptor rebound after registration can reach different storage

@@ -281,15 +281,26 @@ func (b *contractBuilder) mayChangeAfterWrite(node ast.Node) bool {
 }
 
 func referenceBearingValue(t types.Type) bool {
+	return containsReference(t, false)
+}
+
+func ownershipBearingValue(t types.Type) bool {
+	return containsReference(t, true)
+}
+
+func containsReference(t types.Type, ownership bool) bool {
+	if t == nil || ownership && timestampValue(t) {
+		return false
+	}
 	if referenceValueType(t) {
 		return true
 	}
 	switch shape := t.Underlying().(type) {
 	case *types.Array:
-		return shape.Len() != 0 && referenceBearingValue(shape.Elem())
+		return shape.Len() != 0 && containsReference(shape.Elem(), ownership)
 	case *types.Struct:
 		for field := range shape.Fields() {
-			if referenceBearingValue(field.Type()) {
+			if containsReference(field.Type(), ownership) {
 				return true
 			}
 		}

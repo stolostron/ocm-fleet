@@ -41,9 +41,12 @@ func (s *copiedStorage) withMember(index int64, value storageBinding) *copiedSto
 }
 
 func (c *checker) copiedStorageSource(source ast.Expr, shape types.Type, ancestors []ast.Node) *copiedStorage {
+	if source == nil || timestampValue(c.pass.TypesInfo.TypeOf(source)) {
+		return nil
+	}
 	switch source := c.withoutStorageWrappers(source).(type) {
 	case *ast.CompositeLit:
-		if !referenceBearingValue(shape) {
+		if !ownershipBearingValue(shape) {
 			return nil
 		}
 		copy := &copiedStorage{shape: shape}
@@ -64,7 +67,7 @@ func (c *checker) copiedStorageSource(source ast.Expr, shape types.Type, ancesto
 				}
 				element = pair.Value
 			}
-			if t := c.pass.TypesInfo.TypeOf(element); t != nil && referenceBearingValue(t) {
+			if t := c.pass.TypesInfo.TypeOf(element); t != nil && ownershipBearingValue(t) {
 				copy = copy.withMember(index, c.memberStorageReplacement(element, ancestors))
 			}
 			index++
@@ -82,7 +85,7 @@ func (c *checker) copiedStorageSource(source ast.Expr, shape types.Type, ancesto
 			return &copiedStorage{shape: shape, initial: storageBinding{borrowed: binding.borrowed}}
 		}
 	case *ast.SelectorExpr, *ast.IndexExpr, *ast.TypeAssertExpr:
-		if !referenceBearingValue(shape) {
+		if !ownershipBearingValue(shape) {
 			return nil
 		}
 		if binding, ok := c.projectedMember(source); ok {
@@ -110,7 +113,7 @@ func (c *checker) copiedStorageOwner(copy *copiedStorage, ancestors []ast.Node) 
 	switch shape := copy.shape.(type) {
 	case *types.Struct:
 		for index := range shape.NumFields() {
-			if referenceBearingValue(shape.Field(index).Type()) {
+			if ownershipBearingValue(shape.Field(index).Type()) {
 				if owner := c.bindingOwner(copy.member(int64(index)), ancestors); owner.policy != nil {
 					return owner
 				}

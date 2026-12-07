@@ -4,7 +4,67 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 )
+
+// Drop entry bounds that a loop iteration may rebind. A later assignment
+// in the body can establish a new bound for the copy that follows it.
+func (c *checker) widenLoopLengths(body *ast.BlockStmt, post ast.Stmt, incoming map[*types.Var]storageBinding) {
+	if len(incoming) == 0 {
+		return
+	}
+	widen := func(target descriptorTarget, assignsEmpty bool) {
+		if _, storedBeforeLoop := incoming[target.variable]; !storedBeforeLoop {
+			return
+		}
+		binding := c.descriptorStorage(target)
+		if !binding.length.tracked || binding.length.length == unknownSliceBound ||
+			binding.length.length == 0 && assignsEmpty {
+			return
+		}
+		binding.length.length = unknownSliceBound
+		root := c.storageAliases[target.variable]
+		c.setStorageBinding(target.variable, replaceDescriptor(root, target.variable.Type(), target.path, binding))
+	}
+	visit := func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			for index, target := range node.Lhs {
+				typ := c.pass.TypesInfo.TypeOf(target)
+				if typ == nil {
+					continue
+				}
+				if _, slice := operandUnderlying(typ).(*types.Slice); !slice {
+					continue
+				}
+				empty := len(node.Lhs) == len(node.Rhs) && c.emptyTransferOperand(node.Rhs[index])
+				switch target := ast.Unparen(target).(type) {
+				case *ast.Ident:
+					if variable, _ := c.pass.TypesInfo.ObjectOf(target).(*types.Var); variable != nil {
+						widen(descriptorTarget{variable: variable}, empty)
+					}
+				case *ast.StarExpr:
+					if pointers := c.descriptorBinding(target.X).descriptors; pointers != nil {
+						for _, pointed := range pointers.targets {
+							widen(pointed, empty)
+						}
+					}
+				default:
+					if member, ok := c.copiedLocation(target); ok {
+						widen(member, empty)
+					}
+				}
+			}
+		}
+		return true
+	}
+	ast.Inspect(body, visit)
+	if post != nil {
+		ast.Inspect(post, visit)
+	}
+}
 
 // A straight-line iteration can update every slot of an unchanged slice
 // view. Check the body first with ordinary indexed accesses, then apply the
@@ -18,7 +78,7 @@ func (c *checker) completeSliceFill(body *ast.BlockStmt, source ast.Expr, index,
 		return false
 	}
 	view := slice.views[0]
-	if view.dynamicLow || view.end == unknownSliceBound && !view.endsAtBackingLimit {
+	if view.dynamicLow || view.end == unknownSliceBound && !view.coversTrackedTail() {
 		return false
 	}
 	scope := c.pass.TypesInfo.Scopes[body]
@@ -64,7 +124,13 @@ func (c *checker) independentSliceIteration(expression ast.Expr, index *types.Va
 	for node := range ast.Preorder(expression) {
 		switch node := node.(type) {
 		case *ast.CallExpr:
-			if info.Types[node.Fun].IsType() || c.sliceCloneOperand(node) != nil {
+			if info.Types[node.Fun].IsType() {
+				continue
+			}
+			if source := c.sliceCloneOperand(node); source != nil {
+				if !c.independentSliceCopy(source, written) {
+					return false
+				}
 				continue
 			}
 			builtin, ok := expressionObject(info, node.Fun).(*types.Builtin)
@@ -75,6 +141,9 @@ func (c *checker) independentSliceIteration(expression ast.Expr, index *types.Va
 			case "len", "cap", "make":
 			case "append":
 				if len(node.Args) < 2 || !c.detachedAppendDestination(node.Args[0]) {
+					return false
+				}
+				if node.Ellipsis.IsValid() && !c.independentSliceCopy(node.Args[1], written) {
 					return false
 				}
 			default:
@@ -97,6 +166,19 @@ func (c *checker) independentSliceIteration(expression ast.Expr, index *types.Va
 		}
 	}
 	return true
+}
+
+// A whole-slice copy can observe other iterations' rows. Scalar element
+// copies, such as cloning the current row's bytes, cannot read these slots.
+func (c *checker) independentSliceCopy(source ast.Expr, written storageSliceSpan) bool {
+	shape, slice := operandUnderlying(c.pass.TypesInfo.TypeOf(source)).(*types.Slice)
+	if !slice || !ownershipBearingValue(shape.Elem()) {
+		return true
+	}
+	backing, _ := c.repackedSource(source, nil)
+	return backing != nil && !backing.missing && !slices.ContainsFunc(backing.views, func(view storageSliceView) bool {
+		return view.origin == written.origin
+	})
 }
 
 func (c *checker) sameIterationRead(read *ast.IndexExpr, index *types.Var, scope *types.Scope, written storageSliceSpan) bool {
@@ -161,11 +243,63 @@ func (c *checker) usesSliceIndex(expression ast.Expr, index *types.Var) bool {
 	return ok && c.pass.TypesInfo.ObjectOf(identifier) == index
 }
 
-func (c *checker) applyCompleteSliceFill(body *ast.BlockStmt, ancestors []ast.Node) {
+type sliceFillReplay struct {
+	index *types.Var
+	reads map[*types.Var]*sliceSlotAddress
+}
+
+// A simple slice read or temporary preserves its per-row source at the time of
+// evaluation. A replacement of the temporary ends that relationship.
+func (c *checker) fillRead(value ast.Expr, replay *sliceFillReplay, ancestors []ast.Node) *sliceSlotAddress {
+	base, path := c.copiedMemberPath(value)
+	if slot := c.sliceIndex(base); slot != nil && c.usesSliceIndex(slot.Index, replay.index) {
+		return c.fillSource(slot.X, c.pass.TypesInfo.TypeOf(slot), path, ancestors)
+	}
+	if identifier, ok := ast.Unparen(base).(*ast.Ident); ok {
+		variable, _ := c.pass.TypesInfo.ObjectOf(identifier).(*types.Var)
+		if prior := replay.reads[variable]; prior != nil {
+			address := *prior
+			address.path = append(path, prior.path...)
+			return &address
+		}
+	}
+	return nil
+}
+
+func (c *checker) fillSource(slice ast.Expr, row types.Type, path []int64, ancestors []ast.Node) *sliceSlotAddress {
+	backing, owner := c.repackedSource(slice, ancestors)
+	if backing == nil || owner.policy != nil || backing.missing || len(backing.views) != 1 || backing.views[0].dynamicLow {
+		return nil
+	}
+	return &sliceSlotAddress{slice: backing, row: row, index: unknownSliceBound, path: path}
+}
+
+func (c *checker) applyCompleteSliceFill(body *ast.BlockStmt, index, value *types.Var, source ast.Expr, ancestors []ast.Node) {
+	replay := &sliceFillReplay{index: index, reads: make(map[*types.Var]*sliceSlotAddress)}
+	if value != nil {
+		replay.reads[value] = c.fillSource(source, value.Type(), nil, ancestors)
+	}
 	ancestors = append(ancestors, body)
 	for _, statement := range body.List {
 		assignment := statement.(*ast.AssignStmt)
-		c.bindLocalStorage(len(assignment.Lhs), func(index int) ast.Expr { return assignment.Lhs[index] }, assignment.Rhs, ancestors, true)
+		var reads map[*types.Var]*sliceSlotAddress
+		for index, target := range assignment.Lhs {
+			base, path := c.copiedMemberPath(target)
+			if identifier, ok := ast.Unparen(base).(*ast.Ident); ok && identifier.Name != "_" {
+				variable, _ := c.pass.TypesInfo.ObjectOf(identifier).(*types.Var)
+				if reads == nil {
+					reads = make(map[*types.Var]*sliceSlotAddress)
+				}
+				reads[variable] = nil
+				if len(path) == 0 {
+					reads[variable] = c.fillRead(assignment.Rhs[index], replay, ancestors)
+				}
+			}
+		}
+		c.bindLocalStorage(len(assignment.Lhs), func(index int) ast.Expr { return assignment.Lhs[index] }, assignment.Rhs, ancestors, replay)
+		for variable, read := range reads {
+			replay.reads[variable] = read
+		}
 	}
 	c.leaveStorageScope(body)
 }

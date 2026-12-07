@@ -105,6 +105,23 @@ func ReadInitializedPointerFromField(valid ID) ID {
 
 type refRow struct{ Ref Ref }
 
+func ReturnFieldFromCompleteFill(ref Ref) Ref {
+	rows := make([]refRow, 2)
+	for i := range rows {
+		rows[i].Ref = ref
+	}
+	return rows[0].Ref
+}
+
+func ReturnResetFieldAfterCompleteFill(ref Ref) Ref {
+	rows := make([]refRow, 2)
+	for i := range rows {
+		rows[i].Ref = ref
+	}
+	rows[0].Ref.key = ""
+	return rows[0].Ref // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible; reason: input-may-be-zero.*operation: return"
+}
+
 func NewCopiedRef(valid Ref) Ref {
 	values := make([]refRow, 1)
 	copy(values, []refRow{{Ref: valid}})

@@ -99,13 +99,12 @@ func (c *checker) checkCallExposure(call *ast.CallExpr, callee types.Object, sig
 
 func (c *checker) copyMayWrite(call *ast.CallExpr) bool {
 	// A tuple-producing call has no directly selected destination.
-	return len(call.Args) == 2 && !c.emptyTransferOperand(call.Args[0]) && !c.emptyTransferOperand(call.Args[1]) &&
-		c.sliceLength(call.Args[0]) != 0 && c.sliceLength(call.Args[1]) != 0
+	return len(call.Args) == 2 && c.sliceLength(call.Args[0]) != 0 && c.sliceLength(call.Args[1]) != 0
 }
 
 func (c *checker) checkTransferredReferences(source ast.Expr, count int64, ancestors []ast.Node, operation string, reach storageReach) {
 	slice, ok := operandUnderlying(c.pass.TypesInfo.TypeOf(source)).(*types.Slice)
-	if !ok || !referenceBearingValue(slice.Elem()) {
+	if !ok || !ownershipBearingValue(slice.Elem()) {
 		return
 	}
 	if literal, ok := c.withoutStorageWrappers(source).(*ast.CompositeLit); ok {
@@ -382,6 +381,9 @@ func (c *checker) reportMutableExposure(value ast.Expr, owner ownership, operati
 
 func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) ownership {
 	if address, ok := ast.Unparen(value).(*ast.UnaryExpr); ok && address.Op == token.AND {
+		if binding := c.descriptorBinding(address); binding.slotAddress != nil {
+			return c.bindingOwner(binding, ancestors)
+		}
 		if c.descriptorVariable(address.X) != nil {
 			return c.unapprovedOwner(address.X, ancestors)
 		}
@@ -405,6 +407,9 @@ func (c *checker) exposedStorageOwner(value ast.Expr, ancestors []ast.Node) owne
 }
 
 func containsMutableStorage(t types.Type, cache map[types.Type]bool) bool {
+	if timestampValue(t) {
+		return false
+	}
 	if mutable, found := cache[t]; found {
 		return mutable
 	}
@@ -424,6 +429,13 @@ func containsMutableStorage(t types.Type, cache map[types.Type]bool) bool {
 	}
 	cache[t] = mutable
 	return mutable
+}
+
+// Snapshot timestamps carry a time.Time by value. An explicit pointer to a
+// timestamp still carries writable storage.
+func timestampValue(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "time" && named.Obj().Name() == "Time"
 }
 
 // Preserve a view's bounds when asking what backing storage it can expose.

@@ -964,7 +964,7 @@ func (c *zeroChecker) memoryHistoryProblem(location address, t types.Type, point
 				view.start = int64(location.path[0])
 				view.end = view.start + 1
 				if fill := c.filledByLoop(view, location.path[1:], t, predecessor, point.block, use, context.use, values); fill.complete {
-					alternatives.add(nil)
+					alternatives.add(c.afterFieldWrites(nil, fields, t, context.use))
 					continue
 				}
 			}

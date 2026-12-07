@@ -239,7 +239,7 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 	}
 	if _, slice := operandUnderlying(source).(*types.Slice); slice {
 		prefix := arrayPointerLength(target)
-		if array, ok := target.Underlying().(*types.Array); ok && referenceBearingValue(array.Elem()) {
+		if array, ok := target.Underlying().(*types.Array); ok && ownershipBearingValue(array.Elem()) {
 			prefix = array.Len()
 		}
 		if prefix > 0 {
@@ -410,6 +410,9 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 		}
 		return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 	case *ast.StarExpr:
+		if owner, found := c.copiedAccessOwner(expr, addressTarget, ancestors); found {
+			return owner
+		}
 		return c.expressionStorageOwner(expr.X, addressTarget, member, ancestors)
 	case *ast.SliceExpr:
 		if slice, owner := c.repackedSource(expr, ancestors); slice != nil {

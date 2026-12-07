@@ -171,6 +171,8 @@ test("enrolled manifest methods preserve only shared Raw ownership", async (t) =
     { name: "ManifestsDeepCopy", fill: "copy", shared: false },
     { name: "ManifestsLoop", fill: "loop", shared: true },
     { name: "ManifestsDeepLoop", fill: "loop", shared: false },
+    { name: "ManifestsClone", fill: "clone", shared: true },
+    { name: "ManifestsDeepClone", fill: "clone", shared: false },
   ];
   const strategies = [
     { name: "Generate", shared: true },
@@ -179,7 +181,13 @@ test("enrolled manifest methods preserve only shared Raw ownership", async (t) =
 
   const accessor =
     "func (d *Delivery) Manifests() []Manifest { return d.manifests }";
-  const deliverySource = await readFile(join(server, deliveryPath), "utf8");
+  let deliverySource = await readFile(join(server, deliveryPath), "utf8");
+  if (!deliverySource.includes('\t"slices"')) {
+    deliverySource = deliverySource.replace(
+      "import (\n",
+      'import (\n\t"slices"\n',
+    );
+  }
   assert.ok(deliverySource.includes(accessor));
   await writeFile(
     join(server, deliveryPath),
@@ -188,7 +196,7 @@ test("enrolled manifest methods preserve only shared Raw ownership", async (t) =
       methods
         .map(
           ({ name, fill, shared }) => `func (d *Delivery) ${name}() []Manifest {
-	out := make([]Manifest, len(d.manifests))
+	out := ${fill === "clone" ? "slices.Clone(d.manifests)" : "make([]Manifest, len(d.manifests))"}
 ${manifestFill("out", "d.manifests", fill, shared)}
 	return out
 }`,
@@ -250,6 +258,8 @@ func TestEnrolledManifestCopy(t *testing.T) {
 		}
 		for i := range result {
 			result[i].Raw[1] = 'x'
+		}
+		for i := range original {
 			if got := original[i].Raw[1] == 'x'; got != shared {
 				t.Errorf("manifest %d shares Raw = %t, want %t", i, got, shared)
 			}
@@ -333,6 +343,49 @@ ${strategies.map(({ name, shared }) => `		{"${name}", (*InlineManifestStrategy).
   }
 });
 
+test("enrolled snapshots can copy timestamps by value", async (t) => {
+  const { root, server, config } = await temporaryEnrollment(t);
+  const issues = await lintEnrollment(root, server, config, "snapshots", [
+    "./internal/domain",
+  ]);
+  for (const [path, name, value] of [
+    ["internal/domain/snapshot.go", "(ir InventoryResource) Snapshot", "conds"],
+    [
+      "internal/domain/resource_identity.go",
+      "(r *PlatformResource) Snapshot",
+      "relSnaps",
+    ],
+  ]) {
+    const findings = await functionFindings(server, { path, name }, issues);
+    assert.deepEqual(
+      findings.filter((finding) => finding.Value === value),
+      [],
+      name,
+    );
+  }
+});
+
+test("an enrolled client can have no lint findings", async (t) => {
+  const { root, server, config } = await temporaryEnrollment(t);
+  const client = join(server, "enrollment");
+  await mkdir(client);
+  await writeFile(
+    join(client, "flows.go"),
+    `package enrollment
+
+import "${domainPackage}"
+
+func forward(v domain.ResourceName) domain.ResourceName { return v }
+`,
+  );
+  assert.deepEqual(
+    await lintEnrollment(root, server, config, "clean-client", [
+      "./enrollment",
+    ]),
+    [],
+  );
+});
+
 function manifestFill(destination, source, fill, shared) {
   if (fill === "loop") {
     const clone = shared
@@ -340,6 +393,12 @@ function manifestFill(destination, source, fill, shared) {
       : "\t\tmanifest.Raw = append([]byte(nil), manifest.Raw...)\n";
     return `	for index, manifest := range ${source} {
 ${clone}		${destination}[index] = manifest
+	}`;
+  }
+  if (fill === "clone") {
+    if (shared) return "";
+    return `	for index := range ${destination} {
+		${destination}[index].Raw = slices.Clone(${destination}[index].Raw)
 	}`;
   }
   const copy = `	copy(${destination}, ${source})`;
@@ -366,8 +425,9 @@ async function temporaryEnrollment(t) {
 
 async function lintEnrollment(root, server, config, phase, packages) {
   const report = join(root, phase + ".json");
-  await assert.rejects(
-    promisify(execFile)(
+  let exitCode = 0;
+  try {
+    await promisify(execFile)(
       join(repo, "bin/tools/golangci-lint"),
       [
         "run",
@@ -383,12 +443,21 @@ async function lintEnrollment(root, server, config, phase, packages) {
         env: { ...process.env, GOWORK: "off" },
         maxBuffer: 8 << 20,
       },
-    ),
-    { code: 1 },
-  );
+    );
+  } catch (error) {
+    if (error.code !== 1) throw error;
+    exitCode = error.code;
+  }
   const { Issues } = JSON.parse(await readFile(report, "utf8"));
-  assert.ok(Issues.every(domainFinding), "expected a complete domain report");
-  return Issues;
+  assert.ok(Issues === null || Array.isArray(Issues), "missing findings list");
+  const issues = Issues ?? [];
+  assert.equal(
+    exitCode,
+    Number(issues.length > 0),
+    "lint status and report disagree",
+  );
+  assert.ok(issues.every(domainFinding), "expected a complete domain report");
+  return issues;
 }
 
 function functionSource(source, name) {
