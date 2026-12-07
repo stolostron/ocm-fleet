@@ -118,7 +118,7 @@ func collectLogDomain(groups ...[]AuthenticatedTemporalConstraint) (LogDomainID,
 				continue
 			}
 			if c.Boundary.Log.Position.Domain != domain {
-				return "", fmt.Errorf("%w: log domains %q and %q are not comparable", ErrTemporalValidity, domain, c.Boundary.Log.Position.Domain)
+				return LogDomainID{}, fmt.Errorf("%w: log domains %+v and %+v are not comparable", ErrTemporalValidity, domain, c.Boundary.Log.Position.Domain)
 			}
 		}
 	}
@@ -332,12 +332,12 @@ func requireTenantLog(est, ret *AuthenticatedLogBoundary, subject *LogPosition) 
 		if bound == nil {
 			continue
 		}
-		if bound.Position.Domain != LogDomainTenantEvidenceV1 {
-			return fmt.Errorf("%w: window log domain %q is not %s", ErrTemporalValidity, bound.Position.Domain, LogDomainTenantEvidenceV1)
+		if err := bound.Position.Domain.Validate(); err != nil {
+			return fmt.Errorf("%w: invalid window log domain: %v", ErrTemporalValidity, err)
 		}
 	}
-	if subject != nil && subject.Domain != LogDomainTenantEvidenceV1 {
-		return fmt.Errorf("%w: subject log domain %q is not %s", ErrTemporalValidity, subject.Domain, LogDomainTenantEvidenceV1)
+	if subject != nil && subject.Domain.Validate() != nil {
+		return fmt.Errorf("%w: invalid subject log domain", ErrTemporalValidity)
 	}
 	return nil
 }

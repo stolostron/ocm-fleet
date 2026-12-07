@@ -19,6 +19,10 @@ const (
 // Parameters are immutable once the configuration is published.
 type ProfileConfig struct {
 	ProvenanceType ProvenanceType `json:"provenance_type"`
+	// StateLineage binds stateful profiles to an authenticated, stable lineage.
+	// Empty is suitable for profiles without streamed retained state. A policy
+	// edit or parameter change cannot silently manufacture a new baseline.
+	StateLineage string `json:"state_lineage,omitempty"`
 	// Parameters are authenticated profile-specific anchors and constraints.
 	// The naive direct-key profile has none beyond the type itself.
 	Parameters []byte `json:"parameters,omitempty"`
@@ -71,11 +75,27 @@ func (m PolicyMatch) Matches(ctx DeliveryContext) bool {
 // lookups return shared views; copy at an ownership boundary when needed.
 type AuthorityConfig struct {
 	PrincipalAuthority PrincipalAuthority `json:"principal_authority"`
-	CredentialMethods  []string           `json:"credential_methods,omitempty"`
-	ProvenanceProfiles []ProfileConfig    `json:"provenance_profiles"`
+	// EvidenceLogInstance selects the source tenants' stable log lineage.
+	// Empty uses the initial "primary" lineage, not a fresh instance per config.
+	EvidenceLogInstance string          `json:"evidence_log_instance,omitempty"`
+	CredentialMethods   []string        `json:"credential_methods,omitempty"`
+	ProvenanceProfiles  []ProfileConfig `json:"provenance_profiles"`
 	// DeliveryPolicies are evaluated in order; the first matching entry owns
 	// verification. Put tenant exceptions before their match-all default.
 	DeliveryPolicies []DeliveryPolicy `json:"delivery_policies"`
+}
+
+// EvidenceLog resolves a tenant's log under this authenticated source authority.
+// Couriered labels cannot select another source tenant or reset its lineage.
+func (c AuthorityConfig) EvidenceLog(tenant Tenant) (LogDomainID, error) {
+	if tenant.PrincipalAuthority != c.PrincipalAuthority {
+		return LogDomainID{}, fmt.Errorf("%w: evidence-log tenant is outside source authority", ErrTenantMismatch)
+	}
+	id := TenantEvidenceLog(tenant)
+	if c.EvidenceLogInstance != "" {
+		id.Instance = c.EvidenceLogInstance
+	}
+	return id, id.Validate()
 }
 
 // Digest returns the exact authenticated authority-configuration digest.
@@ -215,14 +235,17 @@ func (c TrustConfiguration) Validate() error {
 		if authority.PrincipalAuthority.Scheme == "" || authority.PrincipalAuthority.Authority == "" {
 			return fmt.Errorf("%w: authority key is required", ErrInvalidTrustConfiguration)
 		}
+		if _, err := authority.EvidenceLog(Tenant{PrincipalAuthority: authority.PrincipalAuthority}); err != nil {
+			return fmt.Errorf("%w: evidence-log namespace: %v", ErrInvalidTrustConfiguration, err)
+		}
 		if _, duplicate := authorities[authority.PrincipalAuthority]; duplicate {
 			return fmt.Errorf("%w: duplicate authority", ErrInvalidTrustConfiguration)
 		}
 		authorities[authority.PrincipalAuthority] = struct{}{}
 		profiles := make(map[Digest]struct{}, len(authority.ProvenanceProfiles))
 		for _, profile := range authority.ProvenanceProfiles {
-			if profile.ProvenanceType == "" {
-				return fmt.Errorf("%w: profile type is required", ErrInvalidTrustConfiguration)
+			if profile.ProvenanceType == "" || len(profile.ProvenanceType) > 256 || len(profile.StateLineage) > 256 {
+				return fmt.Errorf("%w: profile type or state lineage is invalid", ErrInvalidTrustConfiguration)
 			}
 			digest, err := profile.Digest()
 			if err != nil {

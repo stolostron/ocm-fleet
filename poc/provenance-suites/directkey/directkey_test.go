@@ -387,10 +387,20 @@ func TestManagerStoresImmutableEvidenceAndEmptySupport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateEvidence: %v", err)
 	}
-	support, err := manager.AssembleSupportMaterial(context.Background(), evidence)
+	session, err := manager.BeginSupportAssembly(context.Background(), protocol.SupportAssemblyRequest{Evidence: []protocol.TypedEvidence{evidence}})
 	if err != nil {
-		t.Fatalf("AssembleSupportMaterial: %v", err)
+		t.Fatalf("BeginSupportAssembly: %v", err)
 	}
+	defer session.Close()
+	ref, err := evidence.Reference()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := session.Assemble(context.Background(), []protocol.AssemblyRecipient{{Agent: "agent", Evidence: []protocol.EvidenceRef{ref}}, {Agent: "another-agent", Evidence: []protocol.EvidenceRef{ref}}})
+	if err != nil || len(result.Shared) != 1 {
+		t.Fatalf("support assembly = %+v, %v", result, err)
+	}
+	support := result.Shared[0].Support
 	if len(support.Bytes) != 0 {
 		t.Fatalf("support material carried %d bytes; direct-key delivery must not courier the public key", len(support.Bytes))
 	}

@@ -170,7 +170,7 @@ func TestVerifyOccurrence(t *testing.T) {
 		}
 		want := protocol.VerifiedEvidenceLogBinding{
 			Position: protocol.LogPosition{
-				Domain: protocol.LogDomainTenantEvidenceV1,
+				Domain: temporalTestLogDomain(),
 				Index:  fx.i1.Index,
 			},
 			Evidence: mustIdentity(t, fx.e1),
@@ -243,7 +243,7 @@ func TestPrepareMemoizesRootOccurrence(t *testing.T) {
 	}
 	want := protocol.VerifiedEvidenceLogBinding{
 		Position: protocol.LogPosition{
-			Domain: protocol.LogDomainTenantEvidenceV1,
+			Domain: temporalTestLogDomain(),
 			Index:  fx.i1.Index,
 		},
 		Evidence: mustIdentity(t, fx.e1),
@@ -382,6 +382,7 @@ func mustEvidenceLogUpdate(t *testing.T, tree *merklelog.Tree, from protocol.Che
 		t.Fatalf("consistency proof: %v", err)
 	}
 	return protocol.EvidenceLogUpdate{
+		Domain:           temporalTestLogDomain(),
 		From:             from,
 		Checkpoint:       current,
 		ConsistencyProof: protocol.EncodeProof(consistency),
@@ -395,6 +396,7 @@ func mustEvidenceLogInclusion(t *testing.T, tree *merklelog.Tree, index uint64) 
 		t.Fatalf("inclusion proof: %v", err)
 	}
 	return protocol.EvidenceLogInclusion{
+		Domain:         temporalTestLogDomain(),
 		Index:          index,
 		InclusionProof: protocol.EncodeProof(inclusion),
 	}
@@ -414,4 +416,8 @@ func profileDigest(profile protocol.ProfileConfig) protocol.Digest {
 		panic(err)
 	}
 	return reference
+}
+
+func temporalTestLogDomain() protocol.LogDomainID {
+	return protocol.TenantEvidenceLog(protocol.Tenant{PrincipalAuthority: protocol.PrincipalAuthority{Scheme: protocol.IdentitySchemeOIDCSubV1, Authority: continuityTestAuthority}})
 }

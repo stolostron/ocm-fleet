@@ -16,8 +16,9 @@ type ProducerAPI interface {
 
 // ResourceManagerAPI is the resource-manager side of a provenance profile.
 // Common RM code owns immutable TypedEvidence storage and evidence-log
-// registration. The profile invokes work inside the mutation's durable
-// transaction and assembles replaceable support material. RM verification is
+// registration. Typed lifecycle handlers enlist native preparation/commit in
+// the same local mutation and prepare reusable support-assembly sessions.
+// ObserveDelivery owns native acknowledgement-cache updates. RM verification is
 // authoritative only for whether the RM accepts an API request; it is not
 // target verification.
 //
@@ -32,7 +33,8 @@ type ResourceManagerAPI interface {
 	ParseHints(evidence TypedEvidence) (TentativeHints, error)
 	// RequiresEvidenceLog has the same mechanism requirement as TargetAPI.
 	RequiresEvidenceLog() bool
-	AssembleSupportMaterial(ctx context.Context, evidence TypedEvidence) (SupportMaterial, error)
+	BeginSupportAssembly(ctx context.Context, request SupportAssemblyRequest) (SupportAssemblySession, error)
+	ObserveDelivery(ctx context.Context, feedback DeliveryFeedback) error
 	CheckDelivery(evidence TypedEvidence) (TentativeHints, error)
 	DecodeAssertion(evidence TypedEvidence) (TypedAssertion, error)
 }
@@ -50,6 +52,10 @@ type ResourceManagerAPI interface {
 // Apply updates retained profile state for those predicates. Intent and
 // trust-config-update predicates are handled by the agent and are never
 // owned by a suite. Unknown predicates fail closed.
+// Profiles with streamed state additionally implement ProfileStateTarget.
+// Fresh events in that stream use its required phase, rather than ordinary
+// Apply. Reacknowledging a previously introduced event may check retained
+// membership through Apply, but must not install authority through that path.
 type TargetAPI interface {
 	ProvenanceType() ProvenanceType
 	ParseHints(evidence TypedEvidence) (TentativeHints, error)

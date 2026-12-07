@@ -93,7 +93,7 @@ func TestIdentityCollisionInRepositoryIsFatal(t *testing.T) {
 	tampered.Bytes = []byte("different-envelope")
 	manager.mu.Lock()
 	manager.evidenceByID[identity] = tampered
-	manager.logIndexByEvidenceID[identity] = 0
+	manager.logPositionByEvidenceID[identity] = protocol.LogPosition{Domain: protocol.TenantEvidenceLog(managerTestTenant()), Index: 0}
 	manager.mu.Unlock()
 
 	_, err = manager.Compromised().PushDelivery(context.Background(), evidence)
@@ -203,7 +203,7 @@ func TestRegistrationCombinesPolicyAndMechanismRequirements(t *testing.T) {
 	}
 }
 
-type logRequiringCourier struct{ protocol.ResourceManagerAPI }
+type logRequiringCourier struct{ *directkey.Manager }
 
 func (logRequiringCourier) RequiresEvidenceLog() bool { return true }
 

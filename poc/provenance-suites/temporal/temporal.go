@@ -95,7 +95,7 @@ func Prepare(
 	if err := protocol.VerifyEvidenceLogUpdate(retained.EvidenceLog, *update); err != nil {
 		return PreparedUpdate{}, err
 	}
-	log := newIdentityMemoLog(update.Checkpoint)
+	log := newIdentityMemoLog(update.Checkpoint, update.Domain)
 	if rootInclusion != nil {
 		// The POC checks supplied root inclusion before exposing installable
 		// checkpoint state. This seeds the occurrence memo; subsequent per-item
@@ -116,12 +116,14 @@ type memo struct {
 }
 
 type identityMemoLog struct {
+	domain     protocol.LogDomainID
 	checkpoint protocol.Checkpoint
 	seen       map[protocol.Digest]memo
 }
 
-func newIdentityMemoLog(checkpoint protocol.Checkpoint) *identityMemoLog {
+func newIdentityMemoLog(checkpoint protocol.Checkpoint, domain protocol.LogDomainID) *identityMemoLog {
 	return &identityMemoLog{
+		domain:     domain,
 		checkpoint: checkpoint,
 		seen:       make(map[protocol.Digest]memo),
 	}
@@ -143,7 +145,7 @@ func (v *identityMemoLog) VerifyOccurrence(_ context.Context, evidence protocol.
 	}
 	binding := protocol.VerifiedEvidenceLogBinding{
 		Position: protocol.LogPosition{
-			Domain: protocol.LogDomainTenantEvidenceV1,
+			Domain: v.domain,
 			Index:  inclusion.Index,
 		},
 		Evidence: identity,
@@ -156,7 +158,7 @@ func (v *identityMemoLog) VerifyOccurrence(_ context.Context, evidence protocol.
 }
 
 func sameInclusion(a, b protocol.EvidenceLogInclusion) bool {
-	if a.Index != b.Index || len(a.InclusionProof) != len(b.InclusionProof) {
+	if a.Domain != b.Domain || a.Index != b.Index || len(a.InclusionProof) != len(b.InclusionProof) {
 		return false
 	}
 	for i := range a.InclusionProof {

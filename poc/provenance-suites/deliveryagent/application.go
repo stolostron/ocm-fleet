@@ -48,15 +48,25 @@ type GenerationPrechecker interface {
 // lock. MemoryApplication is safe for concurrent use and is not crash durable.
 type MemoryApplication struct {
 	mu          sync.Mutex
-	applied     map[protocol.FullResourceName]AppliedDelivery
-	generations map[protocol.FullResourceName]uint64
+	applied     map[targetResource]AppliedDelivery
+	generations map[targetResource]uint64
+}
+
+type targetResource struct {
+	tenant protocol.Tenant
+	target string
+	name   protocol.FullResourceName
+}
+
+func resourceKey(scope protocol.DeliveryScope) targetResource {
+	return targetResource{tenant: scope.Tenant, target: scope.TargetID, name: scope.FullResourceName}
 }
 
 // NewMemoryApplication constructs an empty in-memory target application.
 func NewMemoryApplication() *MemoryApplication {
 	return &MemoryApplication{
-		applied:     make(map[protocol.FullResourceName]AppliedDelivery),
-		generations: make(map[protocol.FullResourceName]uint64),
+		applied:     make(map[targetResource]AppliedDelivery),
+		generations: make(map[targetResource]uint64),
 	}
 }
 
@@ -70,8 +80,29 @@ func (a *MemoryApplication) NewAttempt() ApplicationAttempt {
 func (a *MemoryApplication) Applied(name protocol.FullResourceName) (AppliedDelivery, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	view, exists := a.applied[name]
-	if !exists {
+	var view AppliedDelivery
+	found := false
+	for key, candidate := range a.applied {
+		if key.name == name {
+			if found {
+				return AppliedDelivery{}, false
+			}
+			view, found = candidate, true
+		}
+	}
+	if !found {
+		return AppliedDelivery{}, false
+	}
+	return AppliedDelivery{AuthorizedAction: view.AuthorizedAction.Clone()}, true
+}
+
+// AppliedFor reports one concrete target's put action. Resource names and
+// generations are independent across tenant/target contexts on the same agent.
+func (a *MemoryApplication) AppliedFor(tenant protocol.Tenant, target protocol.TargetID, name protocol.FullResourceName) (AppliedDelivery, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	view, found := a.applied[targetResource{tenant: tenant, target: string(target), name: name}]
+	if !found {
 		return AppliedDelivery{}, false
 	}
 	return AppliedDelivery{AuthorizedAction: view.AuthorizedAction.Clone()}, true
@@ -103,19 +134,20 @@ func (a *memoryAttempt) Accept(ctx context.Context, action AuthorizedAction) err
 	// The application takes ownership at this boundary. A caller may retain
 	// or subsequently mutate its evaluation result without changing target state.
 	accepted := action.Clone()
-	a.application.generations[action.Scope.FullResourceName] = action.Scope.Generation
+	key := resourceKey(action.Scope)
+	a.application.generations[key] = action.Scope.Generation
 	if action.Scope.Action == protocol.ActionRemove {
-		delete(a.application.applied, action.Scope.FullResourceName)
+		delete(a.application.applied, key)
 		return nil
 	}
-	a.application.applied[action.Scope.FullResourceName] = AppliedDelivery{AuthorizedAction: accepted}
+	a.application.applied[key] = AppliedDelivery{AuthorizedAction: accepted}
 	return nil
 }
 
 func (*memoryAttempt) Close() {}
 
 func (a *MemoryApplication) completedLocked(scope protocol.DeliveryScope) (bool, error) {
-	previous, exists := a.generations[scope.FullResourceName]
+	previous, exists := a.generations[resourceKey(scope)]
 	if !exists {
 		return false, nil
 	}

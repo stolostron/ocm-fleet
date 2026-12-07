@@ -416,7 +416,9 @@ of authenticated authority configuration. Verification failure never advances
 to another policy. Configuration validation still checks every policy's
 structure and profile references, including entries shadowed by earlier ones.
 
-A package designates one root for common semantic evaluation. Each assertion
+A target operation designates one root for common semantic evaluation. An
+agent package can carry several such operations over a shared statement
+catalog. Each assertion
 is authenticated under the policy for its purpose and principal authority,
 whether it appears as that root or as a dependency. An original resource
 intent therefore uses the same policy when it becomes prior evidence in an
@@ -904,6 +906,29 @@ delivery handling
 Delivery handling does not reparse raw credentials, signatures, authority
 claims, or profile-specific proofs.
 
+### Assembly and communication boundaries
+
+An agent is the verifier process and network destination; it can serve several
+targets. The RM assembles a ready cohort from its own accepted evidence,
+configuration, proof stores, and cached delivery responses. Prepared native
+sessions reuse parsing, retrieval, and proofs across bounded batches. Batch
+primarily by target count, filling one agent before moving to the next, with
+secondary work and byte limits. Each agent receives shared statements once
+and per-target references. Authentication may be shared under a fixed state
+view; tenant, target, semantic-use, and generation checks remain independent.
+
+Producer evidence creation uses its own keys, exact assertion, and configured
+or discovered trust policy. Standard policy/IdP discovery is allowed, as are
+the profile's normal external signing and identity ceremonies. Ordinary
+production does not depend on an RM-assigned log position or a per-evidence
+preparation handshake. Typed lifecycle submission is a separate API operation.
+
+RM assembly does not query a producer or agent. The complete delivery package
+and local authenticated configuration, retained state, and verification clock
+must suffice at the agent. Missing material fails closed. Recovery information
+travels in the normal response to delivery, including after lost acknowledgements;
+it does not require a checkpoint-query RPC or another incoming trust channel.
+
 Common evaluation is reusable independently of ordinary application storage,
 generation fencing, and effects. It authenticates the root and validates common
 scope before invoking an optional application-owned generation precheck. A
@@ -952,6 +977,14 @@ relevant to every agent that will later verify that principal; there is no
 fulfillment target. Rotation, revocation, and similar suite events follow the
 same path. Fan-out to many targets does not create many log positions.
 
+Lifecycle admission composes canonical evidence registration, native
+event/history/map construction, and outbox enqueue in one local unit of work.
+Native preparation receives the exact existing-or-new source-log position and
+leaf hash before constructing its commitments. All fallible preparation precedes
+commit. First registration alone does not authorize a lifecycle transition;
+later admission reuses an earlier canonical registration. This is an internal
+transaction contract, separate from each typed public operation's schema.
+
 After log verification and profile selection, the authenticated predicate type
 selects apply:
 
@@ -969,7 +1002,8 @@ predicates it applies; common code does not treat leftover predicates as
 suite events.
 
 An agent treats a suite event as just another delivery. The owned predicate
-type is what routes apply to the suite implementation at the target.
+type is what routes handling to the suite implementation at the target.
+Profiles with streamed semantic state use the required progression phase below.
 
 ## Retained State And Evidence-Log Ordering
 
@@ -982,12 +1016,39 @@ A provenance profile may require retained verifier state, such as:
 - a future transparency-log or witness checkpoint.
 
 The state is associated with the authenticated authority/profile
-configuration, never with an RM-supplied profile ID.
+configuration and external source tenant, never with an RM-supplied profile ID.
+A stable authenticated state lineage survives ordinary configuration-digest
+changes. Changing parameters or losing a sender cache cannot silently create a
+new verifier baseline. Native checkpoint encodings bind their mechanism's
+ordering instance and other invariants; common transport preserves a bounded,
+versioned type/scope/format envelope without interpreting native fields.
 
-Profile verification may safely advance independently authenticated state
-during verification, or it may return an opaque pending transition to be
-persisted later. The profile defines which transitions are independently
-meaningful and which depend on acceptance of the current delivery.
+Per-statement verification sessions are read-only. A profile that streams
+retained semantic state has a separate package-local progression step. Required
+updates identify their expected predecessor, promised successor, native
+structural proof, and explicit introducing lifecycle statement. Common code
+checks that statement's source policy, provenance, and common occurrence.
+The native step validates its structure and commits from the expected predecessor
+without calling common verification or performing external I/O under its lock.
+
+For continuity/v3, an eligible semantic rejection can retain the structurally
+verified successor together with a bounded principal exception. It produces no
+successful authenticated result for the rejected event and grants no authority.
+Malformed structural proofs, configuration or operational failures, a changed
+predecessor, and exhausted exception capacity do not install that successor.
+Root and corresponding exception status form one atomic semantic checkpoint.
+
+Process the required ordered block before ordinary target evaluation, including
+completed-generation retries. Large gaps can use bounded state-only pages.
+A lifecycle root handled in the current block uses its recorded event result
+once. Reacknowledging a previously introduced event may prove its retained
+membership without repeating the authority transition. Other authenticated
+suite events retain their ordinary profile-apply path.
+
+Ordinary authentication uses the resulting fixed state view. Native state
+changes invalidate shared authentication, and safe acceptance must be fenced
+against a state change between verification and commit. Fulfillment generation
+ordering alone does not provide that signer-state fence.
 
 The common requirement is crash-consistent, idempotent durable progression:
 
@@ -1004,11 +1065,33 @@ Transactions, ordered idempotent writes, compare-and-swap, leases, generation
 fences, and durable workflow records are all valid implementations when they
 preserve the invariants above.
 
+State completion and target acceptance have separate results. A completed
+required phase guarantees its exact sent end cursors even if an event is
+exceptional or an unrelated target rejects its work. A cursor used only as a
+proof's as-of root promises no such progression. Stale and partial outcomes
+report the relevant common-log and native-profile checkpoint vector together,
+correlated with the exact sent attempt. Common code validates log branches and
+dispatches opaque native reports to their profile owners for scope/branch
+validation and monotonic cache updates. The exception index remains local;
+acknowledging a root does not certify every principal beneath it.
+
+Packages identify the native namespaces used by ordinary proofs even when no
+new transition is required. A native advance can reuse an earlier inert common
+registration, leaving the common-log checkpoint unchanged. Recovery must still
+report that native cursor if its acknowledgement was lost. Namespace selectors
+are bounded references to already authenticated state; they cannot initialize
+state, replace anchors, or promise acceptance of an as-of proof root.
+
 ### Common append-only evidence log
 
 When the resource manager accepts `TypedEvidence` selected for logging, it
 assigns that evidence identity one canonical position in a common append-only
-log. A log leaf binds the exact `TypedEvidence` identity to that position.
+log for its source tenant. Each concrete ordering domain binds protocol kind,
+external source tenant, and authenticated log-instance lineage. Provider
+fulfillment relations use the provider's log; consumer requests use their
+consumer's log. Positions from different tenants or instances are incomparable.
+A configuration digest alone is not a log instance. A log leaf binds the exact
+`TypedEvidence` identity to that position.
 The honest RM registers an identity at most once: retrying the same envelope,
 assembling another delivery around it, or fanning out to more targets does
 not append another leaf. Delivery and outbox records are a separate dispatch
@@ -1026,9 +1109,9 @@ items after duplicate removal. The assigned sequence is registration order.
 It is not proof of creation time, producer causality, lifecycle acceptance,
 or application.
 
-The couriered package includes a package-wide evidence-log update: the
-checkpoint the proofs were built from, the new size and root, and an
-append-only consistency proof. Each item carries optional inclusion of its
+The couriered package includes an evidence-log update for each relevant source
+instance: the checkpoint the proofs were built from, the new size and root,
+and an append-only consistency proof. Each item carries optional named inclusion of its
 accepted `TypedEvidence` identity adjacent to its signed statement. Those
 proofs are reconstructable and are not part of the leaf. They are common
 couriered material, not profile `SupportMaterial` and not part of the
@@ -1051,8 +1134,9 @@ Trust updates and rotations are ordinary accepted assertions this agent must
 verify and apply if it will rely on them; unrelated content leaves are skipped
 via consistency.
 An inert or invalid profile-control marker remains inert. A verifier that has
-checked consistency and inclusion pins that checkpoint even when the included
-evidence is later rejected, so a later fork cannot omit the leaf. A manager
+checked named append-only consistency pins that observed checkpoint independently
+of subsequent item inclusion, provenance, or target acceptance, so a later fork
+cannot omit the observed prefix. A manager
 whose last-ack cache is behind that pin reconstructs from the agent's retained
 checkpoint rather than treating a same-head retry as a fresh apply.
 
@@ -1084,8 +1168,7 @@ demonstrates coordinate comparison over observations already admitted by
 policy; its direct-key profile emits no timestamps and it has no concrete TSA
 verifier.
 
-Log scope, compaction, permanent-rejection progression, and optional TSA
-integration remain open design work. An established target that cannot extend
+Compaction and optional TSA integration remain open design work. An established target that cannot extend
 its retained checkpoint fails closed rather than restarting from TOFU.
 
 ## Trust Updates
@@ -1300,8 +1383,9 @@ candidate proof material; it grants no identity or authority. The RM supplies
 authenticated-map and history proofs as replaceable support material. Common
 code couriers evidence-log inclusion separately from that profile support.
 
-An established verifier retains a compact map/history checkpoint and local
-evidence-log checkpoint. The RM constructs selective proofs for the exact
+An established verifier retains a compact map/history root plus its bounded
+exception index and local source-log checkpoint, separately for each source
+tenant. The RM constructs selective proofs for the exact
 signing state used by an assertion. The profile protects that verifier from
 key substitution, accepted-prefix rollback, and movement of an already pinned
 rotation cutoff.
@@ -1512,10 +1596,12 @@ partially closes T-01, T-06, T-07, T-09, T-13, T-14, T-15, T-16, and T-17.
   assertion digest and the domain-separated `TypedEvidence` identity? Initial
   per-item media types are decided in
   [Initial evidence encodings](#initial-evidence-encodings).
-- How are profile-owned state records associated across routine config updates
-  without making an RM-supplied storage key authoritative?
-- What evidence-log scope, compaction, permanent-rejection progression, and
-  recovery policy fit the target scale range?
+- Which explicit state-migration and recovery policies accompany changes to an
+  authenticated profile lineage or concrete log instance? Routine config-digest
+  changes preserve the existing lineage.
+- Which compaction and verifier-support policies fit the target scale range?
+  Initial logs are per external source tenant; required native progression
+  distinguishes eligible bounded exceptions from structural/operational failure.
 - Where optional TSA, witness, or gossip extensions are enabled, are they
   authority-wide or partition-specific?
 - When concrete requirements arise, should multiple endorsements require

@@ -277,6 +277,7 @@ func clonePackageItem(in protocol.Item) protocol.Item {
 	}}
 	if in.EvidenceLog != nil {
 		out.EvidenceLog = &protocol.EvidenceLogInclusion{
+			Domain:         in.EvidenceLog.Domain,
 			Index:          in.EvidenceLog.Index,
 			InclusionProof: cloneSlice(in.EvidenceLog.InclusionProof),
 		}

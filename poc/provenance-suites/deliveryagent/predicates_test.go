@@ -87,7 +87,7 @@ func TestOrdinaryChecksPrecedeSupportingWork(t *testing.T) {
 				session, logs := relationLookupSession(t, loggedTestPackage(t, root, decoy.Evidence), counted)
 				agent := newDispatchTestAgent()
 				if tc.stale {
-					agent.memory.generations[scope.FullResourceName] = 2
+					agent.memory.generations[resourceKey(scope)] = 2
 				}
 				err = session.withNode(context.Background(), session.catalog.rootID, func(root verifiedNode) error { return agent.dispatchForTest(session, root) })
 				if !errors.Is(err, tc.want) {
@@ -170,7 +170,7 @@ func TestCompletedOrdinaryRetriesSkipSupportingAndManifestWork(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if agent.memory.generations[ordinaryTestScope(0, protocol.ActionPut).FullResourceName] != step.generation {
+				if agent.memory.generations[resourceKey(ordinaryTestScope(0, protocol.ActionPut))] != step.generation {
 					t.Fatal("generation marker lost")
 				}
 				view, applied := agent.Applied(ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
@@ -253,7 +253,7 @@ func TestCompletedOrdinaryKeyStillRequiresRootVerificationAndValidScope(t *testi
 						t.Fatalf("retry error=%v, want %v", err, tc.want)
 					}
 					view, ok := agent.Applied(scope.FullResourceName)
-					if !ok || agent.memory.generations[scope.FullResourceName] != 1 || string(view.Manifests[0].Bytes) != `{"region":"east"}` {
+					if !ok || agent.memory.generations[resourceKey(scope)] != 1 || string(view.Manifests[0].Bytes) != `{"region":"east"}` {
 						t.Fatal("invalid retry changed accepted state")
 					}
 				})
@@ -289,12 +289,12 @@ func TestHigherManagedGenerationStillRequiresRelation(t *testing.T) {
 			pkg = loggedTestPackage(t, root, lookupRelationItem(t, addon, "kind.example/Cluster", "application/json").Evidence)
 		}
 		session, _ := relationLookupSession(t, pkg, target)
-		before, existed := agent.memory.generations[ordinaryTestScope(0, protocol.ActionPut).FullResourceName]
+		before, existed := agent.memory.generations[resourceKey(ordinaryTestScope(0, protocol.ActionPut))]
 		err := session.withNode(context.Background(), session.catalog.rootID, func(root verifiedNode) error { return agent.dispatchForTest(session, root) })
 		if !errors.Is(err, step.want) {
 			t.Fatalf("generation %d/%s: %v, want %v", step.generation, step.action, err, step.want)
 		}
-		current, exists := agent.memory.generations[ordinaryTestScope(0, protocol.ActionPut).FullResourceName]
+		current, exists := agent.memory.generations[resourceKey(ordinaryTestScope(0, protocol.ActionPut))]
 		if step.want != nil && (current != before || exists != existed) {
 			t.Fatal("rejected work changed generation marker")
 		}

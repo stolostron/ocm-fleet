@@ -133,7 +133,7 @@ func TestPoliciesControlLoggingAcrossConsumerAndProviderTenants(t *testing.T) {
 			if (pkg.Root.EvidenceLog != nil) != tc.rootLog || (pkg.Supporting[0].EvidenceLog != nil) != tc.relationLog {
 				t.Fatal("couriered inclusions disagree with policy")
 			}
-			if (pkg.EvidenceLog != nil) != (tc.rootLog || tc.relationLog) {
+			if (pkg.EvidenceLog != nil || len(pkg.EvidenceLogs) > 0) != (tc.rootLog || tc.relationLog) {
 				t.Fatal("package log update presence disagrees with registered items")
 			}
 			view, ok := agent.Applied(clusterName("cross-tenant"))
@@ -160,7 +160,7 @@ type packageRecordingAgent struct {
 	last     resourcemanager.DeliveryPackage
 }
 
-func (a *packageRecordingAgent) Deliver(pkg resourcemanager.DeliveryPackage) error {
-	a.last = pkg
-	return a.delegate.Deliver(pkg)
+func (a *packageRecordingAgent) DeliverBatch(ctx context.Context, pkg protocol.AgentPackage) (protocol.DeliveryOutcome, error) {
+	a.last = recordedSinglePackage(pkg)
+	return a.delegate.DeliverBatch(ctx, pkg)
 }

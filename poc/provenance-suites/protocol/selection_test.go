@@ -329,7 +329,9 @@ func TestSelectAndVerifyRechecksTenantHints(t *testing.T) {
 		Scheme: trust.AuthorityRegistry[0].PrincipalAuthority.Scheme, Authority: trust.AuthorityRegistry[0].PrincipalAuthority.Authority,
 		TenantPartition: "hint-other", Subject: "alice", Assertion: TypedAssertion{PredicateType: PredicateTypeDeploymentV1},
 	}, verify: func(VerifyRequest) (AuthenticatedEvidence, error) { return successfulEvidence(t, trust, evidence), nil }}
-	_, err := SelectAndVerify(context.Background(), itemFor(evidence), trust, func(ProvenanceType) (TargetAPI, bool) { return target, true }, defaultServices())
+	domain := testLogDomain()
+	domain.Tenant.Partition = "hint-other"
+	_, err := SelectAndVerify(context.Background(), itemFor(evidence), trust, func(ProvenanceType) (TargetAPI, bool) { return target, true }, TemporalVerificationServices{Log: &fakeLogVerifier{domain: domain}})
 	if !errors.Is(err, ErrPolicyReevaluation) {
 		t.Fatalf("authenticated tenant differs from hint: %v", err)
 	}
@@ -397,7 +399,7 @@ func TestSelectAndVerifyProjectsOnlyLogPosition(t *testing.T) {
 	if got.Temporal.LogPosition == nil {
 		t.Fatal("LogPosition is nil after verified inclusion")
 	}
-	if got.Temporal.LogPosition.Domain != LogDomainTenantEvidenceV1 || got.Temporal.LogPosition.Index != item.EvidenceLog.Index {
+	if got.Temporal.LogPosition.Domain != testLogDomain() || got.Temporal.LogPosition.Index != item.EvidenceLog.Index {
 		t.Fatalf("LogPosition = %+v, want tenant domain index %d", got.Temporal.LogPosition, item.EvidenceLog.Index)
 	}
 	if len(got.Temporal.Times) != 0 {
@@ -408,7 +410,7 @@ func TestSelectAndVerifyProjectsOnlyLogPosition(t *testing.T) {
 func TestSelectAndVerifyRejectsOccurrenceOutsideRequiredDomain(t *testing.T) {
 	trust, evidence := selectionFixture(t)
 	lookup := successLookup(t, trust, evidence)
-	log := &fakeLogVerifier{domain: "other-log/v1"}
+	log := &fakeLogVerifier{domain: LogDomainID{Kind: "other-log/v1"}}
 	_, err := SelectAndVerify(context.Background(), itemFor(evidence), trust, lookup, TemporalVerificationServices{Log: log})
 	if !errors.Is(err, ErrTemporalValidity) {
 		t.Fatalf("error = %v, want ErrTemporalValidity for a non-tenant occurrence domain", err)
@@ -1007,8 +1009,8 @@ func (f *fakeLogVerifier) VerifyOccurrence(_ context.Context, evidence TypedEvid
 		id = f.evidence
 	}
 	domain := f.domain
-	if domain == "" {
-		domain = LogDomainTenantEvidenceV1
+	if domain == (LogDomainID{}) {
+		domain = testLogDomain()
 	}
 	return VerifiedEvidenceLogBinding{
 		Position: LogPosition{Domain: domain, Index: inclusion.Index},
@@ -1207,7 +1209,7 @@ func TestSelectAndVerifyOptionalLogVerifiesSuppliedProofAndProjectsPosition(t *t
 	if got.Temporal.LogPosition == nil {
 		t.Fatal("optional supplied binding did not project a LogPosition")
 	}
-	if want := (LogPosition{Domain: LogDomainTenantEvidenceV1, Index: inclusion.Index}); *got.Temporal.LogPosition != want {
+	if want := (LogPosition{Domain: testLogDomain(), Index: inclusion.Index}); *got.Temporal.LogPosition != want {
 		t.Fatalf("LogPosition = %+v, want verified supplied position %+v", got.Temporal.LogPosition, want)
 	}
 }
@@ -1261,7 +1263,7 @@ func (v *proofCheckingSelectionLog) VerifyOccurrence(_ context.Context, evidence
 	}
 	v.seen = identity
 	return VerifiedEvidenceLogBinding{
-		Position: LogPosition{Domain: LogDomainTenantEvidenceV1, Index: inclusion.Index},
+		Position: LogPosition{Domain: testLogDomain(), Index: inclusion.Index},
 		Evidence: identity,
 	}, nil
 }

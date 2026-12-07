@@ -3,6 +3,7 @@ package directkey
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
@@ -37,15 +38,29 @@ func (m *Manager) ProvenanceType() protocol.ProvenanceType {
 	return protocol.ProvenanceTypeDirectKeyV1
 }
 
-// AssembleSupportMaterial returns empty support material. The verifier's
-// retained public-key mapping is the verification material; the RM must not
-// courier the public key as delivery evidence or as authoritative support.
-func (m *Manager) AssembleSupportMaterial(_ context.Context, evidence protocol.TypedEvidence) (protocol.SupportMaterial, error) {
-	if evidence.ProvenanceType != protocol.ProvenanceTypeDirectKeyV1 {
-		return protocol.SupportMaterial{}, fmt.Errorf("%w: %s", protocol.ErrUnknownProvenanceType, evidence.ProvenanceType)
+// BeginSupportAssembly prepares empty support once for each evidence object.
+// The verifier's retained public-key mapping is the verification material;
+// couriered support never establishes a public key or replaces that mapping.
+func (m *Manager) BeginSupportAssembly(ctx context.Context, request protocol.SupportAssemblyRequest) (protocol.SupportAssemblySession, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return protocol.SupportMaterial{MediaType: evidence.MediaType}, nil
+	session := &supportAssembly{support: make(map[protocol.EvidenceRef]protocol.SupportMaterial)}
+	for _, evidence := range request.Evidence {
+		if evidence.ProvenanceType != m.ProvenanceType() {
+			return nil, fmt.Errorf("%w: %s", protocol.ErrUnknownProvenanceType, evidence.ProvenanceType)
+		}
+		ref, err := evidence.Reference()
+		if err != nil {
+			return nil, err
+		}
+		session.support[ref] = protocol.SupportMaterial{MediaType: evidence.MediaType}
+	}
+	return session, nil
 }
+
+// ObserveDelivery has no cursor to retain for direct-key/v1.
+func (m *Manager) ObserveDelivery(context.Context, protocol.DeliveryFeedback) error { return nil }
 
 // PrepareEnrollment validates enrollment evidence and returns an infallible
 // transition. It does not retain the public-key mapping.
@@ -104,3 +119,39 @@ func (m *Manager) ParseHints(evidence protocol.TypedEvidence) (protocol.Tentativ
 
 // RequiresEvidenceLog reports that direct-key has no intrinsic ordering need.
 func (m *Manager) RequiresEvidenceLog() bool { return false }
+
+type supportAssembly struct {
+	support map[protocol.EvidenceRef]protocol.SupportMaterial
+	closed  bool
+}
+
+func (s *supportAssembly) Assemble(ctx context.Context, recipients []protocol.AssemblyRecipient) (protocol.SupportAssemblyResult, error) {
+	if err := ctx.Err(); err != nil {
+		return protocol.SupportAssemblyResult{}, err
+	}
+	if s.closed {
+		return protocol.SupportAssemblyResult{}, fmt.Errorf("support assembly is closed")
+	}
+	seen := make(map[protocol.EvidenceRef]struct{})
+	for _, recipient := range recipients {
+		for _, ref := range recipient.Evidence {
+			seen[ref] = struct{}{}
+		}
+	}
+	refs := make([]protocol.EvidenceRef, 0, len(seen))
+	for ref := range seen {
+		refs = append(refs, ref)
+	}
+	slices.Sort(refs)
+	var result protocol.SupportAssemblyResult
+	for _, ref := range refs {
+		support, exists := s.support[ref]
+		if !exists {
+			return protocol.SupportAssemblyResult{}, fmt.Errorf("unknown evidence reference in support assembly")
+		}
+		result.Shared = append(result.Shared, protocol.EvidenceSupport{Evidence: ref, Support: support})
+	}
+	return result, nil
+}
+
+func (s *supportAssembly) Close() { s.support, s.closed = nil, true }

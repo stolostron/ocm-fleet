@@ -377,7 +377,7 @@ func TestSuiteOwnedEnrollmentDoesNotAccumulateCommonBasis(t *testing.T) {
 		t.Fatal("real enrollment mapping was not applied")
 	}
 	request := counted.applyRequests[0]
-	if request.Authenticated.Principal != user.Principal() || request.Assertion.PredicateType != directkey.PredicateTypeEnrollmentV1 || evidenceIdentity(t, request.Statement.Evidence) != session.catalog.rootID || request.Temporal.LogPosition == nil || request.Temporal.LogPosition.Index != 0 || request.Temporal.LogPosition.Domain != protocol.LogDomainTenantEvidenceV1 {
+	if request.Authenticated.Principal != user.Principal() || request.Assertion.PredicateType != directkey.PredicateTypeEnrollmentV1 || evidenceIdentity(t, request.Statement.Evidence) != session.catalog.rootID || request.Temporal.LogPosition == nil || request.Temporal.LogPosition.Index != 0 || request.Temporal.LogPosition.Domain != protocol.TenantEvidenceLog(sessionTenant()) {
 		t.Fatal("suite-owned apply did not receive the authenticated root and finalized temporal facts")
 	}
 	request.Assertion.Bytes[0] ^= 1
@@ -420,7 +420,7 @@ func enrollmentIdentity(t *testing.T, producer *directkey.Producer) protocol.Dig
 
 func basisLogConstraint(index uint64, basis ...protocol.Digest) protocol.AuthenticatedTemporalConstraint {
 	return protocol.AuthenticatedTemporalConstraint{
-		Boundary: protocol.AuthenticatedTemporalBoundary{Log: &protocol.AuthenticatedLogBoundary{Position: protocol.LogPosition{Domain: protocol.LogDomainTenantEvidenceV1, Index: index}, Inclusive: true}},
+		Boundary: protocol.AuthenticatedTemporalBoundary{Log: &protocol.AuthenticatedLogBoundary{Position: protocol.LogPosition{Domain: protocol.TenantEvidenceLog(sessionTenant()), Index: index}, Inclusive: true}},
 		Basis:    basis,
 	}
 }

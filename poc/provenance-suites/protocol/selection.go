@@ -32,8 +32,9 @@ var errPreparedTimestampLimit = errors.New("prepared timestamp work limit exceed
 //     filter the ordered profile list to the evidence's type.
 //  5. For each matching profile: BeginVerification, Prepare, verify the
 //     item's log occurrence, verify prepared timestamp bindings, Finish,
+//     recheck authenticated content/configuration/principal against selection,
 //     normalize that attempt's constraints, and check temporal validity.
-//  6. Derive the canonical principal and external tenant, then re-evaluate.
+//  6. Return the first fully successful profile under that same source policy.
 func SelectAndVerify(ctx context.Context, item Item, trust TrustConfiguration, lookup TargetLookup, temporal TemporalVerificationServices) (VerificationResult, error) {
 	evidence := item.Evidence
 	if evidence.ProvenanceType == "" || evidence.MediaType == "" {
@@ -55,8 +56,6 @@ func SelectAndVerify(ctx context.Context, item Item, trust TrustConfiguration, l
 	if hints.Assertion.PredicateType == "" {
 		return VerificationResult{}, fmt.Errorf("%w: predicate type hint is required", ErrMalformedEvidence)
 	}
-	delivery := DeliveryContext{PredicateType: hints.Assertion.PredicateType, TenantPartition: hints.TenantPartition}
-
 	authority, policyIndex, err := trust.selectPolicy(hints)
 	if err != nil {
 		return VerificationResult{}, err
@@ -76,16 +75,14 @@ func SelectAndVerify(ctx context.Context, item Item, trust TrustConfiguration, l
 		if profile.ProvenanceType != evidence.ProvenanceType {
 			continue
 		}
-		result, err := verifyCandidate(ctx, verifier, item, delivery, authority, policy, profile, temporal)
+		result, err := verifyCandidate(ctx, verifier, item, candidatePolicy{hints: hints, authority: authority, index: policyIndex, profile: profile}, temporal)
 		if err != nil {
-			if errors.Is(err, errPreparedTimestampLimit) {
+			var misbound *candidateAuthenticationError
+			if errors.Is(err, errPreparedTimestampLimit) || errors.As(err, &misbound) {
 				return VerificationResult{}, err
 			}
 			last = err
 			continue
-		}
-		if err := reevaluate(policyIndex, profile, hints, authority, result.Authenticated); err != nil {
-			return VerificationResult{}, err
 		}
 		return result, nil
 	}
@@ -95,7 +92,20 @@ func SelectAndVerify(ctx context.Context, item Item, trust TrustConfiguration, l
 	return VerificationResult{}, fmt.Errorf("%w: no profile of type %s", ErrNoSuccessfulProfile, evidence.ProvenanceType)
 }
 
-func verifyCandidate(ctx context.Context, verifier TargetAPI, item Item, delivery DeliveryContext, authority AuthorityConfig, policy DeliveryPolicy, profile ProfileConfig, temporal TemporalVerificationServices) (VerificationResult, error) {
+// candidatePolicy keeps the tentative selection and its authenticated snapshot
+// together. Authentication is rechecked before a temporal rejection can become
+// an eligible lifecycle exception.
+type candidatePolicy struct {
+	hints     TentativeHints
+	authority AuthorityConfig
+	index     int
+	profile   ProfileConfig
+}
+
+func verifyCandidate(ctx context.Context, verifier TargetAPI, item Item, selected candidatePolicy, temporal TemporalVerificationServices) (VerificationResult, error) {
+	authority, profile := selected.authority, selected.profile
+	policy := authority.DeliveryPolicies[selected.index]
+	delivery := DeliveryContext{PredicateType: selected.hints.Assertion.PredicateType, TenantPartition: selected.hints.TenantPartition}
 	// Detach the profile request from common immutable evidence and policy.
 	session, err := verifier.BeginVerification(ctx, VerifyRequest{
 		Statement:       cloneSignedStatement(item.SignedStatement),
@@ -116,7 +126,11 @@ func verifyCandidate(ctx context.Context, verifier TargetAPI, item Item, deliver
 	// Take ownership of buffers returned by the profile before common use.
 	prep = cloneTemporalPreparation(prep)
 
-	position, err := verifyItemOccurrence(ctx, item, temporal, evidenceLogRequirement(verifier, policy.RequireEvidenceLog))
+	domain, err := authority.EvidenceLog(Tenant{PrincipalAuthority: authority.PrincipalAuthority, Partition: delivery.TenantPartition})
+	if err != nil {
+		return VerificationResult{}, err
+	}
+	position, err := verifyItemOccurrence(ctx, item, temporal, EvidenceLogRequirement{Domain: domain, Required: verifier.RequiresEvidenceLog() || policy.RequireEvidenceLog})
 	if err != nil {
 		return VerificationResult{}, err
 	}
@@ -131,14 +145,17 @@ func verifyCandidate(ctx context.Context, verifier TargetAPI, item Item, deliver
 		return VerificationResult{}, err
 	}
 	authenticated = cloneProvenanceAuthenticationResult(authenticated)
+	if err := validateCandidateAuthentication(selected, authenticated); err != nil {
+		return VerificationResult{}, &candidateAuthenticationError{cause: err}
+	}
 
 	validity, err := NormalizeValidityWindow(authenticated.Established, authenticated.Retired)
 	if err != nil {
-		return VerificationResult{}, err
+		return VerificationResult{}, &candidateValidityRejection{cause: err}
 	}
 	subject := projectSubjectTemporal(position, observations)
 	if err := CheckTemporalValidity(subject, validity.Window); err != nil {
-		return VerificationResult{}, err
+		return VerificationResult{}, &candidateValidityRejection{cause: err}
 	}
 	return VerificationResult{
 		ProvenanceAuthenticationResult: authenticated,
@@ -148,6 +165,28 @@ func verifyCandidate(ctx context.Context, verifier TargetAPI, item Item, deliver
 		Profile:                        profile,
 		Policy:                         policy,
 	}, nil
+}
+
+// candidateAuthenticationError is a common invariant failure, rather than a
+// failed cryptographic candidate or an exception about the alleged principal.
+type candidateAuthenticationError struct{ cause error }
+
+func (e *candidateAuthenticationError) Error() string { return e.cause.Error() }
+func (e *candidateAuthenticationError) Unwrap() error { return e.cause }
+
+func validateCandidateAuthentication(selected candidatePolicy, result ProvenanceAuthenticationResult) error {
+	principal, err := result.Authenticated.Principal.Canonicalize()
+	if err != nil || !principal.Equal(result.Authenticated.Principal) {
+		return fmt.Errorf("%w: noncanonical authenticated principal", ErrPolicyReevaluation)
+	}
+	if result.Assertion.PredicateType != result.Authenticated.PredicateType {
+		return fmt.Errorf("%w: authenticated assertion predicate", ErrPolicyReevaluation)
+	}
+	digest, err := result.Assertion.Digest()
+	if err != nil || digest != result.Authenticated.ContentDigest {
+		return fmt.Errorf("%w: authenticated assertion digest", ErrPolicyReevaluation)
+	}
+	return reevaluate(selected.index, selected.profile, selected.hints, selected.authority, result.Authenticated)
 }
 
 func cloneTypedEvidence(in TypedEvidence) TypedEvidence {
@@ -223,20 +262,13 @@ func cloneTemporalPreparation(in TemporalPreparation) TemporalPreparation {
 	return out
 }
 
-func evidenceLogRequirement(profile TargetAPI, policyRequiresEvidenceLog bool) EvidenceLogRequirement {
-	if profile.RequiresEvidenceLog() || policyRequiresEvidenceLog {
-		return EvidenceLogRequirement{Domain: LogDomainTenantEvidenceV1}
-	}
-	return EvidenceLogRequirement{}
-}
-
 // verifyItemOccurrence enforces one reached statement's log requirement, the
 // union of its selected source policy and mechanism requirements. It also
 // verifies supplied optional inclusion, using the log verifier bound to the
 // package's prepared checkpoint. Checkpoint preparation alone does not enforce
 // whether this statement must have an occurrence.
 func verifyItemOccurrence(ctx context.Context, item Item, temporal TemporalVerificationServices, requirement EvidenceLogRequirement) (*LogPosition, error) {
-	required := requirement.Domain != ""
+	required := requirement.Required
 	supplied := item.EvidenceLog != nil
 	if !required && !supplied {
 		return nil, nil
@@ -258,8 +290,8 @@ func verifyItemOccurrence(ctx context.Context, item Item, temporal TemporalVerif
 	if binding.Evidence != identity {
 		return nil, fmt.Errorf("%w: verified occurrence identity does not match the statement", ErrInvalidLogInclusion)
 	}
-	if required && binding.Position.Domain != requirement.Domain {
-		return nil, fmt.Errorf("%w: occurrence domain %q, want %q", ErrTemporalValidity, binding.Position.Domain, requirement.Domain)
+	if binding.Position.Domain != requirement.Domain {
+		return nil, fmt.Errorf("%w: occurrence domain %v, want %v", ErrTemporalValidity, binding.Position.Domain, requirement.Domain)
 	}
 	pos := binding.Position
 	return &pos, nil

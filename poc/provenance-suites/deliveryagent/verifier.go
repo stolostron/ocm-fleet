@@ -30,9 +30,10 @@ type VerifiedDelivery struct {
 // facts. Common evaluation produces it without applying profile state. Its
 // private request cannot be replaced with an unverified caller-supplied event.
 type SuiteEvent struct {
-	verifier *Verifier
-	target   protocol.TargetAPI
-	request  protocol.ApplyRequest
+	verifier     *Verifier
+	target       protocol.TargetAPI
+	request      protocol.ApplyRequest
+	stateVersion uint64
 }
 
 // Apply updates the selected profile's retained state using detached evaluated
@@ -46,7 +47,18 @@ func (e *SuiteEvent) Apply(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return e.target.Apply(ctx, cloneApplyRequest(e.request))
+	return e.applyLocked(ctx)
+}
+
+func (e *SuiteEvent) applyLocked(ctx context.Context) error {
+	if e.stateVersion != e.verifier.stateVersion {
+		return fmt.Errorf("%w: profile state changed after suite-event evaluation", protocol.ErrStaleState)
+	}
+	if err := e.target.Apply(ctx, cloneApplyRequest(e.request)); err != nil {
+		return err
+	}
+	e.verifier.stateVersion++
+	return nil
 }
 
 // Verifier authenticates evidence and evaluates common predicates independently
@@ -57,11 +69,13 @@ func (e *SuiteEvent) Apply(ctx context.Context) error {
 type Verifier struct {
 	mu sync.Mutex
 
-	config      Config
-	trust       protocol.TrustConfiguration
-	initialized bool
-	lookup      protocol.TargetLookup
-	retained    temporal.RetainedState
+	config       Config
+	trust        protocol.TrustConfiguration
+	initialized  bool
+	lookup       protocol.TargetLookup
+	retained     map[protocol.LogDomainID]protocol.Checkpoint
+	targets      map[protocol.TargetID]Config
+	stateVersion uint64
 
 	staleCheckpointResponses uint64
 }
@@ -69,16 +83,43 @@ type Verifier struct {
 // NewVerifier constructs an uninitialized common verifier with explicitly
 // installed trusted provenance implementations. No application is required.
 func NewVerifier(config Config, lookup protocol.TargetLookup) (*Verifier, error) {
-	if config.Tenant.Scheme == "" || config.Tenant.Authority == "" || config.TargetID == "" {
-		return nil, errors.New("tenant and target are required")
+	targets := make(map[protocol.TargetID]Config)
+	provisioned := config.Targets
+	if len(provisioned) == 0 {
+		provisioned = []TargetConfig{{ID: protocol.TargetID(config.TargetID), Tenant: config.Tenant, ProviderTenant: config.ProviderTenant}}
 	}
+	for _, target := range provisioned {
+		if target.ID == "" || target.Tenant.Scheme == "" || target.Tenant.Authority == "" {
+			return nil, errors.New("tenant and target are required")
+		}
+		if _, duplicate := targets[target.ID]; duplicate {
+			return nil, errors.New("duplicate provisioned target")
+		}
+		targets[target.ID] = Config{Tenant: target.Tenant, ProviderTenant: target.ProviderTenant, TargetID: string(target.ID)}
+	}
+	defaultTarget := protocol.TargetID(config.TargetID)
+	if defaultTarget == "" {
+		defaultTarget = provisioned[0].ID
+	}
+	selected, exists := targets[defaultTarget]
+	if !exists {
+		return nil, errors.New("default target is not provisioned")
+	}
+	if config.Tenant != (protocol.Tenant{}) && config.Tenant != selected.Tenant {
+		return nil, errors.New("default target tenant conflicts with provisioning")
+	}
+	if config.ProviderTenant != (protocol.Tenant{}) && config.ProviderTenant != selected.ProviderTenant {
+		return nil, errors.New("default target provider conflicts with provisioning")
+	}
+	config = selected
 	if lookup == nil {
 		return nil, errors.New("installed verifier lookup is required")
 	}
 	return &Verifier{
 		config:   config,
 		lookup:   lookup,
-		retained: temporal.RetainedState{EvidenceLog: protocol.EmptyCheckpoint()},
+		retained: make(map[protocol.LogDomainID]protocol.Checkpoint),
+		targets:  targets,
 	}, nil
 }
 
@@ -101,15 +142,16 @@ func (v *Verifier) Bootstrap(trust protocol.TrustConfiguration) error {
 // Verify snapshots and bounds the package, prepares common temporal services,
 // authenticates its root, validates common scope, optionally checks completed
 // application progress, and evaluates all required premises before returning an
-// action or suite event. It performs no ordinary application or profile-owned
-// apply and does not acknowledge work. Verified checkpoint advancement remains
+// action or suite event. Required log/profile progression runs first, even for
+// completed ordinary retries. It performs no ordinary application or ordinary
+// suite Apply and does not acknowledge work. Verified checkpoint advancement remains
 // independent of semantic acceptance. Inputs are detached at ingestion; outputs
 // are owned by the caller. The precheck must not call back into this verifier.
 // Unused supporting inclusions are structurally checked but not cryptographically
 // verified. Each selected statement has independent source policy and finalized
 // temporal facts; a suite event carries only its root's facts to profile apply.
-// A stale manager checkpoint returns the newer retained checkpoint for proof
-// reconstruction without another evidence registration or repeated effects.
+// The single-target helper returns normal failures as errors. The canonical
+// DeliverBatch response carries scoped recovery vectors and separate results.
 func (v *Verifier) Verify(ctx context.Context, pkg protocol.DeliveryPackage, precheck GenerationPrecheck) (VerifiedDelivery, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -119,34 +161,20 @@ func (v *Verifier) Verify(ctx context.Context, pkg protocol.DeliveryPackage, pre
 	if !v.initialized {
 		return VerifiedDelivery{}, protocol.ErrUninitializedVerifier
 	}
-	catalog, err := newEvidenceCatalog(pkg, v.lookup, defaultVerificationLimits())
+	batch, err := singleAgentPackage(pkg, protocol.TargetID(v.config.TargetID))
 	if err != nil {
 		return VerifiedDelivery{}, err
 	}
-	root := catalog.item(catalog.rootID)
-	prepared, err := temporal.Prepare(v.retained, catalog.update, root.Evidence, root.EvidenceLog)
-	if err != nil {
-		return VerifiedDelivery{}, v.mapLogError(err)
-	}
-	// The log observation is independent of apply. Pinning it here keeps an
-	// inert rejected leaf in the accepted prefix so a later fork cannot omit it.
-	// It grants no authority to entries and does not satisfy their log requirements.
-	v.retained = prepared.NextState
-	session := newVerificationSession(catalog, v.trust, protocol.TemporalVerificationServices{Log: prepared.Log})
 	var result VerifiedDelivery
-	// Source policy authenticates every assertion independently of its use.
-	// Common semantics bind intent to this tenant and fulfillment relations to
-	// the platform-wide provider reference provisioned on this verifier.
-	err = session.withNode(ctx, catalog.rootID, func(root verifiedNode) error {
-		var err error
-		result, err = v.evaluateRoot(ctx, session, root, precheck)
-		return err
-	})
-	if err != nil {
-		return VerifiedDelivery{}, err
+	outcome := v.verifyAgentPackageLocked(ctx, batch, func(protocol.TargetID) (GenerationPrecheck, error) { return precheck, nil }, func(_ protocol.TargetID, verified VerifiedDelivery) error { result = verified; return nil })
+	if outcome.State.Failure != nil {
+		return VerifiedDelivery{}, outcome.State.Failure
 	}
-	if err := ctx.Err(); err != nil {
-		return VerifiedDelivery{}, err
+	if len(outcome.Targets) != 1 {
+		return VerifiedDelivery{}, errors.New("single delivery returned no target outcome")
+	}
+	if outcome.Targets[0].Failure != nil {
+		return VerifiedDelivery{}, outcome.Targets[0].Failure
 	}
 	return result, nil
 }
@@ -182,7 +210,7 @@ func (v *Verifier) evaluateRoot(ctx context.Context, session *verificationSessio
 		if !target.Owns(result.Authenticated.PredicateType) {
 			return VerifiedDelivery{}, fmt.Errorf("%w: %s", protocol.ErrUnknownPredicateType, result.Authenticated.PredicateType)
 		}
-		return VerifiedDelivery{SuiteEvent: &SuiteEvent{verifier: v, target: target, request: cloneApplyRequest(protocol.ApplyRequest{
+		return VerifiedDelivery{SuiteEvent: &SuiteEvent{verifier: v, target: target, stateVersion: v.stateVersion, request: cloneApplyRequest(protocol.ApplyRequest{
 			Authenticated: result.Authenticated,
 			Assertion:     result.Assertion,
 			Statement:     root.statement,
@@ -195,7 +223,30 @@ func (v *Verifier) evaluateRoot(ctx context.Context, session *verificationSessio
 func (v *Verifier) Checkpoint() protocol.Checkpoint {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.retained.EvidenceLog
+	authority, err := v.trust.Authority(v.config.Tenant.PrincipalAuthority)
+	if err != nil {
+		return protocol.EmptyCheckpoint()
+	}
+	domain, err := authority.EvidenceLog(v.config.Tenant)
+	if err != nil {
+		return protocol.EmptyCheckpoint()
+	}
+	return v.checkpointLocked(domain)
+}
+
+// LogCheckpoint reports this verifier's locally retained concrete log instance.
+// RM assembly must use its own cache and delivery responses, not call this getter.
+func (v *Verifier) LogCheckpoint(domain protocol.LogDomainID) protocol.Checkpoint {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.checkpointLocked(domain)
+}
+
+func (v *Verifier) checkpointLocked(domain protocol.LogDomainID) protocol.Checkpoint {
+	if checkpoint, exists := v.retained[domain]; exists {
+		return checkpoint
+	}
+	return protocol.EmptyCheckpoint()
 }
 
 // StaleCheckpointResponses reports stale-checkpoint verification responses.

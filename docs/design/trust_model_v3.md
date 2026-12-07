@@ -244,7 +244,7 @@ In the recommended streaming-validation profile, one history extension does not 
 - the new event and its membership proof under the successor history head;
 - an append-only consistency proof from the previous history head;
 - for a rotation, one membership proof selecting the immediate predecessor event under the previous head; and
-- the exact delivery-log marker record referenced by the new event. Marker inclusion in the accepted delivery-log branch may be proven then or deferred until a delivery depends on it.
+- the explicit introducing lifecycle statement and common evidence-log inclusion for the exact position and leaf referenced by the new event. That occurrence is verified before accepting the semantic transition or recording its exception.
 
 The immediate predecessor is sufficient to reconstruct the currently accepted state, verify the old-key authorization, verify new-key possession, and enforce generation and marker monotonicity. The accepted map root plus the exception index records the result of that semantic validation, so earlier event bodies do not need to be replayed or stored by the delivery agent.
 
@@ -254,7 +254,7 @@ The resource manager should retain proof-oriented indexes rather than rebuild ei
 
 ### 4.2 Ordered durable-delivery log
 
-The delivery log is an append-only Merkle event log. Each leaf binds one root statement's evidence identity to an assigned position. Continuity/v3 uses that common order for rotation cutoffs: a key-history event names one exact log position and leaf hash.
+The delivery log is the common append-only Merkle evidence log. Each logged root, supporting, or lifecycle statement has one canonical position for its exact `TypedEvidence` identity. Continuity/v3 uses that source tenant's order for rotation cutoffs: a key-history event names one exact log instance, position, and leaf hash. Neither assembly nor per-target fanout assigns another occurrence.
 
 The log answers:
 
@@ -275,11 +275,13 @@ A delivery agent does not consume every delivery in the tenant. When it receives
 - a consistency proof from the delivery agent’s previous log root to the newer root;
 - that delivery’s inclusion proof.
 
-Proofs are reconstructable and are not part of the leaf. This lets a delivery agent skip all unrelated content leaves while still verifying append-only growth. Trust updates and rotations this agent will rely on are ordinary packages it must verify and apply; they are not extra disclosed entries beside a content delivery.
+Proofs are reconstructable and are not part of the leaf. This lets a delivery agent skip all unrelated content leaves while still verifying append-only growth. Trust updates and rotations this agent will rely on are explicit statements it must verify and handle. A required ordered lifecycle block may accompany target deliveries or arrive in bounded state-only pages; fresh authority is never hidden in an ordinary statement's replaceable signing support.
 
 ## 5. Delivery-agent state
 
 A delivery agent stores a compact checkpoint per tenant:
+
+Here, tenant is the external source tenant derived from the authenticated principal, not an RM-local routing identifier. A verifier serving several targets shares this source state across them. State is also bound to a stable authenticated profile lineage and the configured concrete evidence-log instance; an ordinary configuration-digest change must not reset it.
 
 ```
 TenantVerifierState {
@@ -303,6 +305,10 @@ The recommended minimum-state profile gives the retained map root a precise loca
 This invariant makes the root plus rare exception index the semantic checkpoint. The agent does not need a user database of heads, states, public keys, boundaries, history paths, or previously disclosed log records. When checking a delivery, it authenticates the selectively supplied event bodies under the retained root and reconstructs the needed state ephemerally. It does not repeat time-sensitive OIDC checks that already succeeded while advancing the map, but it does recheck deterministic bindings, hashes, key possession, and the delivery signature.
 
 The exception fields are deliberately enough to diagnose the exact failure and reject the principal's descendants without retrieving its history. If the bounded exception set has no room for a newly invalid principal event, the agent must refuse that successor root. Valid updates and descendants of an already recorded exceptional identity do not require new entries.
+
+Required map progression is separate from ordinary evidence verification and target acceptance. Per-item verification is read-only. Common code checks each explicit introducing statement under its source policy and independently verifies its log occurrence; the native state step verifies the map/history structure and expected predecessor before committing the successor plus any eligible semantic exception. A rejected lifecycle event exposes no successful authenticated result. Invalid structure, operational or configuration failure, cancellation, and exhausted exception capacity do not install that successor.
+
+The ordered state phase runs before ordinary work, including completed-generation retries. Its result and each target's acceptance are reported separately. Completing the phase acknowledges its exact promised end root even when some principal is exceptional. Root acknowledgement does not assert that every principal validated. State changes and safe ordinary admission must share a local fence so a previously verified result cannot commit against an unintended signer-state view.
 
 An implementation may additionally cache `identity_id -> head/state/boundaries` for performance, but that cache is neither required nor authoritative. A different profile may retain durable semantic anchors to support trusted bootstrap snapshots or evidence garbage collection without replaying streamed updates. Those anchors are an optional storage/retention trade-off, not part of the minimum-state online profile.
 
@@ -703,7 +709,7 @@ This proposal adds continuity evidence for the user-signing portion of that pack
 - a membership proof for the event that produced the signing state;
 - only when that state is historical, a membership proof for its immediate successor event;
 - the continuity states and public keys reconstructed from those one or two events; and
-- delivery-log inclusion and consistency evidence for the delivery and every adjacent rotation marker needed to bound its position.
+- delivery-log inclusion and consistency evidence for the delivery itself. Required lifecycle introductions separately carry their exact common-log occurrences when their map transitions are admitted; selective historical proofs reconstruct those accepted boundaries.
 
 For the baseline continuity-key profile, delivery evidence therefore contains at most two identity event bodies regardless of history length. Device or session delegation adds the independently required delegation objects; it does not require replay of unrelated continuity events.
 
@@ -739,33 +745,36 @@ The delivery agent verifies the evidence independently.
 
 Other delivery agents do not receive the delivery.
 
-The delivery agent's reported map root and delivery-log checkpoint are authoritative for selecting the map-update chain and log consistency proof. The resource manager may cache the last acknowledged state for efficiency, but loss or corruption of that cache affects availability only: the agent can report its retained roots again.
+The delivery agent's reported map root and delivery-log checkpoint select the map-update chain and log consistency proof after the RM validates their scopes and retained branches. These reports grant no signing authority. The resource manager may cache the last acknowledged state for efficiency, but loss or corruption of that cache affects availability only: the agent can report its retained roots again in a normal delivery response. Assembly never polls the agent or contacts a producer.
 
-The normal delivery acknowledgement advances the resource manager's cached checkpoint for that agent to the exact log root and size accepted by the request. If the agent durably accepts a delivery but its acknowledgement is lost, the manager's cache remains behind. A retry may therefore carry a consistency proof rooted at an older checkpoint than the agent currently retains. The agent responds with its newer retained checkpoint; the manager authenticates that checkpoint against its delivery-log branch, updates the cache, and reconstructs the request from the corrected position. The delivery itself remains idempotent, so the retry is safe whether the first attempt stopped after durable acceptance or after completed application.
+A complete required state phase lets the RM infer the exact sent common and native end cursors, separately from target acceptance. If an acknowledgement is lost, a retry can start from stale cached cursors. A stale or partial response supplies the relevant common-log and profile-state vector together, correlated with that sent attempt. Common code validates log branches; the profile validates and updates its own opaque native cache. Neither cache regresses on delayed feedback. No separate state-query RPC, re-registration, or reset is needed. The delivery itself remains idempotent, so the retry is safe whether the first attempt stopped after durable acceptance or after completed application.
+
+An ordinary proof-only package also identifies its relevant native state namespaces for this response. Native state may advance using previously registered lifecycle evidence without changing the common-log head; recovering only that head cannot recover a lost acknowledgement of the map advance. These namespace selectors grant no authority or promise to retain the proof's as-of root.
 
 ### Delivery-log scope
 
 The recommended profile uses one ordered log per tenant. This serializes commitment assignment within a tenant, but it gives every key transition one ordering domain across all targets that key may authorize. A workspace, project, or fulfillment log is possible only if its checkpoints are anchored into a tenant-wide ordering structure or the transition protocol places and proves a marker in every applicable log. The performance and storage trade-offs remain to be validated against the actual scale range.
 
+A concrete log domain includes protocol kind, external source tenant, and authenticated instance lineage. A provider's fulfillment relation and continuity state use the provider log; a consumer's requesting-resource evidence and continuity state use that consumer's log. A mixed package carries independently verified named updates. Equal numeric indices from different tenants or instances are never comparable.
+
 ## 12. Delivery-agent verification
 
 For a user-signed delivery, the delivery agent:
 
-1. Verifies that the newer delivery-log root is an append-only extension of its stored root.
-2. Verifies that the exact delivery commitment appears at the claimed log index.
-3. Recomputes the delivery-package digest and commitment.
-4. Advances the tenant trust map through direct leaf-update proofs rooted at its retained map root.
+1. Bounds and snapshots the complete agent package and resolves only authenticated local trust.
+2. Verifies each named delivery-log consistency update against its retained source instance.
+3. Processes every required lifecycle introduction in order: common provenance and occurrence checks, native direct sparse-map update and history proofs, then atomic successor-plus-exception handling.
+4. Freezes the resulting semantic view before ordinary target evaluation.
 5. Verifies the authenticated-map proof for the user’s current key-history head.
 6. Verifies membership of the signing event and, for a historical state, its exact immediate successor under that head.
-7. Rejects an identity with an unresolved exception and reconstructs the one or two supplied states, relying on the retained root-plus-exceptions invariant for semantic checks performed during map advancement.
-8. Verifies inclusion of the adjacent rotation markers needed to establish the state's validity interval at the delivery index.
-9. Verifies the continuity-key authorization of the device.
-10. Verifies the device-key authorization of the session.
-11. Verifies the user signature over the signed input or output represented by the authoritative attestation package.
-12. Runs the existing attestation verifier for derivation, addon signatures, placement, put or removal constraints, generation, tenant, target, purpose, and replay protection.
-13. Persists the new verifier checkpoint and enough delivery or controller state to recover or safely retry.
-14. Begins, resumes, or records completed application using the controller's concurrency and idempotency mechanisms.
-15. Acknowledges only once the target delivery contract's durable-progress requirement is satisfied.
+7. Rejects an identity with an unresolved exception and reconstructs the one or two supplied states, relying on the retained root-plus-exceptions invariant for semantic checks and boundary occurrences already accepted during map advancement.
+8. Verifies the continuity-key authorization of the device and the device-key authorization of the session, when those layers are used.
+9. After read-only profile preparation, common code verifies this statement's own evidence-log occurrence. Per-item profile sessions receive no current occurrence or raw Fleet log proof.
+10. Finalizes profile authentication of the exact purpose-typed assertion, rechecks the authenticated principal, configuration, and source policy, and compares the finalized subject position with the authenticated establishment/retirement interval in that same log instance.
+11. Runs common semantics for derivation, addon signatures, placement, put or removal constraints, generation, tenant, target, purpose, and replay protection, independently for each target operation.
+12. Retains the verifier checkpoint and enough evaluated delivery or controller state to recover or safely retry under the local signer-state and application-generation fences.
+13. Begins, resumes, or records completed application using the controller's concurrency and idempotency mechanisms.
+14. Reports required state progress separately and acknowledges each target only once the target delivery contract's durable-progress requirement is satisfied.
 
 The resource manager can bypass its own authorization checks, withhold or corrupt evidence, or route signed material in ways ordinary policy would reject. It cannot forge the provenance chain or make altered material satisfy the inherited attestation constraints without the relevant private keys.
 
@@ -799,14 +808,14 @@ RotationAuthorization {
 
 The old key authorizes its successor. The new key proves that the client controls the new private key. Neither signature covers a resource-manager-selected checkpoint or cutoff.
 
-After authorizing the ordinary API operation, the resource manager submits a rotation marker containing that package, or its cryptographic commitment, to the same per-tenant log sequencer used for deliveries. Suppose the marker is assigned index `C`. The manager then creates the next identity-local key event, which contains the rotation package, the resulting state digest, and an exact reference to the marker leaf:
+After authorizing the typed lifecycle operation, the resource manager obtains the rotation statement's existing-or-new canonical `TypedEvidence` registration in that source tenant's common log. Suppose its position is `C`, with leaf hash `HC`. Native preparation then constructs the next identity-local key event, containing the rotation authorization, resulting state digest, and exact source-log reference. Common registration, native history/map mutation, and outbox enqueue participate in one local unit of work; the producer never signs an RM-selected cutoff.
 
 ```text
 KeyEvent7To8 {
     previous_key_event_root
     rotation_authorization
     resulting_state_digest: H(State8)
-    marker: { index: C, leaf_hash: HC }
+    marker: { log_domain, index: C, leaf_hash: HC }
 }
 ```
 
@@ -822,31 +831,29 @@ rotation marker occupies index C
 new state valid for delivery indexes > C
 ```
 
-The log append operation is the serialization point. An old-key delivery signed before rotation but appended after `C` is invalid, while an old-key delivery appended before `C` remains valid even if delivered to the target later. The protocol intentionally proves append order, not signature creation time. The resource manager may therefore delay an authentic old-key request until after the marker and cause its rejection. That is denial of service, not unauthorized access. A client that wants clean availability semantics should wait for important in-flight operations to be durably logged before submitting rotation.
+Canonical first log registration fixes the cutoff coordinate. After a verifier accepts the transition, newly evaluated old-key evidence appended after `C` is invalid, while old-key evidence appended before `C` remains valid even if delivered later. Previously acknowledged work is not reopened. The protocol intentionally proves append order, not signature creation time. The resource manager may therefore delay an authentic old-key request until after the marker and cause its rejection. That is denial of service, not unauthorized access. A client that wants clean availability semantics should wait for important in-flight operations to be durably logged before submitting rotation.
 
-The resource manager cannot choose an already-pinned early cutoff: it cannot insert the signed marker into the accepted prefix of an append-only log. It can append the marker immediately after receiving authorization, delay or omit it, append inert duplicates, or present a fork to an agent that has not pinned the conflicting history. Those are the existing denial-of-service and local-view limitations. A key event names one exact marker, and successive accepted marker positions for an identity must strictly increase.
+The resource manager cannot insert a new evidence identity before a pinned prefix or move a boundary the same verifier has already accepted. If the exact statement was registered earlier as unused evidence, later lifecycle admission may reuse that earlier canonical `C`; registration alone did not rotate the key and later acceptance does not reopen acknowledged work. The manager can delay or omit a not-yet-registered authorization, introduce inert duplicate occurrences, or present a fork to an agent that has not pinned the conflicting history. Those are the existing denial-of-service and local-view limitations. A key event names one exact occurrence, and successive accepted marker positions for an identity must strictly increase.
 
-The marker append and authenticated-map update do not need to be one indivisible cryptographic operation. A crash after the marker but before the map update leaves an inert marker; it does not rotate the key. The map update becomes meaningful only when it references that exact included marker. Implementations should nevertheless use a transaction or ordered durable workflow so retries, receipts, and client activation are unambiguous.
+Log registration and an authenticated-map update are distinct cryptographic operations. Registration may predate lifecycle admission and remains inert until a valid transition references that exact included occurrence. Implementations compose admission through a transaction or ordered durable workflow so native state, outbox records, retries, receipts, and client activation are unambiguous.
 
 Concurrent authorizations from the same predecessor are competing branches, not two sequential rotations. Clients should serialize rotation and activate a successor only after receiving a durable commit receipt. A delivery agent accepts at most one append-only continuation from its retained history head. Preventing or detecting equivocation across agents still requires gossip, witnesses, or another global consistency mechanism.
 
-### 13.1 Deferred marker validation
+### 13.1 Boundary verification during introduction
 
-A delivery agent may receive the authenticated-map update before its delivery-log checkpoint reaches `C`. It may verify the old-key authorization, new-key proof of possession, per-user history extension, direct map leaf-update proof, and the marker record's exact hash and package without yet proving that marker under its accepted delivery-log checkpoint. This advances trust state without making the boundary usable for a delivery. The minimum-state profile need not retain the marker reference separately: the accepted history root commits it, and the manager re-supplies the selectively proven adjacent event and marker inclusion when a delivery depends on that boundary.
+The required state phase verifies the introducing statement's exact common-log occurrence before accepting its native transition or recording an eligible semantic exception. Native commit cross-checks the independently verified evidence identity, source domain, position, and recomputed leaf against the event's committed reference. A map proof or manager-supplied integer alone is insufficient.
 
-If the agent's accepted delivery-log checkpoint is already beyond `C`, it should validate the marker eagerly and reject a mismatched leaf, package, or branch. Otherwise it may defer the inclusion check. Before accepting any delivery whose signing-state interval depends on that rotation—whether before or after `C`—it must prove the exact marker's inclusion in an append-only extension of its retained delivery-log checkpoint. A rejected delivery can be retried after the marker proof arrives.
+An ordinary rotation uses its predecessor-specific authorization rule. Its own retirement boundary does not invalidate the authorization that establishes that boundary. Per-item preparation and authentication remain read-only and receive no current occurrence; common temporal checking and the subsequent native commit preserve that separation.
 
-The cutoff becomes effective for a delivery agent only when that agent accepts the key-history transition and proves its marker. An agent kept on an older map branch has not yet established that cutoff even if it happens to observe an otherwise inert marker. Proactive transition distribution narrows this window but does not turn the local guarantee into global consistency.
+Later selective history proofs reconstruct these already accepted boundary facts under the retained root. They do not introduce new authority or repeat marker inclusion and enrollment-time OIDC validation on every ordinary delivery. A missing introducing occurrence prevents that successor from being installed, rather than creating a partially trusted cutoff awaiting another RPC.
+
+The cutoff becomes effective for a delivery agent only when that agent accepts the key-history transition with its verified occurrence. An agent kept on an older map branch has not established that cutoff even if it observes an otherwise inert registered statement. Proactive transition distribution narrows this window but does not turn the local guarantee into global consistency.
 
 ## 14. Historical verification after rotation
 
 The current map root and key-history head do not reconstruct an old public key or event body.
 
-The old public key is supplied as evidence, either:
-
-- directly in the historical delivery bundle;
-- from a content-addressed evidence store operated by the resource manager;
-- or both.
+The RM retrieves the old public key and selective proofs from its own evidence stores and couriers all needed material in the delivery package. The verifier does not fetch missing history or keys after receiving that package.
 
 The delivery agent trusts the old key only after verifying its producing event under the current authenticated head, confirming that the identity has no unresolved exception, and applying the semantic meaning of its locally accepted root.
 
@@ -869,7 +876,7 @@ The baseline evidence includes:
 - the current key-history head and compressed authenticated-map proof;
 - the one key event that produced State7 and its history membership proof;
 - because State7 is historical, the immediate successor event that produced State8 and its history membership proof; and
-- delivery-log inclusion for Delivery X and the markers referenced by those two events.
+- Delivery X's own source-log inclusion. The events reconstruct their previously accepted boundary facts; their historical marker inclusions are not repeated.
 
 The delivery agent checks:
 
@@ -887,7 +894,7 @@ The successor event is sufficient to identify the first transition that retires 
 
 This selective rule depends on the streaming-validation invariant: the agent semantically checked every introducing event while advancing to its retained root and recorded exceptions durably. A cold verifier bootstrapped directly to a snapshot must receive an equivalently trusted semantic baseline; a bare map root does not create this invariant. An optional anchored profile may use a durable semantic snapshot instead, but does not change the adjacent-event delivery shape once that baseline is established.
 
-The minimum-state verifier does not retain marker records, so the manager resends the zero, one, or two adjacent marker inclusions on each delivery. An optional cache may omit already proven markers without changing authority.
+The minimum-state verifier need not retain marker records. The semantically accepted map/history root commits those exact verified boundary facts, and selective membership reconstructs them without repeating historical occurrence checks. An unresolved identity exception blocks acceptance of new evidence for that identity, including newly presented historical evidence; previously acknowledged work remains acknowledged.
 
 The per-user history establishes which events bound the key's validity interval. The ordered delivery log establishes that the delivery commitment falls inside that interval.
 
@@ -1239,8 +1246,8 @@ The system can vary:
 - the trust-manifest update policy, from a dedicated threshold authority to any currently verifiable tenant signer;
 - whether continuity rotation receives a fresh OIDC identity binding as an additional factor;
 - whether cold verifiers require a retained transition chain or durable semantic anchor, or may use an explicitly weaker fresh per-user OIDC reanchor;
-- whether trust-map changes are validated eagerly or lazily per identity;
-- whether marker inclusion is validated with the map update or deferred until a delivery depends on it;
+- which disposable caches accelerate checks already established by the retained semantic checkpoint;
+- how required lifecycle introductions are paged and shared across target deliveries;
 - how eagerly delivery agents receive authenticated-map updates;
 - the verifier-support or lease policy that determines the delivery-log compaction watermark;
 - delivery and query-history retention periods;
@@ -1301,7 +1308,7 @@ Normal delivery:
 Delivery-log verification:
     verifier retains previously accepted log size and root
     new delivery includes append-only consistency and inclusion evidence
-    relevant rotation markers include exact-leaf inclusion evidence
+    fresh lifecycle introductions include exact-leaf inclusion evidence
     these may be encoded as one combined append proof
     an unreferenced or invalid rotation marker is inert
     no authorization is required for unrelated appended events
@@ -1346,7 +1353,8 @@ Historical verification:
     signing-event proof authenticates the historical key
     immediate-successor proof identifies its retirement boundary when needed
     at most two continuity event bodies are sent regardless of history length
-    delivery and marker inclusion prove the delivery falls in the key interval
+    delivery inclusion and accepted boundary facts prove the signing interval
+    historical marker inclusions are not repeated after introduction
     unreferenced semantic history is garbage-collected
 
 Delivery-log retention:

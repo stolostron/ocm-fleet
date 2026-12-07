@@ -157,7 +157,7 @@ func TestNormalizeValidityWindowRejectsCrossDomainAndInverted(t *testing.T) {
 		[]AuthenticatedTemporalConstraint{{
 			Boundary: AuthenticatedTemporalBoundary{
 				Log: &AuthenticatedLogBoundary{
-					Position:  LogPosition{Domain: "other-log/v1", Index: 8},
+					Position:  LogPosition{Domain: LogDomainID{Kind: "other-log/v1"}, Index: 8},
 					Inclusive: true,
 				},
 			},
@@ -440,7 +440,7 @@ func TestCheckTemporalValidityCoordinatePresenceAndIgnoreExtras(t *testing.T) {
 	}
 	t0 := instant(0)
 	withExtraTime := VerifiedSubjectTemporalInfo{
-		LogPosition: &LogPosition{Domain: LogDomainTenantEvidenceV1, Index: 6},
+		LogPosition: &LogPosition{Domain: testLogDomain(), Index: 6},
 		Times: []VerifiedSubjectTime{{
 			Authority: "unused",
 			Earliest:  t0.Add(-time.Hour),
@@ -462,7 +462,7 @@ func TestCheckTemporalValidityCoordinatePresenceAndIgnoreExtras(t *testing.T) {
 		t.Fatalf("time-only window: %v", err)
 	}
 	withExtraLog := VerifiedSubjectTemporalInfo{
-		LogPosition: &LogPosition{Domain: LogDomainTenantEvidenceV1, Index: 99},
+		LogPosition: &LogPosition{Domain: testLogDomain(), Index: 99},
 		Times: []VerifiedSubjectTime{{
 			Authority: "tsa-test",
 			Earliest:  t0.Add(time.Hour),
@@ -493,7 +493,7 @@ func TestCheckTemporalValidityCoordinatePresenceAndIgnoreExtras(t *testing.T) {
 		t.Fatalf("both-coordinate window with time outside error = %v, want ErrTemporalValidity", err)
 	}
 	okBoth := VerifiedSubjectTemporalInfo{
-		LogPosition: &LogPosition{Domain: LogDomainTenantEvidenceV1, Index: 6},
+		LogPosition: &LogPosition{Domain: testLogDomain(), Index: 6},
 		Times: []VerifiedSubjectTime{{
 			Authority: "tsa-test",
 			Earliest:  t0.Add(time.Hour),
@@ -509,7 +509,7 @@ func TestCheckTemporalValidityCoordinatePresenceAndIgnoreExtras(t *testing.T) {
 	}
 
 	wrongDomain := VerifiedSubjectTemporalInfo{
-		LogPosition: &LogPosition{Domain: "other-log/v1", Index: 6},
+		LogPosition: &LogPosition{Domain: LogDomainID{Kind: "other-log/v1"}, Index: 6},
 	}
 	if err := CheckTemporalValidity(wrongDomain, logOnly.Window); !errors.Is(err, ErrTemporalValidity) {
 		t.Fatalf("mismatched log domain error = %v, want ErrTemporalValidity", err)
@@ -539,7 +539,7 @@ func logConstraint(index uint64, inclusive bool, basis ...Digest) AuthenticatedT
 	return AuthenticatedTemporalConstraint{
 		Boundary: AuthenticatedTemporalBoundary{
 			Log: &AuthenticatedLogBoundary{
-				Position:  LogPosition{Domain: LogDomainTenantEvidenceV1, Index: index},
+				Position:  LogPosition{Domain: testLogDomain(), Index: index},
 				Inclusive: inclusive,
 			},
 		},
@@ -567,7 +567,7 @@ func timeConstraintObserved(earliest, latest time.Time, inclusive bool, observed
 }
 
 func subjectLog(index uint64) VerifiedSubjectTemporalInfo {
-	pos := LogPosition{Domain: LogDomainTenantEvidenceV1, Index: index}
+	pos := LogPosition{Domain: testLogDomain(), Index: index}
 	return VerifiedSubjectTemporalInfo{LogPosition: &pos}
 }
 

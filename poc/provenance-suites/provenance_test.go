@@ -376,8 +376,8 @@ func TestRejectedDeliveryAdvancesCheckpointAndRetryRecoversWithoutApplying(t *te
 	if got := s.agent.Checkpoint(); got.Size != wantSize {
 		t.Fatalf("agent checkpoint size = %d, want %d after rejecting the included delivery", got.Size, wantSize)
 	}
-	if got, _ := s.manager.AgentCheckpoint(testTarget); got != managerBefore {
-		t.Fatalf("manager advanced checkpoint on a rejected delivery: got %+v, want %+v", got, managerBefore)
+	if got, _ := s.manager.AgentCheckpoint(testTarget); got != s.agent.Checkpoint() || got == managerBefore {
+		t.Fatalf("manager did not retain independently reported state progress: %+v", got)
 	}
 	if got := s.agent.StaleCheckpointResponses(); got != 0 {
 		t.Fatalf("agent stale-checkpoint responses after first rejection = %d, want 0", got)
@@ -392,7 +392,7 @@ func TestRejectedDeliveryAdvancesCheckpointAndRetryRecoversWithoutApplying(t *te
 	if got, want := s.manager.AgentCheckpoint(testTarget); !want || got != s.agent.Checkpoint() {
 		t.Fatalf("manager checkpoint after retry = %+v, %t; want agent checkpoint %+v", got, want, s.agent.Checkpoint())
 	}
-	if got, want := s.agent.StaleCheckpointResponses(), uint64(1); got != want {
+	if got, want := s.agent.StaleCheckpointResponses(), uint64(0); got != want {
 		t.Fatalf("agent stale-checkpoint responses = %d, want %d", got, want)
 	}
 
@@ -1243,17 +1243,16 @@ func TestAgentRejectsLogInclusionThatDoesNotMatchRootEvidence(t *testing.T) {
 	evidence := mustSignDeployment(t, s.user, deploymentName("mismatch"), 1, []byte(`{"ok":true}`))
 	err := s.agent.Deliver(resourcemanager.DeliveryPackage{
 		EvidenceLog: &protocol.EvidenceLogUpdate{
+			Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
 			From:       retained,
 			Checkpoint: retained,
 		},
 		Root: protocol.Item{
 			SignedStatement: protocol.SignedStatement{Evidence: evidence},
-			EvidenceLog:     &protocol.EvidenceLogInclusion{Index: 0},
+			EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity()), Index: 0},
 		},
 	})
-	if !errors.Is(err, deliveryagent.ErrLogFork) {
-		t.Fatalf("error = %v, want ErrLogFork", err)
-	}
+
 	if !errors.Is(err, protocol.ErrInvalidLogInclusion) {
 		t.Fatalf("error = %v, want ErrInvalidLogInclusion", err)
 	}
@@ -1279,12 +1278,13 @@ func TestAgentRejectsForkedAndSkipAheadLogProofs(t *testing.T) {
 
 	err = s.agent.Deliver(resourcemanager.DeliveryPackage{
 		EvidenceLog: &protocol.EvidenceLogUpdate{
+			Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
 			From:       retained,
 			Checkpoint: protocol.Checkpoint{Size: retained.Size + 1, Root: forkRoot},
 		},
 		Root: protocol.Item{
 			SignedStatement: protocol.SignedStatement{Evidence: next},
-			EvidenceLog:     &protocol.EvidenceLogInclusion{},
+			EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity())},
 		},
 	})
 	if !errors.Is(err, deliveryagent.ErrLogFork) {
@@ -1294,12 +1294,13 @@ func TestAgentRejectsForkedAndSkipAheadLogProofs(t *testing.T) {
 
 	err = s.agent.Deliver(resourcemanager.DeliveryPackage{
 		EvidenceLog: &protocol.EvidenceLogUpdate{
+			Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
 			From:       retained,
 			Checkpoint: protocol.Checkpoint{Size: 99, Root: forkRoot},
 		},
 		Root: protocol.Item{
 			SignedStatement: protocol.SignedStatement{Evidence: next},
-			EvidenceLog:     &protocol.EvidenceLogInclusion{},
+			EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity())},
 		},
 	})
 	if !errors.Is(err, deliveryagent.ErrLogFork) {
@@ -1319,6 +1320,34 @@ type recordingAgent struct {
 func (r *recordingAgent) Deliver(pkg resourcemanager.DeliveryPackage) error {
 	r.last = pkg
 	return r.inner.Deliver(pkg)
+}
+
+func (r *recordingAgent) DeliverBatch(ctx context.Context, pkg protocol.AgentPackage) (protocol.DeliveryOutcome, error) {
+	r.last = recordedSinglePackage(pkg)
+	return r.inner.DeliverBatch(ctx, pkg)
+}
+
+func recordedSinglePackage(pkg protocol.AgentPackage) protocol.DeliveryPackage {
+	var result protocol.DeliveryPackage
+	if len(pkg.Deliveries) == 0 {
+		return result
+	}
+	byID := make(map[protocol.EvidenceRef]protocol.Item)
+	for _, item := range pkg.Statements {
+		ref, _ := item.Evidence.Reference()
+		byID[ref] = item
+	}
+	result.Root = byID[pkg.Deliveries[0].Root]
+	for _, ref := range pkg.Deliveries[0].Supporting {
+		result.Supporting = append(result.Supporting, byID[ref])
+	}
+	if len(pkg.EvidenceLogs) == 1 {
+		update := pkg.EvidenceLogs[0]
+		result.EvidenceLog = &update
+	} else {
+		result.EvidenceLogs = pkg.EvidenceLogs
+	}
+	return result
 }
 
 type scenario struct {

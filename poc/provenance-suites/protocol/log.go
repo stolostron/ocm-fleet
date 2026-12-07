@@ -44,9 +44,10 @@ func NewCheckpoint(size uint64, root []byte) (Checkpoint, error) {
 // update.
 // Common code treats the checkpoint data and proof slice as immutable.
 type EvidenceLogUpdate struct {
-	From             Checkpoint `json:"from"`
-	Checkpoint       Checkpoint `json:"checkpoint"`
-	ConsistencyProof []Digest   `json:"consistency_proof"`
+	Domain           LogDomainID `json:"domain"`
+	From             Checkpoint  `json:"from"`
+	Checkpoint       Checkpoint  `json:"checkpoint"`
+	ConsistencyProof []Digest    `json:"consistency_proof"`
 }
 
 // EvidenceLogInclusion proves that a TypedEvidence identity is a leaf of
@@ -57,8 +58,9 @@ type EvidenceLogUpdate struct {
 // when a delivery or outbox entry was created.
 // The proof slice is immutable; common verifiers may retain it directly.
 type EvidenceLogInclusion struct {
-	Index          uint64   `json:"index"`
-	InclusionProof []Digest `json:"inclusion_proof"`
+	Domain         LogDomainID `json:"domain"`
+	Index          uint64      `json:"index"`
+	InclusionProof []Digest    `json:"inclusion_proof"`
 }
 
 // LeafHash returns the RFC 6962 leaf hash of a TypedEvidence identity.

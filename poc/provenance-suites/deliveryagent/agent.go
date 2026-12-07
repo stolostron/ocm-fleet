@@ -50,15 +50,25 @@ func (e *CheckpointStaleError) LatestCheckpoint() protocol.Checkpoint {
 
 // Config provisions one delivery agent.
 type Config struct {
+	// Targets provisions the independent target contexts served by this agent.
+	// When empty, the single-target fields below provide the initial context.
+	Targets []TargetConfig
 	// Tenant is the provisioned external identity for resource deliveries.
 	Tenant protocol.Tenant
 	// ProviderTenant references the platform's single provider tenant, whose
 	// fulfillment relations this target admits. It is provisioned separately
 	// from the authority/profile configurations used to authenticate evidence.
 	ProviderTenant protocol.Tenant
-	// A stand-in, single target identifier for this delivery agent.
-	// A real agent may support multiple, dynamic target IDs.
+	// TargetID selects the single-target convenience default. With Targets,
+	// empty selects the first provisioned context; a named default must exist.
 	TargetID string
+}
+
+// TargetConfig is authenticated local provisioning, never supplied by a courier.
+type TargetConfig struct {
+	ID             protocol.TargetID
+	Tenant         protocol.Tenant
+	ProviderTenant protocol.Tenant
 }
 
 // AppliedDelivery exposes the accepted put action retained by the POC's fake
@@ -123,7 +133,7 @@ func (a *Agent) Deliver(pkg protocol.DeliveryPackage) error {
 	return a.DeliverContext(context.Background(), pkg)
 }
 
-// DeliverContext verifies a bounded delivery through [Verifier.Verify].
+// DeliverContext adapts one target operation to [Agent.DeliverBatch].
 // An attempt's optional precheck runs only after authenticated scope validation;
 // omitting it defers application progress queries until a complete action exists.
 // Every attempt is closed, including on evaluation or acceptance failure.
@@ -132,37 +142,22 @@ func (a *Agent) Deliver(pkg protocol.DeliveryPackage) error {
 // The default memory application completes effects before ACK; another application
 // may safely retain evaluated work and ACK before effects. No ACK precedes evaluation.
 func (a *Agent) DeliverContext(ctx context.Context, pkg protocol.DeliveryPackage) error {
-	a.mu.Lock()
-	if a.failBeforeAccepting > 0 {
-		a.failBeforeAccepting--
-		a.mu.Unlock()
-		return ErrDeliveryUnavailable
-	}
-	a.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	attempt := a.application.NewAttempt()
-	if attempt == nil {
-		return errors.New("application returned no delivery attempt")
-	}
-	defer attempt.Close()
-	var precheck GenerationPrecheck
-	if checker, ok := attempt.(GenerationPrechecker); ok {
-		precheck = checker.Precheck
-	}
-	result, err := a.Verify(ctx, pkg, precheck)
+	batch, err := singleAgentPackage(pkg, protocol.TargetID(a.config.TargetID))
 	if err != nil {
 		return err
 	}
-	if err := a.acceptVerifiedDelivery(ctx, result, attempt); err != nil {
+	outcome, err := a.DeliverBatch(ctx, batch)
+	if err != nil {
 		return err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.loseNextAcknowledgement {
-		a.loseNextAcknowledgement = false
-		return ErrAcknowledgementLost
+	if outcome.State.Failure != nil {
+		return outcome.State.Failure
+	}
+	if len(outcome.Targets) != 1 {
+		return errors.New("single delivery returned no target outcome")
+	}
+	if outcome.Targets[0].Failure != nil {
+		return outcome.Targets[0].Failure
 	}
 	return nil
 }
@@ -192,7 +187,16 @@ func (a *Agent) Applied(name protocol.FullResourceName) (AppliedDelivery, bool) 
 	if a.memory == nil {
 		return AppliedDelivery{}, false
 	}
-	return a.memory.Applied(name)
+	return a.memory.AppliedFor(a.config.Tenant, protocol.TargetID(a.config.TargetID), name)
+}
+
+// AppliedFor reports one locally provisioned target's retained put action.
+func (a *Agent) AppliedFor(target protocol.TargetID, name protocol.FullResourceName) (AppliedDelivery, bool) {
+	config, provisioned := a.targets[target]
+	if !provisioned || a.memory == nil {
+		return AppliedDelivery{}, false
+	}
+	return a.memory.AppliedFor(config.Tenant, target, name)
 }
 
 // SuiteApplyCount is the number of evaluated suite events Deliver sent for apply.

@@ -35,10 +35,11 @@ type verifiedNode struct {
 // Trust, catalog items, and completed verification results are immutable shared
 // values. Semantic consumers borrow cached nodes and must not mutate them.
 type verificationSession struct {
-	catalog  *evidenceCatalog
-	trust    protocol.TrustConfiguration
-	temporal protocol.TemporalVerificationServices
-	limits   verificationLimits
+	catalog      *evidenceCatalog
+	trust        protocol.TrustConfiguration
+	temporal     protocol.TemporalVerificationServices
+	limits       verificationLimits
+	targetConfig Config
 
 	memo      map[protocol.Digest]nodeState
 	active    []protocol.Digest

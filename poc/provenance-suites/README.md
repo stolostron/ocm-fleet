@@ -12,8 +12,10 @@ It asks:
 > naive implementation without changing common selection or
 > `AuthenticatedEvidence`?
 
-The tests demonstrate that the answer is yes for a deliberately naive
-`direct-key/v1` profile.
+The tests demonstrate the ordinary path with a deliberately naive
+`direct-key/v1` profile. A reusable test profile exercises streamed state,
+bounded exceptions, assembly pagination, and opaque cursor recovery with real
+signatures and Merkle proofs. It does not implement continuity/v3.
 
 ## The three APIs
 
@@ -24,7 +26,13 @@ ProducerAPI
   CreateEvidence(exact purpose-typed assertion) -> TypedEvidence
 
 ResourceManagerAPI
-  AssembleSupportMaterial(TypedEvidence) -> replaceable support material
+  ParseHints(TypedEvidence) -> tentative source policy fields
+  RequiresEvidenceLog() -> intrinsic common-log requirement
+  BeginSupportAssembly(evidence cohort, authenticated config, committed log views)
+      -> prepared session: Assemble(agent/targets/evidence references, limits)
+      -> shared support + per-agent support/required state updates/continuation
+  ObserveDelivery(exact sent plan, normal delivery outcome)
+      -> update the profile's RM-local cursor cache
   DecodeAssertion(TypedEvidence) -> untrusted inner statement
   CheckDelivery(TypedEvidence) -> tentative principal and inner TypedAssertion
 
@@ -37,16 +45,26 @@ TargetAPI
   Owns(predicate) -> whether this profile applies that suite-owned event
   Apply(authenticated result, verified subject temporal facts)
       -> update suite-owned retained state
+
+ProfileStateTarget (optional TargetAPI facet)
+  Checkpoint(authenticated state scope) -> bounded native checkpoint envelope
+  AdvanceState(required update, explicit lifecycle statement,
+               common lifecycle check, independently verified occurrence)
+      -> atomically retain successor + any bounded exception;
+         return event acceptance separately from retained progress
 ```
 
 A `SignedStatement` is one independently authenticated assertion:
 immutable `TypedEvidence` plus replaceable `SupportMaterial` used to verify
-that evidence. A delivery package couriers each statement as an `Item`,
+that evidence. An `AgentPackage` couriers each statement once as an `Item`,
 which may also carry that statement's evidence-log inclusion. Root and
 supporting items are the same kind of object. The inner statement lives in
 the evidence bytes; `Finish` emits it. `SelectAndVerify` takes the package
 `Item` so it can verify the sibling inclusion; `VerifyRequest` and `Apply`
-take the `SignedStatement`, not the enclosing `Item`.
+take the `SignedStatement`, not the enclosing `Item`. Target deliveries refer
+to catalog identities; each selects its own root and permissible supporting
+entries. `DeliveryPackage` remains a single-target convenience adapter to this
+same processor.
 
 Common resource-manager code never parses `TypedEvidence` bytes. It owns the
 immutable evidence repository and assigns each log-required identity one
@@ -68,10 +86,10 @@ semantic checks use the assertion returned by successful `Finish`.
 Common target code runs the documented selection algorithm:
 untrusted provenance type and hints locate `AuthorityConfig`, the first
 matching delivery policy supplies an ordered `any-of` profile list,
-each candidate runs `Prepare`, occurrence verification, and `Finish`,
-the first complete success wins, then external principal, tenant identity, and
-policy selection are rechecked. Implementations arrive through trusted software; unknown types
-fail closed.
+each candidate runs `Prepare`, occurrence verification, and `Finish`, then
+rechecks authenticated content, external principal, configuration, and policy
+selection before final temporal comparison. The first complete success wins.
+Implementations arrive through trusted software; unknown types fail closed.
 
 Each authority defines profile configurations once. Delivery policies refer to
 those configurations by exact digest, and can match one external tenant
@@ -100,9 +118,117 @@ Direct-key enrollment is not a generic `RegisterKey` and is not a method of
 evidence: the identity is registered once in the evidence log and one
 outbox dispatch is created per currently registered agent. Authenticated
 predicate type then selects apply: intent predicates use fulfillment apply,
-predicates the selected profile `Owns` call `TargetAPI.Apply`, and
+predicates the selected profile `Owns` use the appropriate lifecycle path, and
 `trust-config-update/v1` is reserved on the agent. Unknown predicates fail
 closed even if policy matched.
+
+## Agent batches and required state progression
+
+An agent is a verifier process and network destination; it can serve several
+provisioned targets. `RegisterDeliveryAgent` binds an `AgentID` to those target
+routes. Signed target scope remains authoritative, and every operation resolves
+its tenant and provider context from local provisioning.
+
+`BeginDeliveryAssembly` pins committed source-log prefixes and prepares native
+sessions from RM-local stores. `Next(maxTargets)` fills agents by distinct target
+count. For 100 targets across 10 agents with a budget of 25, the four batches
+contain target counts `[10,10,5]`, `[5,10,10]`, `[10,10,5]`, `[5,10,10]`.
+Secondary statement, operation, and byte limits can shorten a batch. Evidence
+is read once per immutable cohort, inclusion proofs are cached at its pinned
+log versions, and shared native support is stored once with per-agent overrides.
+Each transport packet owns its mutable buffers. `Close` releases preparation;
+discarding a session loses no authoritative state.
+
+Large profile gaps use bounded state-only pages before ordinary work. Such a
+page carries only the explicit introducing statements and their state-phase
+prerequisites. It leaves room for catch-up even when the eventual ordinary
+catalog fills the 256-statement limit. Native sessions and parsed material
+survive pages and stale retries. Distinct agents can progress concurrently;
+an unavailable or rejected recipient does not prevent independent ready work.
+
+`DeliverBatch` first bounds and snapshots the complete packet, verifies named
+log consistency, and processes every required `ProfileStateUpdate` in order.
+The update references an explicit lifecycle `Item`; fresh authority is never
+hidden inside ordinary `SupportMaterial`. Common code independently verifies
+its source policy and occurrence, then provides a closed `LifecycleCheck`:
+either a successful result or a semantic rejection with no authenticated facts.
+Only explicitly eligible native semantic failures and authenticated validity
+rejections may reach the exception path. Operational, configuration, structural,
+and cancellation failures abort progression.
+
+The native `AdvanceState` validates its structural proofs and expected
+predecessor, then atomically retains the successor and any needed bounded
+exception. A rejected event can advance this state without gaining authority.
+Invalid structure, a stale predecessor, or exhausted exception capacity does
+not install that successor. A lifecycle root processed in the current phase
+uses its recorded event result and is not applied twice. A retry of an already
+introduced lifecycle operation may prove membership under retained state for
+read-only reacknowledgement; ordinary `Apply` cannot bypass the required stream
+to introduce authority.
+
+Only after required progression completes does ordinary verification begin,
+including for completed-generation retries. Successful authentication is shared
+by evidence identity under the fixed state/trust view; target scope, provider
+relationships, semantic dependencies, basis, and generation admission remain
+independent. Legacy suite application invalidates that authentication memo.
+The PoC serializes native progression, evaluation, and safe application
+acceptance on one verifier. Delayed standalone `SuiteEvent.Apply` checks a
+state-version fence. Application callbacks must not reenter the verifier.
+
+`DeliveryOutcome` separates required state completion, lifecycle event results,
+and each target's safe acceptance. A complete required phase implies the exact
+sent end cursors, even if a principal is exceptional or a target rejects its
+work. Stale or partial handling reports a coordinated vector of named common
+log checkpoints and opaque `ProfileCheckpoint` values. The RM validates common
+branches and dispatches native reports to `ObserveDelivery`, correlated with
+the exact attempt. Native handlers validate their own branch/scope and preserve
+monotonic caches. The exception index remains local; acknowledging a root does
+not assert that every principal under it is valid.
+
+`ProfileStateID` identifies a type and authenticated source/lineage namespace
+without exposing a native root. `AgentSupport.ProfileStates` carries the scopes
+used by ordinary proofs into the agent packet; required updates name their own
+scopes implicitly. These bounded selectors allow coordinated recovery even
+when a packet needs no new transition. They promise no progression or root
+acceptance. This matters when a lost ACK advances native state within an already
+registered common-log prefix: refreshing only the log cursor would miss it.
+Stale ordinary work is refreshed independently after successful target results
+have been acknowledged.
+
+The RM transport exposes only `DeliverBatch`. Assembly cannot poll a verifier
+or producer. A producer creates evidence from its own keys, assertion, and
+configured or discovered policy; typed lifecycle submission is separate.
+Standard policy/IdP discovery is allowed, but is not implemented here. The
+verifier uses only its package and local trusted state, configuration, and
+clock. Lost acknowledgements recover through normal delivery responses,
+without a checkpoint RPC, re-registration, or silent reset to an empty state.
+
+## Canonical registration and source-log scope
+
+Each concrete common log is identified by protocol kind, source tenant
+`(scheme, authority, partition?)`, and authenticated instance lineage. Provider
+relations use the provider log; consumer requests use their consumer log.
+An agent packet may carry several named updates, with independent retained
+checkpoints and correctly scoped per-item inclusions. Indices are comparable
+only within the exact same log instance. `EvidenceLogSize` is an aggregate
+metric, while `EvidenceLogPosition` returns the full canonical coordinate.
+
+Typed lifecycle handlers use `CommitLifecycle` as RM-local transaction
+infrastructure after authorization. All fallible preparation occurs before
+commit. The callback receives `EvidenceRegistration` with the existing-or-new
+canonical position and exact leaf hash before constructing its native event,
+history, and map update. Registration is not a target-verified occurrence and
+does not itself authorize a transition. First registration is inert; subsequent
+lifecycle admission reuses that position. Native state, common registration,
+and outbox records commit together under the PoC's serialized memory mutation.
+There is no universal first-registration authority callback.
+
+`ProfileConfig.StateLineage` survives ordinary configuration-digest changes.
+Common checkpoint envelopes bind type, source tenant, lineage, format, and
+bounded immutable native bytes. Native decoders enforce mechanism-specific
+invariants, including continuity's concrete ordering-log binding. Changing a
+config digest, losing a cache, or restarting a sender cannot reset target state.
+Explicit migration or reprovisioning requires its own authenticated protocol.
 
 ## Value ownership
 
@@ -214,9 +340,9 @@ from the authenticated relation's media type and the root's exact spec bytes.
 installed `TargetLookup`. After authenticated bootstrap, `Verify(ctx, pkg,
 precheck)` returns a `VerifiedDelivery`: an ordinary `AuthorizedAction`, recognition
 of previously completed work, or a verified profile-owned `SuiteEvent`. The
-courier envelope is `protocol.DeliveryPackage`; common evaluation has no RM or
-ordinary application dependency. It retains verification state and checkpoints
-but performs no ordinary effects, profile apply, or acknowledgement.
+courier convenience input is `protocol.DeliveryPackage`; common evaluation has
+no RM or ordinary application dependency. It executes required log/profile
+progression but performs no ordinary effects, ordinary suite `Apply`, or ACK.
 
 The optional generation precheck runs after authenticated scope validation.
 It may reject stale work, recognize completed work, or retain an attempt-local
@@ -225,7 +351,8 @@ effects. A cheap precheck is recommended. Without one, an invalid retry that
 omits required support can fail before discovering previous successful completion;
 the earlier result remains intact. An early completed-generation result skips
 supporting lookup, verification, manifest derivation, basis/action construction,
-and ordinary acceptance. Root verification and checkpoint preparation still run.
+and ordinary acceptance. Required profile/log progression and root verification
+still run.
 New or in-progress work needs its complete semantics and required support.
 
 For new work, the common handler produces one `deliveryagent.AuthorizedAction`
@@ -260,8 +387,9 @@ action or its audit basis.
 Fulfillment relations and `trust-config-update/v1` are reserved root predicates
 and fail closed even if a profile claims ownership. Other predicates yield a
 `SuiteEvent` only when the selected profile's `Owns` permits them. Its `Apply(ctx)`
-uses detached authenticated root and finalized temporal facts, and must succeed
-before ACK. Evaluation alone does not apply profile state.
+uses detached authenticated root and finalized temporal facts, checks its state
+version, and must succeed before ACK. Required streamed events use the separate
+state phase described above.
 
 External-package tests compose the public verifier and independent applications
 using real signatures. Mixed-native tests exercise different installed types for
@@ -330,7 +458,8 @@ signed content and have the target accept it.
 
 ## Temporal comparison status
 
-The common temporal helper compares time coordinates only. `ObservedBy` on a
+For wall-clock validity, common temporal checking compares time coordinates.
+`ObservedBy` on a
 boundary records which authority supplied that boundary; it does not require a
 subject observation from the same authority. The helper assumes its subject
 times have already been admitted by the trusted-time source policy and
@@ -363,19 +492,20 @@ resource manager
     supporting, and lifecycle), independently of delivery or target fanout
   - enqueues separate delivery/outbox records; a log index is not a retry
     handle
-  - couriers an Item for each stored identity, including fulfillment support;
-    registered items carry inclusion under a shared checkpoint update with
-    consistency from the agent's last acknowledgement
-  - omits the update when no couriered item is registered
+  - prepares agent-first target batches with one statement catalog per agent;
+    registered items carry inclusion under their named source-log update
+  - assembles proof material only from local stores and acknowledgement caches
   - submits typed direct-key enrollment the same way: register, enqueue,
     then Dispatch to every currently registered agent
   - assembles empty support material for this profile
   - has an explicit CompromisedManager attack harness
                |
                | untrusted package
-               |   EvidenceLog  *EvidenceLogUpdate (checkpoint + consistency)
-               |   Root         Item (SignedStatement + inclusion)
-               |   Supporting  []Item
+               |   AgentPackage
+               |     EvidenceLogs   []named checkpoint + consistency
+               |     Statements     []Item, each exact identity once
+               |     ProfileUpdates []ordered required native transition
+               |     Deliveries     []target/root/support references
                v
 delivery agent
   - is bootstrapped with authenticated AuthorityConfig
@@ -383,14 +513,15 @@ delivery agent
   - first bounds and snapshots the whole couriered package; it rejects
     duplicate evidence identities, bounds checkpoint-root encodings, and
     validates every supplied proof's encoding
-  - verifies any supplied package log update and root inclusion through
-    `temporal.Prepare` before profile selection; absent log material leaves
-    retained state unchanged
+  - verifies named consistency through `temporal.PrepareLogs`, then runs
+    required lifecycle progression before ordinary target work
+  - verifies each reached item's occurrence against its own source instance;
+    log consistency remains retained even when later work rejects
   - uses one private `verificationSession` per delivery to select and verify
     the root and any semantically selected supporting items through
     `SelectAndVerify`; successful results are memoized by evidence identity
-    under fixed session trust; semantic callbacks check tenant relationships
-    independently on every use, including cache hits
+    under the fixed trust/state view across target sessions; semantic callbacks
+    check tenant and target relationships on every use, including cache hits
   - incrementally locates the first usable relation claim for the root's full
     resource type, using native assertions and common predicate parsing; the
     lookup stops at its requested key and grants no authority or dependency edge
@@ -406,21 +537,26 @@ delivery agent
   - projects the **root** `VerificationResult` into `ApplyRequest.Temporal`
     (used-supporting positions stay on that node's result, not in Apply)
   - dispatches on authenticated predicate type: intent apply, profile-owned
-    suite Apply, or the reserved trust-config-update handler
+    state phase or suite Apply, or the reserved trust-config-update handler
+               |
+               | DeliveryOutcome: state completion + event/target results
+               | and relevant log/profile cursor vector on stale/partial work
+               v
+resource-manager caches: common log branches + opaque native feedback
 ```
 
-Storage is in memory. The evidence log is an RFC 6962 Merkle tree. The honest
+Storage is in memory. Each source-tenant evidence log is an RFC 6962 Merkle tree. The honest
 RM assigns each log-required `TypedEvidence` identity one canonical leaf at
 registration, not per delivery or outbox entry. Retrying or reusing evidence
-does not append it again. A package with registered items carries a shared
-checkpoint transition and consistency proof, and each registered `Item`
+does not append it again. A package with registered items carries named
+checkpoint transitions and consistency proofs, and each registered `Item`
 discloses its position. A policy can require root logging, support logging,
 both, or neither. Mechanism requirements cannot be disabled by policy. The
 verifier recomputes the evidence identity from the adjacent statement; inclusion
 does not serialize a leaf digest. Unrelated accepted-evidence leaves are skipped via consistency, not listed. The agent
 accepts a supplied log update only when `From` equals its retained checkpoint;
 an older `From` is stale even if Merkle consistency against the retained head
-would succeed. This POC verifies supplied root inclusion in `Prepare`; an
+would succeed. Consistency and item occurrence are separate checks; an
 unlogged root can accompany logged support. The verification session calls
 `SelectAndVerify` for the root and any used supporting Item. Repeated
 authentication of an identity reuses the successful result; each semantic use
@@ -493,7 +629,7 @@ yet. Those belong to the hybrid attestation POC and the mature profiles. This su
 | Removal loses its acknowledgement, then retries; a stale put follows | Retry succeeds, checkpoint recovers, and the retained removal generation rejects resurrection |
 | Missing, null, empty, or malformed resource type | Rejected at common predicate decoding; unconstructed producer values cannot be encoded for signing |
 | Lost acknowledgement, other target advances the log, then retry | Agent reports a stale checkpoint; manager rebuilds proofs without appending evidence |
-| Rejected delivery after a verified log update | Log checkpoint advances; retry recovers the manager cache without applying or growing the log |
+| Rejected delivery after a verified log update | Log checkpoint advances; its normal failure response updates the manager cache without applying or growing the log |
 | Package constructed from an older `From` than the retained checkpoint | Stale, even when equal-size RFC 6962 consistency against the retained head would no-op, and even when the successor lags or forks that head |
 | `From` newer than retained, or same-size different `From` root | Rejected as a log fork, not reported as stale |
 | Delivery to B while A is idle, then delivery to A | A's consistency proof covers B's leaf without disclosing B's evidence |
@@ -517,16 +653,32 @@ yet. Those belong to the hybrid attestation POC and the mature profiles. This su
 | Caller has the same issuer/subject but another tenant partition | RM rejects enrollment or delivery |
 | Authenticated relation with a mismatched or missing platform provider reference | Rejected before dependency selection or apply |
 | Signed delivery scope | Carries external tenant identity; internal routing ID stays in RM permission requests |
+| 100 targets across 10 agents, 25-target batches | Fill agents as 10/10/5, then 5/10/10; one prepared session across batches |
+| One agent with independent target generations | Each tenant/target/resource has its own generation fence; cached authentication cannot retarget a signed scope |
+| Shared provider relation used by two targets | Authenticate once under the frozen state view; evaluate each target's semantics independently |
+| Statement limit or full ordinary catalog with pending state | Shorten target batching or send a separate bounded state-only page |
+| Unavailable route alongside ready work | Ready agent continues; unavailable outbox work stays pending |
+| Bad enrollment with valid native structure and unrelated good work | Retain native successor plus bounded exception; reject the bad event and accept unrelated work |
+| Invalid later state proof | Retain the verified prefix, report both cursor types, and run no ordinary work |
+| Exception capacity exhausted | Refuse that native successor while retaining independently verified common-log progress |
+| Completed target retry with new required state | Process required state before the ordinary completion shortcut |
+| Lost lifecycle ACK through JSON transport | Recover both cursors through one normal stale response; no duplicate transition or log leaf |
+| Ordinary proofs prepared before an unacknowledged native advance within the same common-log prefix | Report the explicitly named native scope without a required update, then repin only the stale work |
+| Delayed suite application after verifier state changes | Reject the stale apply; reevaluation can produce a fresh fenced event |
+| Lifecycle first registered before admission, or native preparation fails | Registration is inert and its position is reused; preparation failure commits nothing |
+| Packet mutation or proof reads concurrent with new appends | Repository/proof caches remain isolated; pinned Merkle proofs remain valid without races |
 
 ## Run it
 
 From this directory:
 
 ```sh
-go test -count=1 -v ./...
+go test -race ./...
+go vet ./...
 ```
 
 No external identity provider, database, or transparency service is required.
+Standalone `poc/` modules are intentionally outside the Nx project graph.
 
 ## File guide
 
@@ -534,12 +686,13 @@ No external identity provider, database, or transparency service is required.
 | --- | --- |
 | `protocol/` | TypedEvidence, Item, Principal, AuthorityConfig, selection coordinator (`SelectAndVerify` on Item), evidence-log update and inclusion, ordered-log and validity-window types, `VerifiedSubjectTemporalInfo` on `ApplyRequest`, and the three APIs |
 | `internal/merklelog/` | In-memory RFC 6962 compact-range store copied from the v3 POC |
-| `temporal/` | Ordered-log adapter: `Prepare`, memoizing `VerifyOccurrence` |
+| `temporal/` | Named source-log preparation through `PrepareLogs`; memoizing `VerifyOccurrence` |
+| `internal/statefixture/` | Reusable test profile with real signatures and RFC 6962 native proofs for progression, exceptions, and feedback; not continuity/v3 |
 | `directkey/` | Naive profile: enrollment, signature encoding, retained mapping, trivial Prepare/Finish session |
 | `producer/` | Controlled-producer role |
-| `resourcemanager/` | Authorization, common evidence repository, evidence log, delivery/outbox, last-ack cache, typed enrollment accept, compromise harness |
-| `deliveryagent/` | Bootstrap, bounded structural evidence catalog, per-delivery memoized verification session, `temporal.Prepare` for supplied package consistency and root inclusion, predicate dispatch, apply |
-| `provenance_test.go`, `policy_integration_test.go` | End-to-end guarantees, cross-tenant policy/log combinations, and accepted TOFU limitation |
+| `resourcemanager/` | Authorization, canonical registration/native unit of work, source logs, outbox, reusable assembly, agent-first batching, cursor feedback, compromise harness |
+| `deliveryagent/` | Bootstrap, bounded agent catalog, ordered state phase, shared authentication with per-target semantics, fenced safe acceptance |
+| `provenance_test.go`, `policy_integration_test.go`, `state_contract_test.go` | End-to-end guarantees, source-tenant isolation, streamed state/exception/cursor recovery, and accepted direct-key TOFU limitation |
 
 ## Recommended next experiments
 

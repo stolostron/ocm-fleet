@@ -61,7 +61,7 @@ func DecodeDigest(encoded Digest) ([]byte, error) {
 func decodeDigest(encoded Digest) ([]byte, error) {
 	s := string(encoded)
 	if len(s) != len("sha256:")+sha256.Size*2 || !strings.HasPrefix(s, "sha256:") {
-		return nil, fmt.Errorf("digest %q is not a SHA-256 digest", encoded)
+		return nil, fmt.Errorf("invalid SHA-256 digest encoding (%d bytes)", len(s))
 	}
 	hash, err := hex.DecodeString(strings.TrimPrefix(s, "sha256:"))
 	if err != nil {

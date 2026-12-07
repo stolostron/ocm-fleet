@@ -5,6 +5,7 @@ package merklelog
 import (
 	"fmt"
 	"math"
+	"sync"
 
 	"github.com/transparency-dev/merkle/compact"
 	"github.com/transparency-dev/merkle/proof"
@@ -16,8 +17,11 @@ import (
 // Merkle topology, compact frontier, proof layout, and hashing rules come from
 // transparency-dev/merkle; this type supplies only the in-memory node store.
 //
-// Tree is not safe for concurrent use. Its callers serialize mutations.
+// Tree supports concurrent appends and proof reads at retained sizes. A local
+// reader lock protects the node store while callers assemble pinned proofs;
+// proof generation does not require the RM's mutation lock.
 type Tree struct {
+	mu       sync.RWMutex
 	factory  compact.RangeFactory
 	frontier *compact.Range
 	nodes    map[compact.NodeID][]byte
@@ -28,8 +32,8 @@ type Tree struct {
 // Tree. This lets a caller assemble and validate a larger protocol transaction
 // before atomically committing the history append.
 //
-// PendingAppend is not safe for concurrent use. The underlying Tree must not
-// be changed between BeginAppendHash and Commit.
+// PendingAppend itself is not safe for concurrent use. If the underlying Tree
+// changes between BeginAppendHash and Commit, Commit rejects the stale append.
 type PendingAppend struct {
 	tree      *Tree
 	baseSize  uint64
@@ -50,6 +54,8 @@ func New() *Tree {
 
 // Size returns the number of leaves in the tree.
 func (t *Tree) Size() uint64 {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return t.frontier.End()
 }
 
@@ -63,11 +69,13 @@ func (t *Tree) Append(data []byte) (uint64, []byte, error) {
 // useful when a protocol record carries its leaf hash and has already been
 // independently revalidated by the caller.
 func (t *Tree) AppendHash(leafHash []byte) (uint64, []byte, error) {
-	pending, err := t.BeginAppendHash(leafHash)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	pending, err := t.beginAppendHashesLocked([][]byte{leafHash})
 	if err != nil {
 		return 0, nil, err
 	}
-	if err := pending.Commit(); err != nil {
+	if err := pending.commitLocked(); err != nil {
 		return 0, nil, err
 	}
 	return pending.baseSize, cloneHash(leafHash), nil
@@ -86,10 +94,16 @@ func (t *Tree) BeginAppendHash(leafHash []byte) (*PendingAppend, error) {
 // Tree remains unchanged until Commit succeeds; a later invalid hash does
 // not append earlier hashes.
 func (t *Tree) BeginAppendHashes(hashes [][]byte) (*PendingAppend, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.beginAppendHashesLocked(hashes)
+}
+
+func (t *Tree) beginAppendHashesLocked(hashes [][]byte) (*PendingAppend, error) {
 	if len(hashes) == 0 {
 		return nil, fmt.Errorf("pending Merkle append requires at least one leaf hash")
 	}
-	index := t.Size()
+	index := t.frontier.End()
 	if remaining := math.MaxUint64 - index; remaining < uint64(len(hashes)) {
 		return nil, fmt.Errorf("tree cannot append %d leaves at size %d", len(hashes), index)
 	}
@@ -134,7 +148,12 @@ func (p *PendingAppend) Size() uint64 {
 
 // Root returns the successor RFC 6962 root.
 func (p *PendingAppend) Root() ([]byte, error) {
-	if err := p.checkUsable(); err != nil {
+	if p == nil || p.tree == nil {
+		return nil, fmt.Errorf("pending Merkle append is uninitialized")
+	}
+	p.tree.mu.RLock()
+	defer p.tree.mu.RUnlock()
+	if err := p.checkUsableLocked(); err != nil {
 		return nil, err
 	}
 	root, err := p.frontier.GetRootHash(nil)
@@ -147,7 +166,12 @@ func (p *PendingAppend) Root() ([]byte, error) {
 // InclusionProof returns an RFC 6962 inclusion proof from the pending
 // successor view without committing it.
 func (p *PendingAppend) InclusionProof(index, size uint64) ([][]byte, error) {
-	if err := p.checkUsable(); err != nil {
+	if p == nil || p.tree == nil {
+		return nil, fmt.Errorf("pending Merkle append is uninitialized")
+	}
+	p.tree.mu.RLock()
+	defer p.tree.mu.RUnlock()
+	if err := p.checkUsableLocked(); err != nil {
 		return nil, err
 	}
 	if size > p.Size() {
@@ -171,7 +195,12 @@ func (p *PendingAppend) InclusionProof(index, size uint64) ([][]byte, error) {
 // ConsistencyProof returns an RFC 6962 consistency proof from the pending
 // successor view without committing it.
 func (p *PendingAppend) ConsistencyProof(size1, size2 uint64) ([][]byte, error) {
-	if err := p.checkUsable(); err != nil {
+	if p == nil || p.tree == nil {
+		return nil, fmt.Errorf("pending Merkle append is uninitialized")
+	}
+	p.tree.mu.RLock()
+	defer p.tree.mu.RUnlock()
+	if err := p.checkUsableLocked(); err != nil {
 		return nil, err
 	}
 	if size2 > p.Size() {
@@ -194,7 +223,16 @@ func (p *PendingAppend) ConsistencyProof(size1, size2 uint64) ([][]byte, error) 
 
 // Commit makes the prepared Merkle nodes and successor frontier visible.
 func (p *PendingAppend) Commit() error {
-	if err := p.checkUsable(); err != nil {
+	if p == nil || p.tree == nil {
+		return fmt.Errorf("pending Merkle append is uninitialized")
+	}
+	p.tree.mu.Lock()
+	defer p.tree.mu.Unlock()
+	return p.commitLocked()
+}
+
+func (p *PendingAppend) commitLocked() error {
+	if err := p.checkUsableLocked(); err != nil {
 		return err
 	}
 	for id, hash := range p.writes {
@@ -205,15 +243,15 @@ func (p *PendingAppend) Commit() error {
 	return nil
 }
 
-func (p *PendingAppend) checkUsable() error {
+func (p *PendingAppend) checkUsableLocked() error {
 	if p == nil || p.tree == nil || p.frontier == nil {
 		return fmt.Errorf("pending Merkle append is uninitialized")
 	}
 	if p.committed {
 		return fmt.Errorf("pending Merkle append is already committed")
 	}
-	if p.tree.Size() != p.baseSize {
-		return fmt.Errorf("tree advanced from size %d to %d before pending Merkle append committed", p.baseSize, p.tree.Size())
+	if size := p.tree.frontier.End(); size != p.baseSize {
+		return fmt.Errorf("tree advanced from size %d to %d before pending Merkle append committed", p.baseSize, size)
 	}
 	return nil
 }
@@ -241,8 +279,10 @@ func (t *Tree) Root() ([]byte, error) {
 
 // RootAt returns the RFC 6962 root at a retained tree size.
 func (t *Tree) RootAt(size uint64) ([]byte, error) {
-	if size > t.Size() {
-		return nil, fmt.Errorf("tree size %d is beyond retained size %d", size, t.Size())
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if size > t.frontier.End() {
+		return nil, fmt.Errorf("tree size %d is beyond retained size %d", size, t.frontier.End())
 	}
 	if size == 0 {
 		return cloneHash(rfc6962.DefaultHasher.EmptyRoot()), nil
@@ -267,8 +307,10 @@ func (t *Tree) RootAt(size uint64) ([]byte, error) {
 // InclusionProof returns an RFC 6962 inclusion proof for index under the root
 // at size.
 func (t *Tree) InclusionProof(index, size uint64) ([][]byte, error) {
-	if size > t.Size() {
-		return nil, fmt.Errorf("proof tree size %d is beyond retained size %d", size, t.Size())
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if size > t.frontier.End() {
+		return nil, fmt.Errorf("proof tree size %d is beyond retained size %d", size, t.frontier.End())
 	}
 	nodes, err := proof.Inclusion(index, size)
 	if err != nil {
@@ -288,8 +330,10 @@ func (t *Tree) InclusionProof(index, size uint64) ([][]byte, error) {
 // ConsistencyProof returns an RFC 6962 consistency proof from size1 to size2.
 // Per RFC 6962, the proof from the empty tree is empty.
 func (t *Tree) ConsistencyProof(size1, size2 uint64) ([][]byte, error) {
-	if size2 > t.Size() {
-		return nil, fmt.Errorf("proof tree size %d is beyond retained size %d", size2, t.Size())
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if size2 > t.frontier.End() {
+		return nil, fmt.Errorf("proof tree size %d is beyond retained size %d", size2, t.frontier.End())
 	}
 	nodes, err := proof.Consistency(size1, size2)
 	if err != nil {

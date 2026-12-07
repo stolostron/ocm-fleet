@@ -3,12 +3,55 @@ package merklelog
 import (
 	"bytes"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/transparency-dev/merkle/proof"
 	"github.com/transparency-dev/merkle/rfc6962"
 	"github.com/transparency-dev/merkle/testonly"
 )
+
+func TestPinnedProofsRemainValidDuringConcurrentAppend(t *testing.T) {
+	tree := New()
+	for i := range 64 {
+		if _, _, err := tree.Append([]byte(fmt.Sprint(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := tree.RootAt(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workers sync.WaitGroup
+	failures := make(chan error, 2)
+	workers.Go(func() {
+		for i := 64; i < 320; i++ {
+			if _, _, err := tree.Append([]byte(fmt.Sprint(i))); err != nil {
+				failures <- err
+				return
+			}
+		}
+	})
+	workers.Go(func() {
+		for i := range 256 {
+			index := uint64(i % 64)
+			hashes, err := tree.InclusionProof(index, 64)
+			if err != nil {
+				failures <- err
+				return
+			}
+			if err := proof.VerifyInclusion(rfc6962.DefaultHasher, index, 64, rfc6962.DefaultHasher.HashLeaf([]byte(fmt.Sprint(index))), hashes, root); err != nil {
+				failures <- err
+				return
+			}
+		}
+	})
+	workers.Wait()
+	close(failures)
+	for err := range failures {
+		t.Error(err)
+	}
+}
 
 func TestTreeMatchesRFC6962VectorsAndProofVerifier(t *testing.T) {
 	tree := New()

@@ -379,7 +379,7 @@ func TestSuiteApplyReceivesDetachedVerificationData(t *testing.T) {
 				Assertion: protocol.TypedAssertion{PredicateType: directkey.PredicateTypeEnrollmentV1, Bytes: []byte("assertion")},
 			},
 			Temporal: protocol.VerifiedSubjectTemporalInfo{
-				LogPosition: &protocol.LogPosition{Domain: protocol.LogDomainTenantEvidenceV1, Index: 7},
+				LogPosition: &protocol.LogPosition{Domain: protocol.TenantEvidenceLog(sessionTenant()), Index: 7},
 				Times:       []protocol.VerifiedSubjectTime{{Authority: "tsa-original"}},
 			},
 		},
@@ -463,45 +463,69 @@ func loggedTestPackage(t *testing.T, evidence ...protocol.TypedEvidence) resourc
 	if len(evidence) == 0 {
 		t.Fatal("loggedTestPackage requires evidence")
 	}
-	tree := merklelog.New()
+	trees := make(map[protocol.LogDomainID]*merklelog.Tree)
 	items := make([]protocol.Item, len(evidence))
+	domains := make([]protocol.LogDomainID, len(evidence))
+	indices := make([]uint64, len(evidence))
+	defaultTenant := sessionTenant()
 	for i, typed := range evidence {
+		native := typed
+		native.ProvenanceType = protocol.ProvenanceTypeDirectKeyV1
+		source := defaultTenant
+		if hints, err := directkey.ParseHints(native); err == nil {
+			source = protocol.Tenant{PrincipalAuthority: protocol.PrincipalAuthority{Scheme: hints.Scheme, Authority: hints.Authority}, Partition: hints.TenantPartition}
+		}
+		if i == 0 {
+			defaultTenant = source
+		}
+		domain := protocol.TenantEvidenceLog(source)
+		tree := trees[domain]
+		if tree == nil {
+			tree = merklelog.New()
+			trees[domain] = tree
+		}
 		identity, err := typed.Identity()
 		if err != nil {
-			t.Fatalf("identity: %v", err)
+			t.Fatal(err)
 		}
 		leaf, err := protocol.DecodeDigest(identity)
 		if err != nil {
-			t.Fatalf("decode identity: %v", err)
+			t.Fatal(err)
 		}
+		indices[i] = tree.Size()
 		if _, _, err := tree.Append(leaf); err != nil {
-			t.Fatalf("append evidence log leaf: %v", err)
+			t.Fatal(err)
 		}
+		domains[i] = domain
 		items[i] = protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: typed}}
 	}
-	root, err := tree.Root()
-	if err != nil {
-		t.Fatalf("evidence-log root: %v", err)
-	}
-	checkpoint, err := protocol.NewCheckpoint(tree.Size(), root)
-	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
+	updates := make([]protocol.EvidenceLogUpdate, 0, len(trees))
+	for domain, tree := range trees {
+		root, err := tree.Root()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, err := protocol.NewCheckpoint(tree.Size(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updates = append(updates, protocol.EvidenceLogUpdate{Domain: domain, From: protocol.EmptyCheckpoint(), Checkpoint: cp})
 	}
 	for i := range items {
-		proof, err := tree.InclusionProof(uint64(i), tree.Size())
+		tree := trees[domains[i]]
+		proof, err := tree.InclusionProof(indices[i], tree.Size())
 		if err != nil {
-			t.Fatalf("inclusion proof %d: %v", i, err)
+			t.Fatal(err)
 		}
-		items[i].EvidenceLog = &protocol.EvidenceLogInclusion{Index: uint64(i), InclusionProof: protocol.EncodeProof(proof)}
+		items[i].EvidenceLog = &protocol.EvidenceLogInclusion{Domain: domains[i], Index: indices[i], InclusionProof: protocol.EncodeProof(proof)}
 	}
-	return resourcemanager.DeliveryPackage{
-		Root:       items[0],
-		Supporting: items[1:],
-		EvidenceLog: &protocol.EvidenceLogUpdate{
-			From:       protocol.EmptyCheckpoint(),
-			Checkpoint: checkpoint,
-		},
+	result := resourcemanager.DeliveryPackage{Root: items[0], Supporting: items[1:]}
+	if len(updates) == 1 {
+		result.EvidenceLog = &updates[0]
+	} else {
+		result.EvidenceLogs = updates
 	}
+	return result
 }
 
 func sessionTestTrust() protocol.TrustConfiguration {

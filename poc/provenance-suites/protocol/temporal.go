@@ -6,15 +6,45 @@ import (
 	"time"
 )
 
-// LogDomainID names an ordered-log namespace. Positions from different
-// domains are not comparable.
-type LogDomainID string
+// LogKind identifies an ordered-log protocol, independently of its instance.
+type LogKind string
 
 const (
-	// LogDomainTenantEvidenceV1 is the single tenant evidence-log domain
-	// used by this POC.
-	LogDomainTenantEvidenceV1 LogDomainID = "tenant-evidence/v1"
+	// LogDomainTenantEvidenceV1 is the tenant evidence-log protocol. The kind
+	// alone never identifies a log or makes two positions comparable.
+	LogDomainTenantEvidenceV1 LogKind = "tenant-evidence/v1"
 )
+
+// LogDomainID identifies one source tenant's concrete log instance. It is
+// comparable and can key retained checkpoints. Instance is authenticated
+// configuration, stable across ordinary policy and profile-parameter changes.
+// Changing it requires explicit state migration, not an implicit empty log.
+type LogDomainID struct {
+	Kind     LogKind `json:"kind"`
+	Tenant   Tenant  `json:"tenant"`
+	Instance string  `json:"instance"`
+}
+
+// TenantEvidenceLog is the initial log namespace used by this PoC's bootstrap
+// configuration. A configured instance overrides the fixed "primary" lineage.
+func TenantEvidenceLog(tenant Tenant) LogDomainID {
+	return LogDomainID{Kind: LogDomainTenantEvidenceV1, Tenant: tenant, Instance: "primary"}
+}
+
+// Validate checks the bounded structural identity. Authority to use the log
+// still comes from authenticated source configuration and verified principal.
+func (id LogDomainID) Validate() error {
+	if len(id.Kind)+len(id.Tenant.Scheme)+len(id.Tenant.Authority)+len(id.Tenant.Partition)+len(id.Instance) > 4096 {
+		return fmt.Errorf("%w: evidence-log namespace exceeds bounds", ErrInvalidLogUpdate)
+	}
+	if id.Kind != LogDomainTenantEvidenceV1 || id.Tenant.Scheme == "" || id.Tenant.Authority == "" || id.Instance == "" {
+		return fmt.Errorf("%w: incomplete or unsupported evidence-log namespace", ErrInvalidLogUpdate)
+	}
+	if _, err := (Principal{Scheme: id.Tenant.Scheme, Authority: id.Tenant.Authority, TenantPartition: id.Tenant.Partition, Subject: "log-scope"}).Canonicalize(); err != nil {
+		return fmt.Errorf("%w: log tenant: %v", ErrInvalidLogUpdate, err)
+	}
+	return nil
+}
 
 // TimestampAuthorityID names a trusted-time source. The identifier is
 // retained for source policy and audit; coordinate comparison across sources
@@ -208,11 +238,11 @@ type VerifiedProvenanceTemporalInputs struct {
 }
 
 // EvidenceLogRequirement is the union of tenant policy and the selected
-// profile's RequiresEvidenceLog. Non-empty Domain means the coordinator
-// must verify inclusion for reached evidence. It is not a window
-// coordinate.
+// profile's RequiresEvidenceLog. Domain is resolved under authenticated source
+// configuration even for optional supplied inclusions. It is not a window coordinate.
 type EvidenceLogRequirement struct {
-	Domain LogDomainID
+	Domain   LogDomainID
+	Required bool
 }
 
 // ProvenanceAuthenticationResult is the authenticated content and every

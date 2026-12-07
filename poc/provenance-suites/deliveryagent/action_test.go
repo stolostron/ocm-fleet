@@ -113,7 +113,7 @@ func TestRemovalActionIsCompleteBeforeApplyAndOnlyGenerationRemains(t *testing.T
 			if err := agent.acceptForTest(action); err != nil {
 				t.Fatal(err)
 			}
-			if _, exists := agent.Applied(scope.FullResourceName); exists || agent.memory.generations[scope.FullResourceName] != scope.Generation || len(agent.memory.applied) != 0 {
+			if _, exists := agent.Applied(scope.FullResourceName); exists || agent.memory.generations[resourceKey(scope)] != scope.Generation || len(agent.memory.applied) != 0 {
 				t.Fatal("removal retained a live action or lost its generation")
 			}
 			// A fresh session authenticates the retry root, but no support is
@@ -174,7 +174,7 @@ func TestActionOnlyApplyFencesGenerationsAndPreservesCompletedAction(t *testing.
 	if err := agent.acceptForTest(action); err != nil {
 		t.Fatal(err)
 	}
-	if len(agent.memory.applied) != 0 || agent.memory.generations[action.Scope.FullResourceName] != 3 {
+	if len(agent.memory.applied) != 0 || agent.memory.generations[resourceKey(action.Scope)] != 3 {
 		t.Fatal("removal failed to preserve only the high-water mark")
 	}
 }

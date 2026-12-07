@@ -14,7 +14,7 @@ func (a *Verifier) handleDeployment(ctx context.Context, session *verificationSe
 	if err != nil {
 		return AuthorizedAction{}, false, err
 	}
-	required, err := a.ordinaryWorkRequired(ctx, root, authorization.DeliveryScope, precheck)
+	required, err := a.ordinaryWorkRequiredForTarget(ctx, root, authorization.DeliveryScope, precheck, a.sessionTarget(session))
 	if err != nil || !required {
 		return AuthorizedAction{}, false, err
 	}
@@ -32,7 +32,7 @@ func (a *Verifier) handleManagedResource(ctx context.Context, session *verificat
 	if err != nil {
 		return AuthorizedAction{}, false, err
 	}
-	required, err := a.ordinaryWorkRequired(ctx, root, authorization.DeliveryScope, precheck)
+	required, err := a.ordinaryWorkRequiredForTarget(ctx, root, authorization.DeliveryScope, precheck, a.sessionTarget(session))
 	if err != nil || !required {
 		return AuthorizedAction{}, false, err
 	}
@@ -55,16 +55,27 @@ func (a *Verifier) handleManagedResource(ctx context.Context, session *verificat
 // The optional precheck supplies only a progress observation or transient guard;
 // application-owned acceptance still enforces generation ordering with effects.
 func (a *Verifier) ordinaryWorkRequired(ctx context.Context, root verifiedNode, scope protocol.DeliveryScope, precheck GenerationPrecheck) (bool, error) {
+	return a.ordinaryWorkRequiredForTarget(ctx, root, scope, precheck, a.config)
+}
+
+func (a *Verifier) sessionTarget(session *verificationSession) Config {
+	if session.targetConfig.TargetID != "" {
+		return session.targetConfig
+	}
+	return a.config
+}
+
+func (a *Verifier) ordinaryWorkRequiredForTarget(ctx context.Context, root verifiedNode, scope protocol.DeliveryScope, precheck GenerationPrecheck, config Config) (bool, error) {
 	if scope.Tenant.Scheme == "" || scope.Tenant.Authority == "" || scope.TargetID == "" || scope.FullResourceName == "" || scope.Action == "" {
 		return false, fmt.Errorf("%w: tenant, target, resource name, and action are required", protocol.ErrMalformedEvidence)
 	}
 	if scope.Action != protocol.ActionPut && scope.Action != protocol.ActionRemove {
 		return false, fmt.Errorf("%w: unsupported action %q", protocol.ErrMalformedEvidence, scope.Action)
 	}
-	if scope.Tenant != a.config.Tenant || scope.TargetID != a.config.TargetID {
+	if scope.Tenant != config.Tenant || scope.TargetID != config.TargetID {
 		return false, fmt.Errorf("%w: tenant or target mismatch", protocol.ErrPolicyReevaluation)
 	}
-	if root.result.Authenticated.Principal.Tenant() != a.config.Tenant {
+	if root.result.Authenticated.Principal.Tenant() != config.Tenant {
 		return false, fmt.Errorf("%w: root principal does not belong to the provisioned resource tenant", protocol.ErrTenantMismatch)
 	}
 	if err := ctx.Err(); err != nil {
@@ -84,7 +95,8 @@ func (a *Verifier) ordinaryWorkRequired(ctx context.Context, root verifiedNode, 
 }
 
 func (a *Verifier) verifyFulfillmentRelation(ctx context.Context, session *verificationSession, parent protocol.Digest, authorization protocol.ManagedResourceAuthorization) (protocol.FulfillmentRelation, error) {
-	if a.config.ProviderTenant == (protocol.Tenant{}) {
+	config := a.sessionTarget(session)
+	if config.ProviderTenant == (protocol.Tenant{}) {
 		return protocol.FulfillmentRelation{}, fmt.Errorf("%w: provider tenant is not provisioned", protocol.ErrTenantMismatch)
 	}
 	identity, err := session.supportingRelation(authorization.ResourceType)
@@ -100,7 +112,7 @@ func (a *Verifier) verifyFulfillmentRelation(ctx context.Context, session *verif
 			if support.result.Authenticated.PredicateType != protocol.PredicateTypeFulfillmentRelationV1 {
 				return fmt.Errorf("%w: %s", protocol.ErrUnknownPredicateType, support.result.Authenticated.PredicateType)
 			}
-			if support.result.Authenticated.Principal.Tenant() != a.config.ProviderTenant {
+			if support.result.Authenticated.Principal.Tenant() != config.ProviderTenant {
 				return fmt.Errorf("%w: fulfillment relation principal does not belong to the platform provider tenant", protocol.ErrTenantMismatch)
 			}
 			decoded, err := protocol.DecodeFulfillmentRelation(support.result.Assertion)

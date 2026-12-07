@@ -55,7 +55,7 @@ type DeliveryID uint64
 // DispatchID identifies one outbox record for a delivery to one target.
 type DispatchID uint64
 
-// DeliveryReceipt is returned when the RM has durably accepted evidence,
+// DeliveryReceipt is returned when the RM has atomically accepted evidence,
 // assigned any new evidence-log positions, and enqueued outbox work.
 type DeliveryReceipt struct {
 	DeliveryID  DeliveryID
@@ -70,24 +70,16 @@ type StoredDelivery struct {
 	Supporting []protocol.Digest
 }
 
-// DeliveryPackage names the common courier envelope assembled by the manager.
-// Its definition lives in [protocol] so evaluators need no manager dependency.
+// DeliveryPackage names the single-target convenience adapter in [protocol].
+// Normal manager dispatch uses protocol.AgentPackage.
 type DeliveryPackage = protocol.DeliveryPackage
 
-// DeliveryAgent is the manager-side view of a target. A nil error is the
-// acknowledgement that the agent durably accepted the work. Suite-owned
-// events such as enrollment are ordinary Deliver packages.
+// DeliveryAgent is the entire manager-side transport boundary to one verifier.
+// A nil transport error supplies a normal outcome, including separate state
+// progress and target failures. Stale recovery is part of this same response;
+// no checkpoint query is available here.
 type DeliveryAgent interface {
-	Deliver(pkg DeliveryPackage) error
-}
-
-// staleCheckpointError is returned by an agent when a request was constructed
-// from an older manager-side checkpoint than the agent has already retained.
-// Keeping this as a behavioral interface avoids coupling the manager to one
-// in-process delivery-agent implementation.
-type staleCheckpointError interface {
-	error
-	LatestCheckpoint() protocol.Checkpoint
+	DeliverBatch(ctx context.Context, pkg protocol.AgentPackage) (protocol.DeliveryOutcome, error)
 }
 
 type dispatchState int
@@ -115,15 +107,20 @@ type plannedEvidence struct {
 	identity    protocol.Digest
 	leafHash    []byte
 	index       uint64
+	domain      protocol.LogDomainID
 	isNew       bool
 	registerLog bool
 }
 
 type agentRoute struct {
-	mu sync.Mutex
+	mu      sync.Mutex
+	cacheMu sync.Mutex
 
-	agent      DeliveryAgent
-	checkpoint protocol.Checkpoint
+	agent       DeliveryAgent
+	id          protocol.AgentID
+	checkpoints map[protocol.LogDomainID]protocol.Checkpoint
+	nextAttempt protocol.AttemptID
+	version     uint64
 }
 
 // Manager is the resource-manager role.
@@ -137,15 +134,16 @@ type Manager struct {
 	lookup     protocol.ResourceManagerLookup
 	authorizer Authorizer
 	profile    *directkey.Manager
-	tree       *merklelog.Tree
+	trees      map[protocol.LogDomainID]*merklelog.Tree
 
-	evidenceByID         map[protocol.Digest]protocol.TypedEvidence
-	logIndexByEvidenceID map[protocol.Digest]uint64
-	deliveries           map[DeliveryID]storedDelivery
-	dispatches           map[DispatchID]storedDispatch
-	nextDeliveryID       DeliveryID
-	nextDispatchID       DispatchID
-	agents               map[string]*agentRoute
+	evidenceByID            map[protocol.Digest]protocol.TypedEvidence
+	logPositionByEvidenceID map[protocol.Digest]protocol.LogPosition
+	deliveries              map[DeliveryID]storedDelivery
+	dispatches              map[DispatchID]storedDispatch
+	nextDeliveryID          DeliveryID
+	nextDispatchID          DispatchID
+	agents                  map[string]*agentRoute
+	routes                  map[protocol.AgentID]*agentRoute
 }
 
 // Config binds an external tenant identity to an RM-local routing ID.
@@ -154,6 +152,9 @@ type Config struct {
 	TenantID string
 	Tenant   protocol.Tenant
 	Trust    protocol.TrustConfiguration
+	// Profiles resolves trusted installed RM implementations. Nil installs
+	// this PoC's direct-key profile. It never loads courier-supplied code.
+	Profiles protocol.ResourceManagerLookup
 }
 
 // New constructs a manager for one internal resource-routing tenant using
@@ -170,20 +171,24 @@ func New(config Config, authorizer Authorizer) (*Manager, error) {
 		authorizer = func(AuthorizationRequest) error { return nil }
 	}
 	manager := &Manager{
-		trust:                config.Trust.Clone(),
-		tenantID:             config.TenantID,
-		tenant:               config.Tenant,
-		authorizer:           authorizer,
-		profile:              directkey.NewManager(),
-		tree:                 merklelog.New(),
-		evidenceByID:         make(map[protocol.Digest]protocol.TypedEvidence),
-		logIndexByEvidenceID: make(map[protocol.Digest]uint64),
-		deliveries:           make(map[DeliveryID]storedDelivery),
-		dispatches:           make(map[DispatchID]storedDispatch),
-		agents:               make(map[string]*agentRoute),
+		trust:                   config.Trust.Clone(),
+		tenantID:                config.TenantID,
+		tenant:                  config.Tenant,
+		authorizer:              authorizer,
+		profile:                 directkey.NewManager(),
+		trees:                   make(map[protocol.LogDomainID]*merklelog.Tree),
+		evidenceByID:            make(map[protocol.Digest]protocol.TypedEvidence),
+		logPositionByEvidenceID: make(map[protocol.Digest]protocol.LogPosition),
+		deliveries:              make(map[DeliveryID]storedDelivery),
+		dispatches:              make(map[DispatchID]storedDispatch),
+		agents:                  make(map[string]*agentRoute),
+		routes:                  make(map[protocol.AgentID]*agentRoute),
 	}
 	manager.lookup = func(pt protocol.ProvenanceType) (protocol.ResourceManagerAPI, bool) {
 		return manager.profile, pt == manager.profile.ProvenanceType()
+	}
+	if config.Profiles != nil {
+		manager.lookup = config.Profiles
 	}
 	return manager, nil
 }
@@ -193,19 +198,7 @@ func New(config Config, authorizer Authorizer) (*Manager, error) {
 // that view on the first push. Acceptance may enqueue a dispatch for a target
 // before this route exists.
 func (m *Manager) RegisterAgent(targetID string, agent DeliveryAgent) error {
-	if targetID == "" || agent == nil {
-		return errors.New("target ID and delivery agent are required")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, exists := m.agents[targetID]; exists {
-		return fmt.Errorf("delivery agent for target %q is already registered", targetID)
-	}
-	m.agents[targetID] = &agentRoute{
-		agent:      agent,
-		checkpoint: protocol.EmptyCheckpoint(),
-	}
-	return nil
+	return m.RegisterDeliveryAgent(protocol.AgentID(targetID), []protocol.TargetID{protocol.TargetID(targetID)}, agent)
 }
 
 // AcceptDirectKeyEnrollment is the typed direct-key/v1 lifecycle API. It is
@@ -323,126 +316,22 @@ func (m *Manager) authorize(caller protocol.Principal, action, targetID string) 
 	return nil
 }
 
-func (m *Manager) commitEnrollmentLocked(evidence protocol.TypedEvidence) (DeliveryReceipt, error) {
-	transition, err := m.profile.PrepareEnrollment(evidence)
-	if err != nil {
-		return DeliveryReceipt{}, err
-	}
-	return m.commitAcceptanceLocked([]protocol.TypedEvidence{evidence}, "", &transition, false)
-}
-
-func (m *Manager) commitAcceptanceLocked(ordered []protocol.TypedEvidence, targetID string, enrollment *directkey.EnrollmentTransition, forceLog bool) (DeliveryReceipt, error) {
-	planned, err := m.planEvidenceLocked(ordered, forceLog)
-	if err != nil {
-		return DeliveryReceipt{}, err
-	}
-	newHashes := make([][]byte, 0, len(planned))
-	for _, item := range planned {
-		if item.registerLog {
-			newHashes = append(newHashes, item.leafHash)
-		}
-	}
-	if len(newHashes) > 0 {
-		pending, err := m.tree.BeginAppendHashes(newHashes)
-		if err != nil {
-			return DeliveryReceipt{}, err
-		}
-		next := pending.BaseSize()
-		for i := range planned {
-			if !planned[i].registerLog {
-				continue
-			}
-			planned[i].index = next
-			next++
-		}
-		if err := pending.Commit(); err != nil {
-			return DeliveryReceipt{}, err
-		}
-	}
-	for _, item := range planned {
-		if item.isNew {
-			m.evidenceByID[item.identity] = cloneEvidence(item.evidence)
-		}
-		if item.registerLog {
-			m.logIndexByEvidenceID[item.identity] = item.index
-		}
-	}
-	if enrollment != nil {
-		m.profile.CommitEnrollment(*enrollment)
-	}
-
-	rootID := planned[0].identity
-	supportingIDs := make([]protocol.Digest, 0, len(planned)-1)
-	for _, item := range planned[1:] {
-		supportingIDs = append(supportingIDs, item.identity)
-	}
-	m.nextDeliveryID++
-	deliveryID := m.nextDeliveryID
-	m.deliveries[deliveryID] = storedDelivery{
-		ID:         deliveryID,
-		Root:       rootID,
-		Supporting: supportingIDs,
-	}
-	targets := m.dispatchTargetsLocked(targetID)
-	dispatchIDs := make([]DispatchID, 0, len(targets))
-	for _, target := range targets {
-		m.nextDispatchID++
-		id := m.nextDispatchID
-		m.dispatches[id] = storedDispatch{
-			ID:         id,
-			DeliveryID: deliveryID,
-			TargetID:   target,
-			State:      dispatchPending,
-		}
-		dispatchIDs = append(dispatchIDs, id)
-	}
-	return DeliveryReceipt{DeliveryID: deliveryID, DispatchIDs: dispatchIDs}, nil
-}
-
-func (m *Manager) planEvidenceLocked(ordered []protocol.TypedEvidence, forceLog bool) ([]plannedEvidence, error) {
-	planned := make([]plannedEvidence, 0, len(ordered))
-	for _, evidence := range ordered {
-		identity, err := evidence.Identity()
-		if err != nil {
-			return nil, err
-		}
-		leafHash, err := protocol.LeafHash(identity)
-		if err != nil {
-			return nil, err
-		}
-		item := plannedEvidence{
-			evidence: evidence,
-			identity: identity,
-			leafHash: leafHash,
-		}
-		if existing, ok := m.evidenceByID[identity]; ok {
-			if !sameEnvelope(existing, evidence) {
-				return nil, fmt.Errorf("%w: %s", ErrEvidenceCollision, identity)
-			}
-			item.isNew = false
-		} else {
-			item.isNew = true
-		}
-		required := forceLog
-		if !required {
-			required, err = m.requiresEvidenceLog(evidence)
-			if err != nil {
-				return nil, err
-			}
-		}
-		index, logged := m.logIndexByEvidenceID[identity]
-		item.index = index
-		item.registerLog = required && !logged
-		planned = append(planned, item)
-	}
-	return planned, nil
-}
-
 func (m *Manager) dispatchTargetsLocked(targetID string) []string {
 	if targetID != "" {
 		return []string{targetID}
 	}
-	return m.registeredTargetIDsLocked()
+	// Profile lifecycle state belongs to the verifier, so one representative
+	// target correlates each agent's lifecycle dispatch without fanout duplicates.
+	var targets []string
+	seen := make(map[protocol.AgentID]struct{})
+	for _, target := range m.registeredTargetIDsLocked() {
+		id := m.agents[target].id
+		if _, exists := seen[id]; !exists {
+			seen[id] = struct{}{}
+			targets = append(targets, target)
+		}
+	}
+	return targets
 }
 
 func (m *Manager) registeredTargetIDsLocked() []string {
@@ -455,204 +344,7 @@ func (m *Manager) registeredTargetIDsLocked() []string {
 }
 
 func (m *Manager) dispatchAll(ctx context.Context, receipt DeliveryReceipt) error {
-	var first error
-	for _, id := range receipt.DispatchIDs {
-		if err := m.Dispatch(ctx, id); err != nil && first == nil {
-			first = err
-		}
-	}
-	return first
-}
-
-func (m *Manager) pushDispatch(ctx context.Context, id DispatchID) error {
-	m.mu.Lock()
-	storedDispatch, ok := m.dispatches[id]
-	if !ok {
-		m.mu.Unlock()
-		return ErrUnknownDispatch
-	}
-	if storedDispatch.State == dispatchAcknowledged {
-		m.mu.Unlock()
-		return nil
-	}
-	stored, ok := m.deliveries[storedDispatch.DeliveryID]
-	if !ok {
-		m.mu.Unlock()
-		return errUnknownDelivery
-	}
-	route, ok := m.agents[storedDispatch.TargetID]
-	m.mu.Unlock()
-	if !ok {
-		return fmt.Errorf("%w for target %q", ErrAgentUnavailable, storedDispatch.TargetID)
-	}
-	return m.pushToRoute(ctx, route, id, stored)
-}
-
-func (m *Manager) pushToRoute(ctx context.Context, route *agentRoute, dispatchID DispatchID, stored storedDelivery) error {
-	// The target delivery contract permits only one in-flight delivery per
-	// fulfillment. Serializing this POC's target route also ensures checkpoint
-	// construction and acknowledgement recording cannot race one another.
-	route.mu.Lock()
-	defer route.mu.Unlock()
-	for {
-		m.mu.Lock()
-		current, ok := m.dispatches[dispatchID]
-		if !ok {
-			m.mu.Unlock()
-			return ErrUnknownDispatch
-		}
-		if current.State == dispatchAcknowledged {
-			m.mu.Unlock()
-			return nil
-		}
-		update, err := m.evidenceLogUpdateLocked(route.checkpoint)
-		if err != nil {
-			m.mu.Unlock()
-			return fmt.Errorf("construct proof from acknowledged agent checkpoint: %w", err)
-		}
-		pkg, err := m.deliveryPackageLocked(ctx, update, stored)
-		m.mu.Unlock()
-		if err != nil {
-			return err
-		}
-		if err := route.agent.Deliver(pkg); err != nil {
-			var stale staleCheckpointError
-			if !errors.As(err, &stale) {
-				return err
-			}
-			latest := stale.LatestCheckpoint()
-			if latest.Size <= route.checkpoint.Size {
-				return err
-			}
-			if err := m.validateAgentCheckpoint(latest); err != nil {
-				return fmt.Errorf("agent reported an invalid newer checkpoint: %w", err)
-			}
-			route.checkpoint = latest
-			continue
-		}
-
-		// A successful call is the acknowledgement. The manager records exactly
-		// the checkpoint whose consistency and inclusion proofs were delivered.
-		if pkg.EvidenceLog != nil {
-			route.checkpoint = pkg.EvidenceLog.Checkpoint
-		}
-		m.mu.Lock()
-		current = m.dispatches[dispatchID]
-		current.State = dispatchAcknowledged
-		m.dispatches[dispatchID] = current
-		m.mu.Unlock()
-		return nil
-	}
-}
-
-func (m *Manager) deliveryPackageLocked(ctx context.Context, update protocol.EvidenceLogUpdate, stored storedDelivery) (DeliveryPackage, error) {
-	root, err := m.assembleItemLocked(ctx, stored.Root)
-	if err != nil {
-		return DeliveryPackage{}, err
-	}
-	out := make([]protocol.Item, 0, len(stored.Supporting))
-	for _, id := range stored.Supporting {
-		item, err := m.assembleItemLocked(ctx, id)
-		if err != nil {
-			return DeliveryPackage{}, err
-		}
-		out = append(out, item)
-	}
-	pkg := DeliveryPackage{Root: root, Supporting: out}
-	logged := root.EvidenceLog != nil
-	for _, item := range out {
-		logged = logged || item.EvidenceLog != nil
-	}
-	if logged {
-		updateCopy := update
-		pkg.EvidenceLog = &updateCopy
-	}
-	return pkg, nil
-}
-
-func (m *Manager) assembleItemLocked(ctx context.Context, id protocol.Digest) (protocol.Item, error) {
-	evidence, err := m.lookupEvidenceLocked(id)
-	if err != nil {
-		return protocol.Item{}, err
-	}
-	stmt, err := m.assembleStatement(ctx, evidence)
-	if err != nil {
-		return protocol.Item{}, err
-	}
-	inclusion, err := m.evidenceLogInclusionLocked(id)
-	if err != nil {
-		return protocol.Item{}, err
-	}
-	return protocol.Item{
-		SignedStatement: stmt,
-		EvidenceLog:     inclusion,
-	}, nil
-}
-
-func (m *Manager) evidenceLogUpdateLocked(from protocol.Checkpoint) (protocol.EvidenceLogUpdate, error) {
-	if from.Size > m.tree.Size() {
-		return protocol.EvidenceLogUpdate{}, fmt.Errorf("checkpoint size %d is beyond log size %d", from.Size, m.tree.Size())
-	}
-	wantPrevious, err := m.checkpointAtLocked(from.Size)
-	if err != nil {
-		return protocol.EvidenceLogUpdate{}, err
-	}
-	if from != wantPrevious {
-		return protocol.EvidenceLogUpdate{}, errors.New("checkpoint is not on the retained evidence-log branch")
-	}
-	current, err := m.checkpointAtLocked(m.tree.Size())
-	if err != nil {
-		return protocol.EvidenceLogUpdate{}, err
-	}
-	consistency, err := m.tree.ConsistencyProof(from.Size, current.Size)
-	if err != nil {
-		return protocol.EvidenceLogUpdate{}, fmt.Errorf("construct evidence-log consistency proof: %w", err)
-	}
-	return protocol.EvidenceLogUpdate{
-		From:             from,
-		Checkpoint:       current,
-		ConsistencyProof: protocol.EncodeProof(consistency),
-	}, nil
-}
-
-func (m *Manager) evidenceLogInclusionLocked(identity protocol.Digest) (*protocol.EvidenceLogInclusion, error) {
-	index, ok := m.logIndexByEvidenceID[identity]
-	if !ok {
-		return nil, nil
-	}
-	size := m.tree.Size()
-	if index >= size {
-		return nil, fmt.Errorf("evidence-log index %d is beyond size %d", index, size)
-	}
-	inclusion, err := m.tree.InclusionProof(index, size)
-	if err != nil {
-		return nil, fmt.Errorf("construct inclusion proof for index %d: %w", index, err)
-	}
-	return &protocol.EvidenceLogInclusion{
-		Index:          index,
-		InclusionProof: protocol.EncodeProof(inclusion),
-	}, nil
-}
-
-func (m *Manager) validateAgentCheckpoint(checkpoint protocol.Checkpoint) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	want, err := m.checkpointAtLocked(checkpoint.Size)
-	if err != nil {
-		return err
-	}
-	if checkpoint != want {
-		return errors.New("checkpoint is not on the retained evidence-log branch")
-	}
-	return nil
-}
-
-func (m *Manager) checkpointAtLocked(size uint64) (protocol.Checkpoint, error) {
-	root, err := m.tree.RootAt(size)
-	if err != nil {
-		return protocol.Checkpoint{}, err
-	}
-	return protocol.NewCheckpoint(size, root)
+	return m.DispatchMany(ctx, receipt.DispatchIDs, 25)
 }
 
 func (m *Manager) lookupEvidenceLocked(id protocol.Digest) (protocol.TypedEvidence, error) {
@@ -663,11 +355,16 @@ func (m *Manager) lookupEvidenceLocked(id protocol.Digest) (protocol.TypedEviden
 	return evidence, nil
 }
 
-// EvidenceLogSize is the number of accepted evidence-log leaves.
+// EvidenceLogSize is an aggregate leaf-count metric across source logs. It is
+// not an ordering coordinate; use EvidenceLogPosition for a scoped position.
 func (m *Manager) EvidenceLogSize() uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.tree.Size()
+	var total uint64
+	for _, tree := range m.trees {
+		total += tree.Size()
+	}
+	return total
 }
 
 // EvidenceLogIndex is the canonical evidence-log position assigned when the
@@ -676,8 +373,8 @@ func (m *Manager) EvidenceLogSize() uint64 {
 func (m *Manager) EvidenceLogIndex(identity protocol.Digest) (uint64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	index, ok := m.logIndexByEvidenceID[identity]
-	return index, ok
+	position, ok := m.logPositionByEvidenceID[identity]
+	return position.Index, ok
 }
 
 // Evidence returns a stored item by identity.
@@ -715,9 +412,17 @@ func (m *Manager) AgentCheckpoint(targetID string) (protocol.Checkpoint, bool) {
 	if !ok {
 		return protocol.Checkpoint{}, false
 	}
-	route.mu.Lock()
-	defer route.mu.Unlock()
-	return route.checkpoint, true
+	route.cacheMu.Lock()
+	defer route.cacheMu.Unlock()
+	domain, err := m.sourceLog(m.tenant)
+	if err != nil {
+		return protocol.Checkpoint{}, false
+	}
+	checkpoint, exists := route.checkpoints[domain]
+	if !exists {
+		checkpoint = protocol.EmptyCheckpoint()
+	}
+	return checkpoint, true
 }
 
 // Compromised returns an explicit attack harness.
@@ -810,25 +515,6 @@ func (m *Manager) requiresEvidenceLog(evidence protocol.TypedEvidence) (bool, er
 		return false, fmt.Errorf("%w: policy admits no profile for %s", protocol.ErrNoSuccessfulProfile, evidence.ProvenanceType)
 	}
 	return policy.RequireEvidenceLog || courier.RequiresEvidenceLog(), nil
-}
-
-func (m *Manager) assemble(ctx context.Context, evidence protocol.TypedEvidence) (protocol.SupportMaterial, error) {
-	courier, err := m.courier(evidence.ProvenanceType)
-	if err != nil {
-		return protocol.SupportMaterial{}, err
-	}
-	return courier.AssembleSupportMaterial(ctx, cloneEvidence(evidence))
-}
-
-func (m *Manager) assembleStatement(ctx context.Context, evidence protocol.TypedEvidence) (protocol.SignedStatement, error) {
-	support, err := m.assemble(ctx, evidence)
-	if err != nil {
-		return protocol.SignedStatement{}, err
-	}
-	return protocol.SignedStatement{
-		Evidence: evidence,
-		Support:  cloneSupport(support),
-	}, nil
 }
 
 func prependRoot(root protocol.TypedEvidence, supporting []protocol.TypedEvidence) ([]protocol.TypedEvidence, error) {
