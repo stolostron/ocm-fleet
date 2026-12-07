@@ -113,33 +113,38 @@ ranges over aliases, assigns `target, found = name, true` on a successful
 lookup, and checks `found` before returning `target`. The loop may run zero
 times. The local guard establishes exactly the fact the return needs.
 
-A copied struct from a map lookup retains the ownership of the references it
-contains. A fresh outer slice can carry a protected reference in one slot and
-independent storage in another. Track their owners through local assignments
-and branch joins. Stores through a caller's slice are checked against the
-backing storage reached at the store, including after naming a field, slicing,
-or rebinding. A branch that selects fresh backing makes an exposure through the
-joined descriptor possible.
+A copied struct retains the ownership of each reference-bearing field, whether
+it came from a map lookup, a slice slot, or a range value. A fresh outer slice
+can carry protected and independent references in different slots or fields.
+A field replacement updates just that field in the backing slot. Stores
+through a caller's slice are checked against the backing reached at the store,
+including after naming a field, slicing, or rebinding. A branch that selects
+fresh backing makes the exposure possible, including a store through a
+reference in one of its elements.
 
 A range or spread reads elements up to the view's length. A copy also respects
 the destination's length, and a slice-to-array conversion reads the converted
 prefix. A descriptor handed off to a caller exposes slots up to capacity.
-Copying into fresh outer storage retains the references carried by the
-source elements. The analyzer records these references over ranges, including
-when a protected source has an unknown length. A definite copy or clear
-replaces the covered bindings. A write to a possibly covered slot preserves
-both outcomes. A fixed upper bound limits the read even when the lower bound
-varies.
+Copying into fresh outer storage with `copy`, `slices.Clone`, or an assignment
+in a loop retains the references carried by the source elements. When either
+operand of `copy` can be empty, a transfer into caller storage is possible.
+A definite copy or clear replaces the covered bindings. A write to a possibly
+covered slot preserves both outcomes. A fixed upper bound limits the read even
+when the lower bound varies.
 
-A named view retains its known length. A slice recovered from a caller's
-interface value retains the caller's backing. Calls that copy or clear slots
-apply their effects as the expression is evaluated, including in comparisons
-and before the next call on the right side of a parallel assignment.
+A named view retains its known length. A type assertion or type switch on a
+caller interface retains the backing of the recovered slice. Calls that copy
+or clear slots apply their effects as the expression is evaluated, including
+in comparisons and before the next call on the right side of a parallel
+assignment. Exact overlap for dynamic offsets, compound `select` and `switch`
+operand effects, and `unsafe` operations are outside this proof.
 
 A sequential loop can establish a whole row with either a row assignment or
-individual writes to its required fields. For a bounded collection with
-partial field writes, the diagnostic follows the field whose initialization
-remains unproven.
+individual writes to its required fields. Straight-line per-index replacements
+in a range or counted loop update the fields of every slot in a stable view
+with proven coverage. A loop that may skip replacements retains possible
+references. For a bounded collection with partial field writes, the diagnostic
+follows the field whose initialization remains unproven.
 
 A deferred closure body still receives checks for visible protected writes.
 A captured descriptor rebound after registration can reach different storage
@@ -989,12 +994,14 @@ unfilled slots past the original length, up to that high bound.
 A slice-to-array pointer exposes the converted prefix. An array value records
 the elements at the copy, including when a later write changes the original
 slice. A copy whose source length varies replaces earlier values only in the
-prefix written by every feasible source. A destination sized from an incoming
-slice field is fully filled by a copy from the same field when its descriptor
-stays unchanged. This covers direct branch joins and
-summarized slice allocations. A shifted copy with unresolved offset can
-contribute a possible zero from the reachable source range. A field written by
-a copy or by append into spare capacity is traced to its source at the write.
+prefix written by every feasible source, including direct branch joins and
+summarized slice allocations. A destination sized from an incoming slice
+field is fully filled by a copy from the same field when its descriptor stays
+unchanged. Saving the descriptor before a field rebind retains the old backing,
+including writes through other views of that backing. A shifted copy with
+unresolved offset can contribute a possible zero from the reachable source
+range. A field written by a copy or by append into spare capacity is traced
+to its source at the write.
 A dynamic append bound can leave spare capacity and possibly overwrite the
 original slice.
 A full slice with equal high and maximum bounds leaves no spare capacity.

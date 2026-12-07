@@ -32,6 +32,11 @@ type collectionView struct {
 	value        ssa.Value
 }
 
+type incomingSliceField struct {
+	parameter *ssa.Parameter
+	path      string
+}
+
 func (view collectionView) size() int64 {
 	if view.end < 0 {
 		return -1
@@ -638,8 +643,10 @@ func (c *zeroChecker) parameterFieldStorage(value *ssa.Field) (address, bool) {
 	return address{}, false
 }
 
-// A pointer parameter's field has the incoming descriptor until a write can
-// reach the header. SSA can also keep a by-value parameter in a local slot.
+// Unchanged reads of a pointer parameter's field share the incoming backing.
+// Use the loaded slice as the storage root so rewriting the field cannot
+// replace the backing of an earlier read. SSA can also keep a by-value
+// parameter in a local slot.
 func (c *zeroChecker) loadedParameterField(load *ssa.UnOp, location address) (address, bool) {
 	if len(location.path) == 0 {
 		return address{}, false
@@ -648,7 +655,15 @@ func (c *zeroChecker) loadedParameterField(load *ssa.UnOp, location address) (ad
 	if parameter, incoming := location.root.(*ssa.Parameter); incoming && parameter.Parent() == load.Parent() {
 		start := flowPoint{block: load.Parent().Blocks[0]}
 		if c.storageUnchanged(location, start, end, make(map[*ssa.BasicBlock]bool)) && !c.work.exhausted() {
-			return location, true
+			key := incomingSliceField{parameter, pathKey(location.path)}
+			if first := c.incomingSlices[key]; first != nil {
+				return address{root: first}, true
+			}
+			if c.incomingSlices == nil {
+				c.incomingSlices = make(map[incomingSliceField]ssa.Value)
+			}
+			c.incomingSlices[key] = load
+			return address{root: load}, true
 		}
 		return address{}, false
 	}
@@ -739,7 +754,7 @@ func (c *zeroChecker) collectionAtProblem(view collectionView, point, use flowPo
 			return c.collectionBudgetProblem(view, covered, context.use)
 		}
 		instruction := point.block.Instrs[index]
-		if allocation, ok := instruction.(ssa.Value); ok && allocation == view.storage.root {
+		if allocation, ok := instruction.(ssa.Value); ok && allocation == view.storage.root && !borrowedRoot(allocation) {
 			if call, ok := allocation.(*ssa.Call); ok {
 				if effect, known := c.appendEffect(&call.Call, context); known && effect.backing == appendAllocates {
 					prefix, appended := effect.before, effect.added

@@ -8,30 +8,118 @@ import (
 	"slices"
 )
 
-// A slot records the references retained by its element. Consecutive slots
-// with the same binding share a range, so a copy from a protected slice of
-// unknown length can retain evidence without enumerating the allocation.
-type sliceSlotBinding struct {
-	owner    ownership
-	borrowed storageReach
-}
-
+// Consecutive slots with the same element binding share a range, including
+// when a protected slice of unknown length supplies the elements.
 type sliceSlotRange struct {
 	start, end int64 // An unknown end leaves the range open.
-	binding    sliceSlotBinding
+	binding    storageBinding
 }
 
-func (c *checker) sliceElementBinding(value ast.Expr, ancestors []ast.Node) sliceSlotBinding {
-	owner := c.storageBindingOwner(value, ancestors)
-	if owner.policy == nil {
-		switch shape := operandUnderlying(c.pass.TypesInfo.TypeOf(value)); shape.(type) {
-		case *types.Struct, *types.Array:
-			if copy := c.copiedStorageSource(value, shape, ancestors); copy != nil {
-				owner = c.copiedStorageOwner(copy, nil)
-			}
+func (c *checker) projectedMember(value ast.Expr) (storageBinding, bool) {
+	if binding, found := c.projectedCopiedMember(value); found {
+		return binding, true
+	}
+	binding, slot, _ := c.projectedSliceMember(value, nil)
+	return binding, slot != nil
+}
+
+func (c *checker) projectedSliceMember(value ast.Expr, ancestors []ast.Node) (storageBinding, *ast.IndexExpr, ownership) {
+	slot, path := c.sliceMemberPath(value)
+	if slot == nil {
+		return storageBinding{}, nil, ownership{}
+	}
+	slice, owner := c.repackedSource(slot.X, ancestors)
+	if slice == nil {
+		return storageBinding{}, nil, ownership{}
+	}
+	read := sliceRead{count: unknownSliceBound}
+	if offset, fixed := c.fixedStorageIndex(slot); fixed {
+		read.offset, read.count = offset, 1
+	}
+	var fallback storageBinding
+	if slice.missing {
+		// The untracked alternative can be caller backing, even if every
+		// tracked slot holds an independent value.
+		fallback = defaultSliceElement(c.pass.TypesInfo.TypeOf(value), storageBinding{owner: owner, borrowed: c.borrowedStorage(slot.X)})
+	}
+	return c.sliceMemberAcrossViews(slice, read, path, fallback, ancestors), slot, owner
+}
+
+func (c *checker) sliceMemberPath(value ast.Expr) (*ast.IndexExpr, []int64) {
+	base, path := c.copiedMemberPath(value)
+	if slot, ok := c.withoutStorageWrappers(base).(*ast.IndexExpr); ok {
+		if _, slice := operandUnderlying(c.pass.TypesInfo.TypeOf(slot.X)).(*types.Slice); slice {
+			return slot, path
 		}
 	}
-	return sliceSlotBinding{owner: owner, borrowed: c.borrowedStorage(value)}
+	return nil, nil
+}
+
+func (c *checker) sliceMemberAcrossViews(slice *repackedSlice, read sliceRead, path []int64, fallback storageBinding, ancestors []ast.Node) storageBinding {
+	selected := fallback
+	for index, view := range slice.views {
+		binding := c.sliceMemberInView(view, read, path, ancestors)
+		if index == 0 && !slice.missing {
+			selected = binding
+		} else {
+			selected = c.mergeStorageBinding(selected, binding, ancestors, nil)
+		}
+	}
+	return selected
+}
+
+func (c *checker) rangeSliceElement(expression ast.Expr, element types.Type, ancestors []ast.Node) storageBinding {
+	if c.emptyTransferOperand(expression) {
+		return storageBinding{}
+	}
+	slice, owner := c.repackedSource(expression, ancestors)
+	if slice == nil {
+		return storageBinding{owner: c.storageBindingOwner(expression, ancestors), borrowed: c.borrowedStorage(expression)}
+	}
+	fallback := defaultSliceElement(element, storageBinding{owner: owner, borrowed: c.borrowedStorage(expression)})
+	return c.sliceMemberAcrossViews(slice, sliceRead{count: unknownSliceBound}, nil, fallback, ancestors)
+}
+
+func defaultSliceElement(element types.Type, binding storageBinding) storageBinding {
+	switch shape := operandUnderlying(element); shape.(type) {
+	case *types.Struct, *types.Array:
+		return storageBinding{copied: copiedStorageWithDefault(shape, binding)}
+	default:
+		return binding
+	}
+}
+
+func (c *checker) sliceMemberInView(view storageSliceView, read sliceRead, path []int64, ancestors []ast.Node) storageBinding {
+	start, end := view.readBounds(read)
+	var result storageBinding
+	found, gap := false, false
+	next := start
+	for _, span := range view.slots {
+		if !rangesOverlap(start, end, span.start, span.end) {
+			continue
+		}
+		gap = gap || span.start > next
+		next = minEnd(end, span.end)
+		member := bindingAtPath(span.binding, path)
+		if found {
+			result = c.mergeStorageBinding(result, member, ancestors, nil)
+		} else {
+			result, found = member, true
+		}
+	}
+	if gap || next != end {
+		result = c.mergeStorageBinding(result, storageBinding{}, ancestors, nil)
+	}
+	return result
+}
+
+func (c *checker) sliceElementBinding(value ast.Expr, ancestors []ast.Node) storageBinding {
+	switch shape := operandUnderlying(c.pass.TypesInfo.TypeOf(value)); shape.(type) {
+	case *types.Struct, *types.Array:
+		return storageBinding{copied: c.copiedStorageSource(value, shape, ancestors)}
+	default:
+		return storageBinding{owner: c.storageBindingOwner(value, ancestors), borrowed: c.borrowedStorage(value)}
+	}
 }
 
 func (c *checker) joinSliceSlots(first, second []sliceSlotRange, ancestors []ast.Node) []sliceSlotRange {
@@ -42,20 +130,13 @@ func (c *checker) joinSliceSlots(first, second []sliceSlotRange, ancestors []ast
 	bounds = sliceSlotBoundaries(bounds, second, 0)
 	var joined []sliceSlotRange
 	for start, end := range sliceIntervals(bounds) {
-		binding := c.joinSliceSlot(sliceSlotAt(first, start), sliceSlotAt(second, start), ancestors)
+		binding := c.mergeStorageBinding(sliceSlotAt(first, start), sliceSlotAt(second, start), ancestors, nil)
 		joined = appendSliceSlots(joined, start, end, binding)
 	}
 	return joined
 }
 
-func (c *checker) joinSliceSlot(first, second sliceSlotBinding, ancestors []ast.Node) sliceSlotBinding {
-	return sliceSlotBinding{
-		owner:    c.joinOwnership(first.owner, second.owner, ancestors),
-		borrowed: joinStorageReach(first.borrowed, second.borrowed),
-	}
-}
-
-func sliceSlotAt(slots []sliceSlotRange, index int64) sliceSlotBinding {
+func sliceSlotAt(slots []sliceSlotRange, index int64) storageBinding {
 	position, exact := slices.BinarySearchFunc(slots, index, func(span sliceSlotRange, index int64) int {
 		return cmp.Compare(span.start, index)
 	})
@@ -68,7 +149,7 @@ func sliceSlotAt(slots []sliceSlotRange, index int64) sliceSlotBinding {
 			return span.binding
 		}
 	}
-	return sliceSlotBinding{}
+	return storageBinding{}
 }
 
 func sliceSlotBoundaries(points []int64, slots []sliceSlotRange, shift int64) []int64 {
@@ -81,8 +162,8 @@ func sliceSlotBoundaries(points []int64, slots []sliceSlotRange, shift int64) []
 	return points
 }
 
-func appendSliceSlots(slots []sliceSlotRange, start, end int64, binding sliceSlotBinding) []sliceSlotRange {
-	if binding == (sliceSlotBinding{}) {
+func appendSliceSlots(slots []sliceSlotRange, start, end int64, binding storageBinding) []sliceSlotRange {
+	if binding == (storageBinding{}) {
 		return slots
 	}
 	if last := len(slots) - 1; last >= 0 && slots[last].end == start && slots[last].binding == binding {

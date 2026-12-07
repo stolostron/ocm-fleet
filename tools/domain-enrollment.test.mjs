@@ -162,66 +162,73 @@ test("enrolled server functions detect shared labels and an unchecked alias resu
   }
 });
 
-test("enrolled manifest methods retain ownership through shallow copies", async (t) => {
+test("enrolled manifest methods preserve only shared Raw ownership", async (t) => {
   const { root, server, config } = await temporaryEnrollment(t);
-  const delivery = {
-    path: "internal/domain/delivery.go",
-    name: "(d *Delivery) Manifests",
-  };
-  const strategy = {
-    path: "internal/domain/inline_manifest.go",
-    name: "(s *InlineManifestStrategy) Generate",
-  };
-  const deliveryPath = join(server, delivery.path);
-  const strategyPath = join(server, strategy.path);
-  const deliverySource = await readFile(deliveryPath, "utf8");
-  const strategySource = await readFile(strategyPath, "utf8");
+  const deliveryPath = "internal/domain/delivery.go";
+  const strategyPath = "internal/domain/inline_manifest.go";
+  const methods = [
+    { name: "Manifests", fill: "copy", shared: true },
+    { name: "ManifestsDeepCopy", fill: "copy", shared: false },
+    { name: "ManifestsLoop", fill: "loop", shared: true },
+    { name: "ManifestsDeepLoop", fill: "loop", shared: false },
+  ];
+  const strategies = [
+    { name: "Generate", shared: true },
+    { name: "GenerateDeepCopy", shared: false },
+  ];
+
   const accessor =
     "func (d *Delivery) Manifests() []Manifest { return d.manifests }";
-  const generateCopy = "\tcopy(result, s.Manifests)";
+  const deliverySource = await readFile(join(server, deliveryPath), "utf8");
   assert.ok(deliverySource.includes(accessor));
-  assert.ok(strategySource.includes(generateCopy));
-
-  const runtimeTest = join(
-    server,
-    "internal/domain/enrolled_manifest_copy_test.go",
-  );
-  for (const shared of [false, true]) {
-    const copy = (destination, source) =>
-      shared
-        ? `\tcopy(${destination}, ${source})`
-        : `\tfor index, manifest := range ${source} {
-		manifest.Raw = append([]byte(nil), manifest.Raw...)
-		${destination}[index] = manifest
-	}`;
-    await writeFile(
-      deliveryPath,
-      deliverySource.replace(
-        accessor,
-        `func (d *Delivery) Manifests() []Manifest {
+  await writeFile(
+    join(server, deliveryPath),
+    deliverySource.replace(
+      accessor,
+      methods
+        .map(
+          ({ name, fill, shared }) => `func (d *Delivery) ${name}() []Manifest {
 	out := make([]Manifest, len(d.manifests))
-${copy("out", "d.manifests")}
+${manifestFill("out", "d.manifests", fill, shared)}
 	return out
 }`,
-      ),
-    );
-    await writeFile(
-      strategyPath,
-      strategySource
-        .replace(
-          "type InlineManifestStrategy struct",
-          "//\n//domain:constructors NewInlineManifestStrategy\ntype InlineManifestStrategy struct",
         )
-        .replace(generateCopy, copy("result", "s.Manifests")) +
-        `
+        .join("\n\n"),
+    ),
+  );
+
+  const strategySource = await readFile(join(server, strategyPath), "utf8");
+  const generate = functionSource(
+    strategySource,
+    "(s *InlineManifestStrategy) Generate",
+  );
+  const generateBody = strategySource.slice(generate.start, generate.end);
+  const generateCopy = "\tcopy(result, s.Manifests)";
+  assert.ok(generateBody.includes(generateCopy));
+  await writeFile(
+    join(server, strategyPath),
+    strategySource.replace(
+      "type InlineManifestStrategy struct",
+      "//\n//domain:constructors NewInlineManifestStrategy\ntype InlineManifestStrategy struct",
+    ) +
+      generateBody
+        .replace(") Generate(", ") GenerateDeepCopy(")
+        .replace(
+          generateCopy,
+          manifestFill("result", "s.Manifests", "copy", false),
+        ) +
+      `
+}
+
 func NewInlineManifestStrategy(manifests []Manifest) *InlineManifestStrategy {
 	return &InlineManifestStrategy{Manifests: manifests}
 }
 `,
-    );
-    await writeFile(
-      runtimeTest,
-      `package domain
+  );
+
+  await writeFile(
+    join(server, "internal/domain/enrolled_manifest_copy_test.go"),
+    `package domain
 
 import (
 	"context"
@@ -231,65 +238,117 @@ import (
 
 func TestEnrolledManifestCopy(t *testing.T) {
 	makeManifests := func() []Manifest {
-		return []Manifest{{ManifestType: "test.manifest", Raw: []byte("\\\"abc\\\"")}}
+		return []Manifest{
+			{ManifestType: "test.manifest", Raw: []byte{'"', 'a', '"'}},
+			{ManifestType: "test.manifest", Raw: []byte{'"', 'b', '"'}},
+		}
 	}
-	t.Run("Delivery", func(t *testing.T) {
-		delivery := NewDelivery("delivery", "fulfillment", "target", makeManifests(), 1, time.Unix(0, 0))
-		delivery.Manifests()[0].Raw[1] = 'x'
-		if got := delivery.manifests[0].Raw[1] == 'x'; got != ${shared} {
-			t.Errorf("returned bytes share delivery storage = %t", got)
+	check := func(t *testing.T, original, result []Manifest, shared bool) {
+		t.Helper()
+		if len(result) != len(original) {
+			t.Fatalf("copied %d of %d manifests", len(result), len(original))
 		}
-	})
-	t.Run("InlineManifestStrategy", func(t *testing.T) {
-		strategy := NewInlineManifestStrategy(makeManifests())
-		result, err := strategy.Generate(context.Background(), GenerateContext{})
-		if err != nil {
-			t.Fatal(err)
+		for i := range result {
+			result[i].Raw[1] = 'x'
+			if got := original[i].Raw[1] == 'x'; got != shared {
+				t.Errorf("manifest %d shares Raw = %t, want %t", i, got, shared)
+			}
 		}
-		result[0].Raw[1] = 'x'
-		if got := strategy.Manifests[0].Raw[1] == 'x'; got != ${shared} {
-			t.Errorf("returned bytes share strategy storage = %t", got)
-		}
-	})
+	}
+	for _, tc := range []struct {
+		name string
+		method func(*Delivery) []Manifest
+		shared bool
+	}{
+${methods.map(({ name, shared }) => `		{"${name}", (*Delivery).${name}, ${shared}},`).join("\n")}
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := NewDelivery("delivery", "fulfillment", "target", makeManifests(), 1, time.Unix(0, 0))
+			check(t, d.manifests, tc.method(&d), tc.shared)
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		method func(*InlineManifestStrategy, context.Context, GenerateContext) ([]Manifest, error)
+		shared bool
+	}{
+${strategies.map(({ name, shared }) => `		{"${name}", (*InlineManifestStrategy).${name}, ${shared}},`).join("\n")}
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewInlineManifestStrategy(makeManifests())
+			result, err := tc.method(s, context.Background(), GenerateContext{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, s.Manifests, result, tc.shared)
+		})
+	}
 }
 `,
-    );
-    const packages = ["./internal/domain"];
-    await promisify(execFile)(
-      "go",
-      ["test", "-count=1", "-run=^TestEnrolledManifestCopy$", ...packages],
-      { cwd: server, env: { ...process.env, GOWORK: "off" } },
-    );
-    const issues = await lintEnrollment(
-      root,
-      server,
-      config,
-      shared ? "shallow-manifests" : "detached-manifests",
-      packages,
-    );
-    for (const [method, type, value] of [
-      [delivery, "Delivery", "out"],
-      [strategy, "InlineManifestStrategy", "result"],
-    ]) {
-      assert.deepEqual(
-        await functionFindings(server, method, issues),
-        shared
-          ? [
-              {
-                Rule: "domainconstruct.mutable-exposure",
-                Certainty: "possible",
-                Operation: "return",
-                Type: domainPackage + "." + type,
-                Value: value,
-                Path: "",
-              },
-            ]
-          : [],
-        method.name,
-      );
+  );
+
+  const packages = ["./internal/domain"];
+  await promisify(execFile)(
+    "go",
+    ["test", "-count=1", "-run=^TestEnrolledManifestCopy$", ...packages],
+    { cwd: server, env: { ...process.env, GOWORK: "off" } },
+  );
+  const issues = await lintEnrollment(
+    root,
+    server,
+    config,
+    "manifest-copies",
+    packages,
+  );
+  for (const [path, receiver, type, value, cases] of [
+    [deliveryPath, "d *Delivery", "Delivery", "out", methods],
+    [
+      strategyPath,
+      "s *InlineManifestStrategy",
+      "InlineManifestStrategy",
+      "result",
+      strategies,
+    ],
+  ]) {
+    for (const { name, shared } of cases) {
+      const method = { path, name: `(${receiver}) ${name}` };
+      await t.test(method.name, async () => {
+        assert.deepEqual(
+          await functionFindings(server, method, issues),
+          shared
+            ? [
+                {
+                  Rule: "domainconstruct.mutable-exposure",
+                  Certainty: "possible",
+                  Operation: "return",
+                  Type: domainPackage + "." + type,
+                  Value: value,
+                  Path: "",
+                },
+              ]
+            : [],
+        );
+      });
     }
   }
 });
+
+function manifestFill(destination, source, fill, shared) {
+  if (fill === "loop") {
+    const clone = shared
+      ? ""
+      : "\t\tmanifest.Raw = append([]byte(nil), manifest.Raw...)\n";
+    return `	for index, manifest := range ${source} {
+${clone}		${destination}[index] = manifest
+	}`;
+  }
+  const copy = `	copy(${destination}, ${source})`;
+  if (shared) return copy;
+  return `${copy}
+	for index := range ${destination} {
+		${destination}[index].Raw = append([]byte(nil), ${destination}[index].Raw...)
+	}`;
+}
 
 async function temporaryEnrollment(t) {
   const root = await mkdtemp(join(tmpdir(), "fleet-domain-enrollment-"));

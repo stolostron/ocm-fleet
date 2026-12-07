@@ -13,17 +13,17 @@ func TestSliceViewCutoffPreservesOnlyVisibleEvidence(t *testing.T) {
 		for index := range views {
 			views[index].storageSliceSpan = storageSliceSpan{origin: &ast.CompositeLit{}, end: 1, limit: 1}
 			if evidence.policy != nil {
-				views[index].slots = []sliceSlotRange{{start: 0, end: 1, binding: sliceSlotBinding{owner: evidence}}}
+				views[index].slots = []sliceSlotRange{{start: 0, end: 1, binding: storageBinding{owner: evidence}}}
 			}
 		}
 		return &repackedSlice{views: views}
 	}
 	known := makeViews(maxLocalSliceViews, owner)
 	clean := makeViews(maxLocalSliceViews, ownership{})
-	if got := c.repackedAccessOwner(c.joinSliceViews(known, clean, nil), nil, nil); got.policy != owner.policy || !got.possible {
+	if got := c.repackedAccessOwner(c.joinSliceViews(known, clean, nil), nil); got.policy != owner.policy || !got.possible {
 		t.Errorf("untracked alternative left certainty at %+v", got)
 	}
-	if got := c.repackedAccessOwner(c.joinSliceViews(clean, known, nil), nil, nil); got.policy != nil {
+	if got := c.repackedAccessOwner(c.joinSliceViews(clean, known, nil), nil); got.policy != nil {
 		t.Errorf("cutoff supplied ownership evidence %+v", got)
 	}
 }

@@ -32,9 +32,10 @@ type storageSliceView struct {
 }
 
 type storageSliceSpan struct {
-	origin          ast.Expr
-	low, end, limit int64
-	dynamicLow      bool // low is the earliest possible beginning.
+	origin             ast.Expr
+	low, end, limit    int64
+	dynamicLow         bool // low is the earliest possible beginning.
+	endsAtBackingLimit bool // An unknown length reaches the original allocation's end.
 }
 
 type sliceLengthFact struct {
@@ -49,7 +50,7 @@ func (c *checker) repackedSource(value ast.Expr, ancestors []ast.Node) (*repacke
 		binding := c.storageAliases[variable]
 		return binding.repacked, binding.owner
 	case *ast.SelectorExpr, *ast.IndexExpr:
-		if binding, found := c.projectedCopiedMember(value); found {
+		if binding, found := c.projectedMember(value); found {
 			return binding.repacked, binding.owner
 		}
 	case *ast.StarExpr:
@@ -95,7 +96,7 @@ func (c *checker) repackedAllocation(expression ast.Expr, ancestors []ast.Node) 
 				index, _ = constant.Int64Val(c.pass.TypesInfo.Types[pair.Key].Value)
 				element = pair.Value
 			}
-			if binding := c.sliceElementBinding(element, ancestors); binding != (sliceSlotBinding{}) {
+			if binding := c.sliceElementBinding(element, ancestors); binding != (storageBinding{}) {
 				view.slots = append(view.slots, sliceSlotRange{index, index + 1, binding})
 			}
 			index++
@@ -106,12 +107,20 @@ func (c *checker) repackedAllocation(expression ast.Expr, ancestors []ast.Node) 
 		})
 		view.limit = view.end
 	case *ast.CallExpr:
+		if source := c.sliceCloneOperand(value); source != nil {
+			view.limit = unknownSliceBound // Clone may reserve additional empty capacity.
+			clone := &repackedSlice{views: []storageSliceView{view}}
+			write := c.sliceCopyWrite(clone, source, ancestors)
+			clone.views[0].end = write.sourceLen
+			return c.sliceAfterWrite(clone, write, ancestors)
+		}
 		builtin, ok := expressionObject(c.pass.TypesInfo, value.Fun).(*types.Builtin)
 		if !ok || builtin.Name() != "make" || len(value.Args) < 2 {
 			return nil
 		}
 		view.end = c.sliceBound(value.Args[1], unknownSliceBound)
 		view.limit = view.end
+		view.endsAtBackingLimit = len(value.Args) == 2
 		if len(value.Args) == 3 {
 			view.limit = c.sliceBound(value.Args[2], unknownSliceBound)
 		}
@@ -119,11 +128,22 @@ func (c *checker) repackedAllocation(expression ast.Expr, ancestors []ast.Node) 
 	return &repackedSlice{views: []storageSliceView{view}}
 }
 
+func (c *checker) sliceCloneOperand(call *ast.CallExpr) ast.Expr {
+	if function, ok := expressionObject(c.pass.TypesInfo, call.Fun).(*types.Func); ok &&
+		function.Pkg() != nil && function.Pkg().Path() == "slices" && function.Name() == "Clone" && len(call.Args) == 1 {
+		return call.Args[0]
+	}
+	return nil
+}
+
 func (c *checker) repackedView(base *repackedSlice, expression *ast.SliceExpr) *repackedSlice {
 	low := c.sliceBound(expression.Low, 0)
 	view := &repackedSlice{views: slices.Clone(base.views), missing: base.missing}
 	for index := range view.views {
 		part := &view.views[index]
+		if expression.High != nil || expression.Max != nil {
+			part.endsAtBackingLimit = false
+		}
 		if !part.dynamicLow {
 			part.end = c.absoluteSliceBound(part.low, expression.High, part.end)
 			part.limit = c.absoluteSliceBound(part.low, expression.Max, part.limit)
@@ -165,7 +185,7 @@ func (c *checker) sliceBound(expression ast.Expr, fallback int64) int64 {
 
 // An element operation uses the available length, optionally truncated to a
 // fixed prefix. Handing off the slice descriptor reaches up to its capacity.
-func (c *checker) sliceElementsOwner(value ast.Expr, count int64, oneElement bool, ancestors []ast.Node) ownership {
+func (c *checker) sliceElementsOwner(value ast.Expr, count int64, ancestors []ast.Node) ownership {
 	if count == 0 || c.emptyTransferOperand(value) {
 		return ownership{}
 	}
@@ -173,27 +193,19 @@ func (c *checker) sliceElementsOwner(value ast.Expr, count int64, oneElement boo
 		if owner.policy != nil && !c.approved(owner.policy, ancestors) {
 			return owner
 		}
-		return c.repackedOwner(slice, sliceRead{count: count, oneElement: oneElement}, ancestors)
+		return c.repackedOwner(slice, sliceRead{count: count}, ancestors)
 	}
 	return c.unapprovedOwner(c.storageReferenceExpression(value), ancestors)
 }
 
-func (c *checker) repackedAccessOwner(slice *repackedSlice, index *ast.IndexExpr, ancestors []ast.Node) ownership {
-	if index == nil {
-		return c.repackedOwner(slice, sliceRead{count: unknownSliceBound, capacity: true}, ancestors)
-	}
-	offset, fixed := c.fixedStorageIndex(index)
-	if !fixed {
-		return c.repackedOwner(slice, sliceRead{count: unknownSliceBound, oneElement: true}, ancestors)
-	}
-	return c.repackedOwner(slice, sliceRead{offset: offset, count: 1}, ancestors)
+func (c *checker) repackedAccessOwner(slice *repackedSlice, ancestors []ast.Node) ownership {
+	return c.repackedOwner(slice, sliceRead{count: unknownSliceBound, capacity: true}, ancestors)
 }
 
 type sliceRead struct {
-	offset     int64
-	count      int64
-	capacity   bool
-	oneElement bool
+	offset   int64
+	count    int64
+	capacity bool
 }
 
 func (c *checker) repackedOwner(slice *repackedSlice, read sliceRead, ancestors []ast.Node) ownership {
@@ -212,21 +224,19 @@ func (c *checker) repackedOwner(slice *repackedSlice, read sliceRead, ancestors 
 func (c *checker) sliceViewOwner(view storageSliceView, read sliceRead, ancestors []ast.Node) ownership {
 	start, end := view.readBounds(read)
 	var owner ownership
-	var definitelyOwned int64
 	for _, span := range view.slots {
-		candidate := span.binding.owner
-		if candidate.policy == nil || !rangesOverlap(start, end, span.start, span.end) || c.approved(candidate.policy, ancestors) {
+		if !rangesOverlap(start, end, span.start, span.end) {
 			continue
 		}
-		if overlapEnd := minEnd(end, span.end); !candidate.possible && overlapEnd != unknownSliceBound {
-			definitelyOwned += overlapEnd - max(start, span.start)
+		candidate := c.bindingOwner(span.binding, ancestors)
+		if candidate.policy == nil {
+			continue
 		}
 		if owner.policy == nil || owner.possible && !candidate.possible {
 			owner = candidate
 		}
 	}
-	if owner.policy != nil && (view.dynamicLow || !read.capacity && view.end == unknownSliceBound ||
-		read.oneElement && (end == unknownSliceBound || definitelyOwned < end-start)) {
+	if owner.policy != nil && (view.dynamicLow || !read.capacity && view.end == unknownSliceBound) {
 		owner.possible = true
 	}
 	return owner
@@ -244,46 +254,6 @@ func (view storageSliceView) readBounds(read sliceRead) (int64, int64) {
 	return start, end
 }
 
-func (c *checker) repackedSlotBorrowed(slice *repackedSlice, index *ast.IndexExpr) storageReach {
-	offset, fixed := c.fixedStorageIndex(index)
-	read := sliceRead{count: unknownSliceBound}
-	if fixed {
-		read.offset, read.count = offset, 1
-	}
-	var reach storageReach
-	for i, view := range slice.views {
-		current := view.slotBorrowed(read)
-		if i == 0 && !slice.missing {
-			reach = current
-		} else {
-			reach = joinStorageReach(reach, current)
-		}
-	}
-	return reach
-}
-
-func (view storageSliceView) slotBorrowed(read sliceRead) storageReach {
-	start, end := view.readBounds(read)
-	var definitelyBorrowed int64
-	hasBorrowed := false
-	for _, span := range view.slots {
-		if span.binding.borrowed == storageLocal || !rangesOverlap(start, end, span.start, span.end) {
-			continue
-		}
-		hasBorrowed = true
-		if overlapEnd := minEnd(end, span.end); span.binding.borrowed == storageBorrowed && overlapEnd != unknownSliceBound {
-			definitelyBorrowed += overlapEnd - max(start, span.start)
-		}
-	}
-	if !hasBorrowed {
-		return storageLocal
-	}
-	if end != unknownSliceBound && definitelyBorrowed == end-start {
-		return storageBorrowed
-	}
-	return storagePossiblyBorrowed
-}
-
 // An exact length bounds a copy even when the backing storage is borrowed.
 func (c *checker) sliceLength(expression ast.Expr) int64 {
 	switch value := c.withoutStorageWrappers(expression).(type) {
@@ -293,7 +263,7 @@ func (c *checker) sliceLength(expression ast.Expr) int64 {
 			return bound.length
 		}
 	case *ast.SelectorExpr, *ast.IndexExpr:
-		if binding, found := c.projectedCopiedMember(value); found && binding.length.known {
+		if binding, found := c.projectedMember(value); found && binding.length.known {
 			return binding.length.length
 		}
 	case *ast.SliceExpr:
@@ -303,20 +273,28 @@ func (c *checker) sliceLength(expression ast.Expr) int64 {
 			}
 		}
 	case *ast.CallExpr:
+		if source := c.sliceCloneOperand(value); source != nil {
+			return c.sliceLength(source)
+		}
 		if builtin, ok := expressionObject(c.pass.TypesInfo, value.Fun).(*types.Builtin); ok && builtin.Name() == "make" && len(value.Args) >= 2 {
 			return c.sliceBound(value.Args[1], unknownSliceBound)
 		}
 	}
-	if slice, _ := c.repackedSource(expression, nil); slice != nil && !slice.missing {
-		length := slice.views[0].end - slice.views[0].low
-		for _, view := range slice.views {
-			if view.dynamicLow || view.end == unknownSliceBound || view.end-view.low != length {
-				return unknownSliceBound
-			}
-		}
-		return length
+	slice, _ := c.repackedSource(expression, nil)
+	return repackedLength(slice)
+}
+
+func repackedLength(slice *repackedSlice) int64 {
+	if slice == nil || slice.missing {
+		return unknownSliceBound
 	}
-	return unknownSliceBound
+	length := slice.views[0].end - slice.views[0].low
+	for _, view := range slice.views {
+		if view.dynamicLow || view.end == unknownSliceBound || view.end-view.low != length {
+			return unknownSliceBound
+		}
+	}
+	return length
 }
 
 func (c *checker) mergeRepackedSlices(first, second *repackedSlice, ancestors []ast.Node, joined *sliceJoins) *repackedSlice {

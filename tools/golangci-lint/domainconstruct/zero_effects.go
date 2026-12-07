@@ -780,9 +780,13 @@ func (storage mutationTarget) covers(target address) bool {
 }
 
 func borrowedRoot(value ssa.Value) bool {
-	switch value.(type) {
+	switch value := value.(type) {
 	case *ssa.Global, *ssa.Parameter, *ssa.FreeVar:
 		return true
+	case *ssa.UnOp:
+		// Incoming slice field snapshots use their load as the backing root.
+		_, slice := value.Type().Underlying().(*types.Slice)
+		return value.Op == token.MUL && slice
 	}
 	return false
 }

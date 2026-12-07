@@ -10,6 +10,7 @@ type sliceWriteKind uint8
 
 const (
 	sliceAssign sliceWriteKind = iota
+	sliceFill
 	sliceClear
 	sliceCopy
 )
@@ -18,7 +19,9 @@ type sliceWrite struct {
 	kind        sliceWriteKind
 	destination *repackedSlice
 	index       int64
-	element     sliceSlotBinding
+	path        []int64
+	row         types.Type
+	element     storageBinding
 	source      *repackedSlice
 	sourceLen   int64
 }
@@ -68,34 +71,80 @@ func (c *checker) applySliceCopy(call *ast.CallExpr, ancestors []ast.Node) {
 	if destination == nil {
 		return
 	}
-	operand := call.Args[1]
-	source, _ := c.repackedSource(operand, ancestors)
-	owner := c.sliceElementsOwner(operand, unknownSliceBound, false, ancestors)
-	if owner.policy == nil {
-		owner = c.sliceElementsOwner(operand, unknownSliceBound, false, nil)
+	c.applySliceWrite(c.sliceCopyWrite(destination, call.Args[1], ancestors), ancestors, nil)
+}
+
+func (c *checker) sliceCopyWrite(destination *repackedSlice, operand ast.Expr, ancestors []ast.Node) sliceWrite {
+	source, owner := c.repackedSource(operand, ancestors)
+	var length int64
+	if source == nil {
+		length = c.sliceLength(operand)
+		owner = c.storageBindingOwner(operand, ancestors)
+	} else {
+		length = repackedLength(source)
+		if owner.policy == nil {
+			owner = c.repackedOwner(source, sliceRead{count: unknownSliceBound}, ancestors)
+			if owner.policy == nil {
+				owner = c.repackedOwner(source, sliceRead{count: unknownSliceBound}, nil)
+			}
+		}
 	}
-	c.applySliceWrite(sliceWrite{
-		kind: sliceCopy, destination: destination, source: source, sourceLen: c.sliceLength(operand),
-		element: sliceSlotBinding{owner: owner, borrowed: c.borrowedStorage(operand)},
-	}, ancestors, nil)
+	binding := storageBinding{owner: owner, borrowed: c.borrowedStorage(operand)}
+	if slice, ok := operandUnderlying(c.pass.TypesInfo.TypeOf(operand)).(*types.Slice); ok {
+		binding = defaultSliceElement(slice.Elem(), binding)
+	}
+	return sliceWrite{kind: sliceCopy, destination: destination, source: source, sourceLen: length, element: binding}
+}
+
+func (c *checker) sliceAssignment(destination, source ast.Expr, ancestors []ast.Node, fill bool) sliceWrite {
+	if !referenceBearingValue(c.pass.TypesInfo.TypeOf(destination)) {
+		return sliceWrite{}
+	}
+	slot, path := c.sliceMemberPath(destination)
+	if slot == nil {
+		return sliceWrite{}
+	}
+	slice, _ := c.repackedSource(slot.X, ancestors)
+	if slice == nil {
+		return sliceWrite{}
+	}
+	index, fixed := c.fixedStorageIndex(slot)
+	kind := sliceAssign
+	if !fixed {
+		index = unknownSliceBound
+	}
+	if fill {
+		kind = sliceFill
+	}
+	var binding storageBinding
+	if len(path) == 0 {
+		binding = c.sliceElementBinding(source, ancestors)
+	} else {
+		binding = c.memberStorageReplacement(source, ancestors)
+	}
+	return sliceWrite{kind: kind, destination: slice, index: index, path: path, row: c.pass.TypesInfo.TypeOf(slot), element: binding}
 }
 
 // Descriptors already evaluated on a parallel RHS are aliases of the same
 // backing. Update their pending snapshots along with the established bindings.
 func (c *checker) applySliceWrite(write sliceWrite, ancestors []ast.Node, pending []storageUpdate) {
 	replacements := make(map[*repackedSlice]*repackedSlice)
-	replace := func(candidate *repackedSlice) *repackedSlice {
+	var copies map[*copiedStorage]*copiedStorage
+	var replace func(*repackedSlice) *repackedSlice
+	replace = func(candidate *repackedSlice) *repackedSlice {
 		if candidate == nil {
 			return nil
 		}
 		if replacement, ok := replacements[candidate]; ok {
 			return replacement
 		}
-		replacement := c.sliceAfterWrite(candidate, write, ancestors)
+		// A slot can refer back to this backing. Reuse the existing snapshot
+		// at that edge instead of repeatedly following the cycle.
+		replacements[candidate] = candidate
+		replacement := replaceSlotMembers(c.sliceAfterWrite(candidate, write, ancestors), replace, &copies)
 		replacements[candidate] = replacement
 		return replacement
 	}
-	var copies map[*copiedStorage]*copiedStorage
 	for variable, binding := range c.storageAliases {
 		if updated := replaceSliceBindings(binding, replace, &copies); updated != binding {
 			c.setStorageBinding(variable, updated)
@@ -103,8 +152,31 @@ func (c *checker) applySliceWrite(write sliceWrite, ancestors []ast.Node, pendin
 	}
 	for index := range pending {
 		pending[index].binding = replaceSliceBindings(pending[index].binding, replace, &copies)
-		pending[index].slice = replace(pending[index].slice)
+		pending[index].slice.destination = replace(pending[index].slice.destination)
+		pending[index].slice.element = replaceSliceBindings(pending[index].slice.element, replace, &copies)
 	}
+}
+
+func replaceSlotMembers(slice *repackedSlice, replace func(*repackedSlice) *repackedSlice, copies *map[*copiedStorage]*copiedStorage) *repackedSlice {
+	result := slice
+	for index, view := range slice.views {
+		var slots []sliceSlotRange
+		for position, span := range view.slots {
+			if updated := replaceSliceBindings(span.binding, replace, copies); updated != span.binding {
+				if slots == nil {
+					slots = slices.Clone(view.slots)
+				}
+				slots[position].binding = updated
+			}
+		}
+		if slots != nil {
+			if result == slice {
+				result = &repackedSlice{views: slices.Clone(slice.views), missing: slice.missing}
+			}
+			result.views[index].slots = slots
+		}
+	}
+	return result
 }
 
 func replaceSliceBindings(binding storageBinding, replace func(*repackedSlice) *repackedSlice, copies *map[*copiedStorage]*copiedStorage) storageBinding {
@@ -154,7 +226,7 @@ func (c *checker) sliceAfterWrite(candidate *repackedSlice, write sliceWrite, an
 				if index == 0 && !missing {
 					binding = next
 				} else {
-					binding = c.joinSliceSlot(binding, next, ancestors)
+					binding = c.mergeStorageBinding(binding, next, ancestors, nil)
 				}
 			}
 			updated = appendSliceSlots(updated, start, end, binding)
@@ -181,7 +253,7 @@ func (write sliceWrite) boundaries(view storageSliceView, destinations []storage
 		affected = true
 		start := destination.low
 		end := minEnd(destination.end, destination.limit)
-		if write.kind == sliceAssign {
+		if write.kind == sliceAssign && write.index != unknownSliceBound {
 			start += write.index
 			if !destination.dynamicLow {
 				end = start + 1
@@ -208,11 +280,11 @@ func (write sliceWrite) boundaries(view storageSliceView, destinations []storage
 	return sliceSlotBoundaries(bounds, view.slots, 0), affected
 }
 
-func (c *checker) slotAfterWrite(prior sliceSlotBinding, write sliceWrite, destination storageSliceView, slot int64, ancestors []ast.Node) sliceSlotBinding {
+func (c *checker) slotAfterWrite(prior storageBinding, write sliceWrite, destination storageSliceView, slot int64, ancestors []ast.Node) storageBinding {
 	offset := slot - destination.low
-	if write.kind == sliceAssign && !destination.dynamicLow {
+	if write.kind == sliceAssign && write.index != unknownSliceBound && !destination.dynamicLow {
 		if offset == write.index {
-			return write.element
+			return replaceDescriptor(prior, write.row, write.path, write.element)
 		}
 		return prior
 	}
@@ -223,35 +295,37 @@ func (c *checker) slotAfterWrite(prior sliceSlotBinding, write sliceWrite, desti
 	switch write.kind {
 	case sliceCopy:
 		if destination.dynamicLow {
-			return c.joinSliceSlot(prior, write.element, ancestors)
+			return c.mergeStorageBinding(prior, write.element, ancestors, nil)
 		}
 		return c.copiedSlotBinding(prior, write, offset, reach, ancestors)
 	case sliceAssign:
-		return c.joinSliceSlot(prior, write.element, ancestors)
+		return c.mergeStorageBinding(prior, replaceDescriptor(prior, write.row, write.path, write.element), ancestors, nil)
+	case sliceFill:
+		return replaceDescriptor(prior, write.row, write.path, write.element)
 	case sliceClear:
 		if reach == notZero {
-			return sliceSlotBinding{}
+			return storageBinding{}
 		}
 	}
-	return c.joinSliceSlot(prior, sliceSlotBinding{}, ancestors)
+	return c.mergeStorageBinding(prior, storageBinding{}, ancestors, nil)
 }
 
-func (c *checker) copiedSlotBinding(prior sliceSlotBinding, write sliceWrite, offset int64, destination truth, ancestors []ast.Node) sliceSlotBinding {
+func (c *checker) copiedSlotBinding(prior storageBinding, write sliceWrite, offset int64, destination truth, ancestors []ast.Node) storageBinding {
 	if write.source == nil {
 		switch {
 		case write.sourceLen == unknownSliceBound:
-			return c.joinSliceSlot(prior, write.element, ancestors)
+			return c.mergeStorageBinding(prior, write.element, ancestors, nil)
 		case offset >= write.sourceLen:
 			return prior
 		case destination == unknown:
-			return c.joinSliceSlot(prior, write.element, ancestors)
+			return c.mergeStorageBinding(prior, write.element, ancestors, nil)
 		default:
 			return write.element
 		}
 	}
 	binding := prior
 	if write.source.missing {
-		binding = c.joinSliceSlot(prior, write.element, ancestors)
+		binding = c.mergeStorageBinding(prior, write.element, ancestors, nil)
 	}
 	for index, source := range write.source.views {
 		next := prior
@@ -262,13 +336,13 @@ func (c *checker) copiedSlotBinding(prior sliceSlotBinding, write sliceWrite, of
 				next = sliceSlotAt(source.slots, source.low+offset)
 			}
 			if destination == unknown || reach == unknown {
-				next = c.joinSliceSlot(prior, next, ancestors)
+				next = c.mergeStorageBinding(prior, next, ancestors, nil)
 			}
 		}
 		if index == 0 && !write.source.missing {
 			binding = next
 		} else {
-			binding = c.joinSliceSlot(binding, next, ancestors)
+			binding = c.mergeStorageBinding(binding, next, ancestors, nil)
 		}
 	}
 	return binding

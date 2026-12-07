@@ -26,8 +26,8 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 				c.checkWrite(call.Args[0], ancestors, true)
 				if reach := c.borrowedStorage(call.Args[0]); reach != storageLocal {
 					count := c.sliceLength(call.Args[0])
-					if count == unknownSliceBound {
-						reach = storagePossiblyBorrowed // The destination may be empty.
+					if count == unknownSliceBound || c.sliceLength(call.Args[1]) == unknownSliceBound {
+						reach = storagePossiblyBorrowed // Either operand can make the copy empty.
 					}
 					c.checkTransferredReferences(call.Args[1], count, ancestors, "copy", reach)
 				}
@@ -99,7 +99,8 @@ func (c *checker) checkCallExposure(call *ast.CallExpr, callee types.Object, sig
 
 func (c *checker) copyMayWrite(call *ast.CallExpr) bool {
 	// A tuple-producing call has no directly selected destination.
-	return len(call.Args) == 2 && !c.emptyTransferOperand(call.Args[0]) && !c.emptyTransferOperand(call.Args[1])
+	return len(call.Args) == 2 && !c.emptyTransferOperand(call.Args[0]) && !c.emptyTransferOperand(call.Args[1]) &&
+		c.sliceLength(call.Args[0]) != 0 && c.sliceLength(call.Args[1]) != 0
 }
 
 func (c *checker) checkTransferredReferences(source ast.Expr, count int64, ancestors []ast.Node, operation string, reach storageReach) {
@@ -121,7 +122,7 @@ func (c *checker) checkTransferredReferences(source ast.Expr, count int64, ances
 		}
 		return
 	}
-	if owner := c.sliceElementsOwner(source, count, false, ancestors); owner.policy != nil {
+	if owner := c.sliceElementsOwner(source, count, ancestors); owner.policy != nil {
 		c.reportMutableExposure(source, owner, operation, reach)
 	}
 }

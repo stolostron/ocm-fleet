@@ -85,8 +85,8 @@ func (c *checker) copiedStorageSource(source ast.Expr, shape types.Type, ancesto
 		if !referenceBearingValue(shape) {
 			return nil
 		}
-		if binding, ok := c.projectedCopiedMember(source); ok && binding.copied != nil {
-			return binding.copied
+		if binding, ok := c.projectedMember(source); ok {
+			return copiedStorageWithDefault(shape, binding)
 		}
 		initial := storageBinding{owner: c.storageOwner(source, ancestors), borrowed: c.borrowedStorage(source)}
 		if initial != (storageBinding{}) {
@@ -94,6 +94,13 @@ func (c *checker) copiedStorageSource(source ast.Expr, shape types.Type, ancesto
 		}
 	}
 	return nil
+}
+
+func copiedStorageWithDefault(shape types.Type, binding storageBinding) *copiedStorage {
+	if binding.copied != nil || binding == (storageBinding{}) {
+		return binding.copied
+	}
+	return &copiedStorage{shape: shape, initial: binding}
 }
 
 func (c *checker) copiedStorageOwner(copy *copiedStorage, ancestors []ast.Node) ownership {
@@ -169,36 +176,64 @@ func (c *checker) projectedCopiedMember(value ast.Expr) (storageBinding, bool) {
 	return c.descriptorStorage(target), true
 }
 
+func (c *checker) copiedAccessOwner(value, addressTarget ast.Expr, ancestors []ast.Node) (ownership, bool) {
+	if binding, slot, owner := c.projectedSliceMember(value, ancestors); slot != nil {
+		if owner.policy != nil && !c.approved(owner.policy, ancestors) {
+			return owner, true
+		}
+		if addressTarget != nil && !storeUsesReferenceBelow(c.pass.TypesInfo, addressTarget, slot) {
+			return ownership{}, true // Replacing an outer slot or its field leaves the pointee alone.
+		}
+		return c.bindingOwner(binding, ancestors), true
+	}
+	if binding, found := c.projectedCopiedMember(value); found {
+		if addressTarget != nil && !storeUsesReference(c.pass.TypesInfo, addressTarget) {
+			return ownership{}, true
+		}
+		return c.bindingOwner(binding, ancestors), true
+	}
+	return ownership{}, false
+}
+
 func (c *checker) copiedLocation(value ast.Expr) (descriptorTarget, bool) {
-	var target descriptorTarget
+	base, path := c.copiedMemberPath(value)
+	if identifier, ok := ast.Unparen(base).(*ast.Ident); ok && len(path) != 0 {
+		if variable := c.localStorageVariable(identifier, true); variable != nil {
+			return descriptorTarget{variable: variable, path: path}, true
+		}
+	}
+	return descriptorTarget{}, false
+}
+
+// Split value members from the expression that supplies their storage. The
+// root can be a local value or a slice element. A pointer field selection
+// follows a reference and ends this path.
+func (c *checker) copiedMemberPath(value ast.Expr) (ast.Expr, []int64) {
+	var path []int64
 	for {
 		var base ast.Expr
 		switch member := c.withoutStorageWrappers(value).(type) {
 		case *ast.SelectorExpr:
 			selection := c.pass.TypesInfo.Selections[member]
 			if selection == nil || selection.Kind() != types.FieldVal || selection.Indirect() {
-				return descriptorTarget{}, false
+				return value, path
 			}
 			for _, index := range slices.Backward(selection.Index()) {
-				target.path = append(target.path, int64(index))
+				path = append(path, int64(index))
 			}
 			base = member.X
 		case *ast.IndexExpr:
 			index, fixed := c.fixedStorageIndex(member)
 			if _, array := operandUnderlying(c.pass.TypesInfo.TypeOf(member.X)).(*types.Array); !array || !fixed {
-				return descriptorTarget{}, false
+				return value, path
 			}
-			target.path = append(target.path, index)
+			path = append(path, index)
 			base = member.X
 		default:
-			return descriptorTarget{}, false
+			return value, path
 		}
 		if c.policy(c.pass.TypesInfo.TypeOf(base)) != nil {
-			return descriptorTarget{}, false // Enrolled representations use their policy.
-		}
-		if identifier, ok := ast.Unparen(base).(*ast.Ident); ok {
-			target.variable = c.localStorageVariable(identifier, true)
-			return target, target.variable != nil
+			return nil, nil // Enrolled representations use their policy.
 		}
 		value = base
 	}

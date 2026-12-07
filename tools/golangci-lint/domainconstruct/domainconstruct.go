@@ -25,15 +25,16 @@ var Analyzer = &analysis.Analyzer{
 }
 
 type checker struct {
-	pass           *analysis.Pass
-	policies       policySet
-	contracts      *contractSet
-	storageAliases map[*types.Var]storageBinding
-	loopEdges      *loopStorageEdges
-	choiceEdges    *choiceStorageEdges
-	closureDefs    map[*types.Var]*ast.FuncLit
-	functionUses   map[*types.Var]int
-	directCalls    map[*types.Var]*ast.CallExpr
+	pass                 *analysis.Pass
+	policies             policySet
+	contracts            *contractSet
+	storageAliases       map[*types.Var]storageBinding
+	resolvingDescriptors map[*descriptorTargets]bool
+	loopEdges            *loopStorageEdges
+	choiceEdges          *choiceStorageEdges
+	closureDefs          map[*types.Var]*ast.FuncLit
+	functionUses         map[*types.Var]int
+	directCalls          map[*types.Var]*ast.CallExpr
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -242,7 +243,7 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 			prefix = array.Len()
 		}
 		if prefix > 0 {
-			if candidate := c.sliceElementsOwner(call.Args[0], prefix, false, ancestors); candidate.policy != nil {
+			if candidate := c.sliceElementsOwner(call.Args[0], prefix, ancestors); candidate.policy != nil {
 				owner = candidate
 			}
 		}
@@ -367,6 +368,11 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 		if source := c.emptySpreadAppendSource(expr); source != nil {
 			return c.expressionStorageOwner(c.mutableStorageBase(source), addressTarget, member, ancestors)
 		}
+		if c.sliceCloneOperand(expr) != nil {
+			if slice := c.repackedAllocation(expr, ancestors); slice != nil {
+				return c.repackedAccessOwner(slice, ancestors)
+			}
+		}
 	case *ast.TypeAssertExpr:
 		base := c.assertedStorageBase(expr)
 		if base == nil && expr.Type != nil && containsMutableStorage(c.pass.TypesInfo.TypeOf(expr.Type), make(map[types.Type]bool)) &&
@@ -386,11 +392,8 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 				}
 				owner = owner.Underlying().(*types.Struct).Field(index).Type()
 			}
-			if binding, found := c.projectedCopiedMember(expr); found {
-				if addressTarget != nil && !storeUsesReference(c.pass.TypesInfo, addressTarget) {
-					return ownership{}
-				}
-				return c.bindingOwner(binding, ancestors)
+			if owner, found := c.copiedAccessOwner(expr, addressTarget, ancestors); found {
+				return owner
 			}
 			return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 		}
@@ -402,20 +405,8 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 		if p := c.policy(t); p != nil && !c.approved(p, ancestors) {
 			return ownership{policy: p}
 		}
-		if slice, owner := c.repackedSource(expr.X, ancestors); slice != nil {
-			if owner.policy != nil && !c.approved(owner.policy, ancestors) {
-				return owner
-			}
-			if addressTarget != nil && !storeUsesReferenceBelow(c.pass.TypesInfo, addressTarget, expr) {
-				return ownership{} // Replacing an outer slot leaves the pointee alone.
-			}
-			return c.repackedAccessOwner(slice, expr, ancestors)
-		}
-		if binding, found := c.projectedCopiedMember(expr); found {
-			if addressTarget != nil && !storeUsesReference(c.pass.TypesInfo, addressTarget) {
-				return ownership{}
-			}
-			return c.bindingOwner(binding, ancestors)
+		if owner, found := c.copiedAccessOwner(expr, addressTarget, ancestors); found {
+			return owner
 		}
 		return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 	case *ast.StarExpr:
@@ -425,7 +416,7 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 			if owner.policy != nil && !c.approved(owner.policy, ancestors) {
 				return owner
 			}
-			return c.repackedAccessOwner(slice, nil, ancestors)
+			return c.repackedAccessOwner(slice, ancestors)
 		}
 		return c.expressionStorageOwner(expr.X, addressTarget, nil, ancestors)
 	}

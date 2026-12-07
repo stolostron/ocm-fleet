@@ -32,6 +32,7 @@ type zeroChecker struct {
 	errorMerges          map[*ssa.Function][]*ssa.Phi
 	mutations            map[mutationQuery]mutationKind
 	reads                map[ssa.Value]storageRead
+	incomingSlices       map[incomingSliceField]ssa.Value
 	stores               map[ssa.Value][]storageWrite
 	publications         map[ssa.Value][]slotPublication
 	globalIndirectWrites map[*ssa.Function][]globalIndirectWrite

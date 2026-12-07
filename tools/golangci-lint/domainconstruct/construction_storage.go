@@ -63,9 +63,8 @@ type storageEdge struct {
 type storageUpdate struct {
 	target   descriptorTarget
 	binding  storageBinding
-	member   int64
 	possible bool
-	slice    *repackedSlice
+	slice    sliceWrite
 }
 
 // Check bindings in source order. A nested block can rebind outer variables.
@@ -152,7 +151,7 @@ func (c *checker) checkSwitch(statement *ast.SwitchStmt, ancestors []ast.Node) b
 		c.walk(statement.Tag, ancestors)
 	}
 	entries, maySkip := c.switchClauseEntries(statement)
-	continues := c.checkStorageClauses(statement.Body, ancestors, entries, maySkip, ownership{})
+	continues := c.checkStorageClauses(statement.Body, ancestors, entries, maySkip, storageBinding{})
 	c.leaveStorageScope(statement)
 	return continues
 }
@@ -211,18 +210,23 @@ func (c *checker) checkTypeSwitch(statement *ast.TypeSwitchStmt, ancestors []ast
 		c.walkStorageStatement(statement.Init, ancestors)
 	}
 	c.walk(statement.Assign, ancestors)
-	var owner ownership
+	var binding storageBinding
 	if assignment, ok := statement.Assign.(*ast.AssignStmt); ok {
 		if assertion, ok := ast.Unparen(assignment.Rhs[0]).(*ast.TypeAssertExpr); ok {
-			owner = c.storageOwner(c.boxedStorageBase(assertion.X), ancestors)
+			base := c.boxedStorageBase(assertion.X)
+			binding.repacked, binding.owner = c.repackedSource(base, ancestors)
+			if binding.repacked == nil {
+				binding.owner = c.storageOwner(base, ancestors)
+			}
+			binding.borrowed = c.borrowedStorage(assertion.X)
 		}
 	}
-	continues := c.checkStorageClauses(statement.Body, ancestors, nil, true, owner)
+	continues := c.checkStorageClauses(statement.Body, ancestors, nil, true, binding)
 	c.leaveStorageScope(statement)
 	return continues
 }
 
-func (c *checker) checkStorageClauses(body *ast.BlockStmt, ancestors []ast.Node, entries []bool, maySkip bool, owner ownership) bool {
+func (c *checker) checkStorageClauses(body *ast.BlockStmt, ancestors []ast.Node, entries []bool, maySkip bool, binding storageBinding) bool {
 	ancestors = append(ancestors, body)
 	incoming, loops, outer := c.storageAliases, c.loopEdges, c.choiceEdges
 	var edges choiceStorageEdges
@@ -250,7 +254,7 @@ func (c *checker) checkStorageClauses(body *ast.BlockStmt, ancestors []ast.Node,
 			for _, expression := range clause.List {
 				c.walk(expression, clauseAncestors)
 			}
-			c.bindTypeSwitchStorage(clause, owner)
+			c.bindTypeSwitchStorage(clause, binding)
 			statements = clause.Body
 		case *ast.CommClause:
 			if clause.Comm != nil {
@@ -274,8 +278,8 @@ func (c *checker) checkStorageClauses(body *ast.BlockStmt, ancestors []ast.Node,
 	return edges.exits.reached
 }
 
-func (c *checker) bindTypeSwitchStorage(clause *ast.CaseClause, owner ownership) {
-	if owner.policy == nil {
+func (c *checker) bindTypeSwitchStorage(clause *ast.CaseClause, binding storageBinding) {
+	if binding == (storageBinding{}) {
 		return
 	}
 	variable, _ := c.pass.TypesInfo.Implicits[clause].(*types.Var)
@@ -290,9 +294,9 @@ func (c *checker) bindTypeSwitchStorage(clause *ast.CaseClause, owner ownership)
 	}
 	switch shape := operandUnderlying(variable.Type()).(type) {
 	case *types.Array, *types.Struct:
-		c.setStorageBinding(variable, storageBinding{copied: &copiedStorage{shape: shape, initial: storageBinding{owner: owner}}})
+		c.setStorageBinding(variable, storageBinding{copied: &copiedStorage{shape: shape, initial: binding}})
 	default:
-		c.setStorageAlias(variable, owner)
+		c.setStorageBinding(variable, binding)
 	}
 }
 
@@ -305,6 +309,10 @@ func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) bool {
 	c.storageAliases = maps.Clone(incoming)
 	if statement.Cond != nil {
 		c.walk(statement.Cond, ancestors)
+	}
+	var fillEntry map[*types.Var]storageBinding
+	if source, index := c.countedSliceIteration(statement); source != nil && c.completeSliceFill(statement.Body, source, index, nil, ancestors) {
+		fillEntry = maps.Clone(c.storageAliases)
 	}
 	// The first body entry precedes the post statement. A post rebind cannot
 	// erase the protected owner that reaches that entry. Writes in the body
@@ -325,6 +333,12 @@ func (c *checker) checkFor(statement *ast.ForStmt, ancestors []ast.Node) bool {
 		} else {
 			c.walk(statement.Post, ancestors)
 		}
+	}
+	if fillEntry != nil {
+		c.storageAliases = fillEntry
+		c.applyCompleteSliceFill(statement.Body, ancestors)
+		c.leaveStorageScope(statement)
+		return true
 	}
 	condition := c.pass.TypesInfo.Types[statement.Cond].Value
 	discardStorageLocals(edges.breaks.bindings, statement)
@@ -365,42 +379,58 @@ func (c *checker) checkRange(statement *ast.RangeStmt, ancestors []ast.Node) {
 	if bindings[0] != nil || bindings[1] != nil {
 		shape := operandUnderlying(c.pass.TypesInfo.TypeOf(statement.X))
 		_, mapping := shape.(*types.Map)
-		var sourceOwner ownership
+		var source storageBinding
 		switch shape := shape.(type) {
 		case *types.Map:
-			sourceOwner = c.storageBindingOwner(statement.X, ancestors)
+			source.owner = c.storageBindingOwner(statement.X, ancestors)
 		case *types.Slice:
-			sourceOwner = c.sliceElementsOwner(statement.X, unknownSliceBound, true, ancestors)
-			if sourceOwner.policy == nil {
-				sourceOwner = c.sliceElementsOwner(statement.X, unknownSliceBound, true, nil)
+			if referenceBearingValue(shape.Elem()) {
+				source = c.rangeSliceElement(statement.X, shape.Elem(), ancestors)
 			}
 		case *types.Array:
-			sourceOwner = c.storageOwner(statement.X, ancestors)
+			source.owner = c.storageOwner(statement.X, ancestors)
 		case *types.Pointer:
 			if _, array := shape.Elem().Underlying().(*types.Array); array {
-				sourceOwner = c.storageBindingOwner(statement.X, ancestors)
+				source.owner = c.storageBindingOwner(statement.X, ancestors)
 			}
 		}
 		for index, variable := range bindings {
 			if variable == nil {
 				continue
 			}
-			var owner ownership
+			var binding storageBinding
 			if mapping || index == 1 {
-				owner = sourceOwner
+				binding = source
 			}
-			binding := storageBinding{owner: owner}
 			switch shape := operandUnderlying(variable.Type()); shape.(type) {
 			case *types.Struct, *types.Array:
-				binding.owner = ownership{}
-				if owner.policy != nil && containsMutableStorage(shape, make(map[types.Type]bool)) {
-					binding.copied = &copiedStorage{shape: shape, initial: storageBinding{owner: owner}}
+				if referenceBearingValue(shape) {
+					binding = storageBinding{copied: copiedStorageWithDefault(shape, binding)}
+				} else {
+					binding = storageBinding{}
 				}
 			}
 			c.setStorageBinding(variable, binding)
 		}
 	}
+	var fillEntry map[*types.Var]storageBinding
+	if key, ok := ast.Unparen(statement.Key).(*ast.Ident); statement.Tok == token.DEFINE && ok && key.Name != "_" {
+		index, _ := c.pass.TypesInfo.Defs[key].(*types.Var)
+		source := statement.X
+		if operand := c.sliceLengthOperand(source); operand != nil {
+			source = operand
+		}
+		if c.completeSliceFill(statement.Body, source, index, bindings[1], ancestors) {
+			fillEntry = maps.Clone(c.storageAliases)
+		}
+	}
 	edges, fallsThrough := c.checkLoopBody(statement.Body, ancestors)
+	if fillEntry != nil {
+		c.storageAliases = fillEntry
+		c.applyCompleteSliceFill(statement.Body, ancestors)
+		c.leaveStorageScope(statement)
+		return
+	}
 	c.leaveStorageScope(statement)
 	bodyAliases := c.storageAliases
 	c.storageAliases = incoming
@@ -439,8 +469,20 @@ func discardStorageLocals(bindings map[*types.Var]storageBinding, node ast.Node)
 func pruneStorageLocals(bindings map[*types.Var]storageBinding, local func(*types.Var) bool) {
 	var live map[*types.Var]bool
 	var visited map[*copiedStorage]bool
+	var slicesSeen map[*repackedSlice]bool
 	var retain func(storageBinding)
 	retain = func(binding storageBinding) {
+		if slice := binding.repacked; slice != nil && !slicesSeen[slice] {
+			if slicesSeen == nil {
+				slicesSeen = make(map[*repackedSlice]bool)
+			}
+			slicesSeen[slice] = true
+			for _, view := range slice.views {
+				for _, slot := range view.slots {
+					retain(slot.binding)
+				}
+			}
+		}
 		if copy := binding.copied; copy != nil && len(copy.members) != 0 && !visited[copy] {
 			if visited == nil {
 				visited = make(map[*copiedStorage]bool)
@@ -652,7 +694,7 @@ func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node)
 	case *ast.TypeSwitchStmt:
 		return c.checkTypeSwitch(statement, ancestors)
 	case *ast.SelectStmt:
-		return c.checkStorageClauses(statement.Body, append(ancestors, statement), nil, false, ownership{})
+		return c.checkStorageClauses(statement.Body, append(ancestors, statement), nil, false, storageBinding{})
 	case *ast.BranchStmt:
 		c.recordStorageBranch(statement, ancestors)
 		c.storageAliases = nil
@@ -663,7 +705,7 @@ func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node)
 			for _, spec := range declaration.Specs {
 				spec := spec.(*ast.ValueSpec)
 				c.walk(spec, declarationAncestors)
-				c.bindLocalStorage(len(spec.Names), func(index int) ast.Expr { return spec.Names[index] }, spec.Values, declarationAncestors)
+				c.bindLocalStorage(len(spec.Names), func(index int) ast.Expr { return spec.Names[index] }, spec.Values, declarationAncestors, false)
 			}
 		} else {
 			c.walk(statement, ancestors)
@@ -671,7 +713,7 @@ func (c *checker) walkStorageStatement(statement ast.Stmt, ancestors []ast.Node)
 	case *ast.AssignStmt:
 		c.walk(statement, ancestors)
 		if statement.Tok == token.ASSIGN || statement.Tok == token.DEFINE {
-			c.bindLocalStorage(len(statement.Lhs), func(index int) ast.Expr { return statement.Lhs[index] }, statement.Rhs, ancestors)
+			c.bindLocalStorage(len(statement.Lhs), func(index int) ast.Expr { return statement.Lhs[index] }, statement.Rhs, ancestors, false)
 		}
 	case *ast.ExprStmt:
 		c.walk(statement, ancestors)
@@ -850,7 +892,7 @@ func (c *checker) directClosureCall(variable *types.Var) *ast.CallExpr {
 
 // A copied value retains its owner. A local descriptor pointer resolves the
 // owner from the descriptor's binding at the point of use.
-func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources []ast.Expr, ancestors []ast.Node) {
+func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources []ast.Expr, ancestors []ast.Node, fill bool) {
 	var updates []storageUpdate
 	for index := range count {
 		var source ast.Expr
@@ -883,13 +925,8 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 						replacement := c.memberStorageReplacement(source, ancestors)
 						updates = append(updates, storageUpdate{target: target, binding: replacement})
 					}
-				} else if indexed, ok := destination.(*ast.IndexExpr); ok {
-					if index, fixed := c.fixedStorageIndex(indexed); fixed {
-						if slice, _ := c.repackedSource(indexed.X, ancestors); slice != nil {
-							value := c.sliceElementBinding(source, ancestors)
-							updates = append(updates, storageUpdate{binding: storageBinding{owner: value.owner, borrowed: value.borrowed}, member: index, slice: slice})
-						}
-					}
+				} else if write := c.sliceAssignment(destination, source, ancestors, fill); write.destination != nil {
+					updates = append(updates, storageUpdate{slice: write})
 				}
 			}
 		}
@@ -953,8 +990,8 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 	}
 	// Evaluate every source before applying the writes in assignment order.
 	for index, update := range updates {
-		if update.slice != nil {
-			c.applySliceWrite(sliceWrite{destination: update.slice, kind: sliceAssign, index: update.member, element: sliceSlotBinding{owner: update.binding.owner, borrowed: update.binding.borrowed}}, ancestors, updates[index+1:])
+		if update.slice.destination != nil {
+			c.applySliceWrite(update.slice, ancestors, updates[index+1:])
 			continue
 		}
 		value := update.binding
@@ -968,7 +1005,7 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 }
 
 func (c *checker) memberStorageReplacement(source ast.Expr, ancestors []ast.Node) storageBinding {
-	if binding, ok := c.projectedCopiedMember(source); ok {
+	if binding, ok := c.projectedMember(source); ok {
 		return binding
 	}
 	if shape := operandUnderlying(c.pass.TypesInfo.TypeOf(source)); shape != nil {
@@ -999,8 +1036,11 @@ func (c *checker) sliceLengthForBinding(source ast.Expr) sliceLengthFact {
 }
 
 func (c *checker) descriptorStorage(target descriptorTarget) storageBinding {
-	binding := c.storageAliases[target.variable]
-	for _, member := range slices.Backward(target.path) {
+	return bindingAtPath(c.storageAliases[target.variable], target.path)
+}
+
+func bindingAtPath(binding storageBinding, path []int64) storageBinding {
+	for _, member := range slices.Backward(path) {
 		if binding.copied != nil {
 			binding = binding.copied.member(member)
 		} else {
@@ -1038,7 +1078,7 @@ func (c *checker) borrowedStorage(source ast.Expr) storageReach {
 			}
 			return c.storageAliases[variable].borrowed
 		case *ast.SelectorExpr:
-			if binding, found := c.projectedCopiedMember(value); found {
+			if binding, found := c.projectedMember(value); found {
 				return binding.borrowed
 			}
 			if selection := c.pass.TypesInfo.Selections[value]; selection != nil && selection.Kind() == types.FieldVal {
@@ -1049,11 +1089,8 @@ func (c *checker) borrowedStorage(source ast.Expr) storageReach {
 				return storageBorrowed
 			}
 		case *ast.IndexExpr:
-			if binding, found := c.projectedCopiedMember(value); found {
+			if binding, found := c.projectedMember(value); found {
 				return binding.borrowed
-			}
-			if slice, _ := c.repackedSource(value.X, nil); slice != nil {
-				return c.repackedSlotBorrowed(slice, value)
 			}
 			source = value.X
 			continue
@@ -1121,7 +1158,7 @@ func (c *checker) bindingOwner(binding storageBinding, ancestors []ast.Node) own
 		return owner
 	}
 	if binding.repacked != nil {
-		return c.repackedAccessOwner(binding.repacked, nil, ancestors)
+		return c.repackedAccessOwner(binding.repacked, ancestors)
 	}
 	if write := c.selectedDescriptorWrite(binding.descriptors); write != nil {
 		if write.owner.policy != nil && !c.approved(write.owner.policy, ancestors) {
@@ -1129,9 +1166,14 @@ func (c *checker) bindingOwner(binding storageBinding, ancestors []ast.Node) own
 		}
 		return ownership{}
 	}
-	if binding.descriptors == nil {
+	if binding.descriptors == nil || c.resolvingDescriptors[binding.descriptors] {
 		return ownership{}
 	}
+	if c.resolvingDescriptors == nil {
+		c.resolvingDescriptors = make(map[*descriptorTargets]bool)
+	}
+	c.resolvingDescriptors[binding.descriptors] = true
+	defer delete(c.resolvingDescriptors, binding.descriptors)
 	var result ownership
 	for index, target := range binding.descriptors.targets {
 		owner := c.bindingOwner(c.descriptorStorage(target), ancestors)
