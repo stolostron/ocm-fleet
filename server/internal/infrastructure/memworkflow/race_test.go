@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,15 +14,17 @@ import (
 
 	"github.com/stolostron/ocm-fleet/server/internal/application"
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
+	"github.com/stolostron/ocm-fleet/server/internal/domain/workflowenginetest"
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/delivery"
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/memworkflow"
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/sqlite"
+	"github.com/stolostron/ocm-fleet/server/internal/testutil"
 )
 
 // raceTestOrchestration creates a minimal orchestration workflow backed by an
 // in-memory SQLite store, a recording delivery agent, and a single target.
 // Returns the registered workflow and the seeded fulfillment ID.
-func raceTestOrchestration(t *testing.T) (domain.OrchestrationWorkflow, domain.FulfillmentID) {
+func raceTestOrchestration(t *testing.T, observer domain.FulfillmentObserver) (domain.OrchestrationWorkflow, domain.FulfillmentID) {
 	t.Helper()
 
 	db := sqlite.OpenTestDB(t)
@@ -43,6 +46,9 @@ func raceTestOrchestration(t *testing.T) (domain.OrchestrationWorkflow, domain.F
 		store, router, domain.StrategyFactory{Store: store}, reg,
 		domain.WithAckRetryInterval(5*time.Second),
 	)
+	if observer != nil {
+		orchSpec.Observer = observer
+	}
 	orchWf, err := reg.RegisterOrchestration(orchSpec)
 	if err != nil {
 		t.Fatalf("RegisterOrchestration: %v", err)
@@ -102,7 +108,7 @@ func raceTestOrchestration(t *testing.T) (domain.OrchestrationWorkflow, domain.F
 // has not been cleaned up by the time AwaitResult returns, causing the
 // next Start to return ErrAlreadyRunning.
 func TestCleanupBeforeResult(t *testing.T) {
-	orchWf, fID := raceTestOrchestration(t)
+	orchWf, fID := raceTestOrchestration(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -121,9 +127,17 @@ func TestCleanupBeforeResult(t *testing.T) {
 // completed workflow does not delete a running-map entry created by a
 // subsequent Start for the same ID.
 func TestDeferDoesNotClobberNewStart(t *testing.T) {
-	orchWf, fID := raceTestOrchestration(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	acquisition := testutil.NewGate()
+	var holdAcquisition atomic.Bool
+	observer := workflowenginetest.ObserveLockAcquisition(func(ctx context.Context) {
+		if holdAcquisition.Load() {
+			acquisition.Block(ctx)
+		}
+	})
+	orchWf, fID := raceTestOrchestration(t, observer)
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.RetryTimeout)
 	defer cancel()
+	defer acquisition.Release()
 
 	// Run the first workflow to completion.
 	exec1, err := orchWf.Start(ctx, fID)
@@ -136,9 +150,13 @@ func TestDeferDoesNotClobberNewStart(t *testing.T) {
 
 	// Start a second workflow immediately. With the race bug, this may
 	// return ErrAlreadyRunning due to stale cleanup.
+	holdAcquisition.Store(true)
 	exec2, err := orchWf.Start(ctx, fID)
 	if err != nil {
 		t.Fatalf("second Start: %v", err)
+	}
+	if err := acquisition.Wait(ctx); err != nil {
+		t.Fatalf("wait for second workflow to reach lock acquisition: %v", err)
 	}
 
 	// A third Start while the second is still running must be rejected.
@@ -148,6 +166,7 @@ func TestDeferDoesNotClobberNewStart(t *testing.T) {
 	}
 
 	// Drain the second workflow so it doesn't leak.
+	acquisition.Release()
 	if _, err := exec2.AwaitResult(ctx); err != nil {
 		t.Fatalf("second AwaitResult: %v", err)
 	}
@@ -156,7 +175,7 @@ func TestDeferDoesNotClobberNewStart(t *testing.T) {
 // TestConcurrentStartAfterComplete hammers Start/AwaitResult from
 // multiple goroutines to surface data races under -race.
 func TestConcurrentStartAfterComplete(t *testing.T) {
-	orchWf, fID := raceTestOrchestration(t)
+	orchWf, fID := raceTestOrchestration(t, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 

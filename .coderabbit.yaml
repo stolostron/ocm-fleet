@@ -1,7 +1,4 @@
 reviews:
   tools:
     golangci-lint:
-      working_directories:
-        - server
-        - cli
-        - deploy/aio
+      enabled: true
