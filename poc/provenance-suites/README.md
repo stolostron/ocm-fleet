@@ -63,8 +63,7 @@ the evidence bytes; `Finish` emits it. `SelectAndVerify` takes the package
 `Item` so it can verify the sibling inclusion; `VerifyRequest` and `Apply`
 take the `SignedStatement`, not the enclosing `Item`. Target deliveries refer
 to catalog identities; each selects its own root and permissible supporting
-entries. `DeliveryPackage` remains a single-target convenience adapter to this
-same processor.
+entries. Both standalone evaluation and delivery consume this batch format.
 
 Common resource-manager code never parses `TypedEvidence` bytes. It owns the
 immutable evidence repository and assigns each log-required identity one
@@ -322,7 +321,7 @@ selected edges, or temporal basis.
 The existing 256-statement package cap permits at most 255 supporting items;
 each is examined at most once during lookup across requests. Package/per-item
 byte and proof limits remain, including structural validation of unused proof
-encodings. There is no separate item scan limit. `Verify` and `DeliverContext`
+encodings. There is no separate item scan limit. `Verify` and `DeliverBatch`
 propagate context through verification and application callbacks; full deadline
 cooperation inside bounded lookup and native implementations remains real-agent work.
 
@@ -337,12 +336,16 @@ sequence, media types, and bytes; managed-resource fulfillment derives a manifes
 from the authenticated relation's media type and the root's exact spec bytes.
 
 `NewVerifier(config, lookup)` constructs the common verifier with an explicit
-installed `TargetLookup`. After authenticated bootstrap, `Verify(ctx, pkg,
-precheck)` returns a `VerifiedDelivery`: an ordinary `AuthorizedAction`, recognition
-of previously completed work, or a verified profile-owned `SuiteEvent`. The
-courier convenience input is `protocol.DeliveryPackage`; common evaluation has
-no RM or ordinary application dependency. It executes required log/profile
-progression but performs no ordinary effects, ordinary suite `Apply`, or ACK.
+installed `TargetLookup` and its provisioned `Config.Targets`. Every operation
+names its target; observations name the target or concrete log scope.
+After authenticated bootstrap, `Verify(ctx, AgentPackage, precheck)` returns a
+`BatchVerification` with required state progression and independent operation
+results. Each successful `VerifiedDelivery` contains an ordinary
+`AuthorizedAction`, recognition of previously completed work, or a verified
+profile-owned `SuiteEvent`. Common evaluation has no RM or ordinary application
+dependency. It executes required log/profile progression but performs no ordinary
+effects, ordinary suite `Apply`, or ACK. `DeliverBatch` coordinates that same
+evaluation with safe acceptance and returns the normal `DeliveryOutcome`.
 
 The optional generation precheck runs after authenticated scope validation.
 It may reject stale work, recognize completed work, or retain an attempt-local
@@ -570,103 +573,103 @@ yet. Those belong to the hybrid attestation POC and the mature profiles. This su
 
 ## Security cases pinned by tests
 
-| Scenario | Result |
-| --- | --- |
-| Producer enrolls and signs a `deployment/v1` authorization | Target applies the typed manifests |
-| Enrollment is logged and Delivered to every registered agent | One evidence-log leaf and two dispatches; both agents Apply the mapping; later content consistency-proves over the enrollment leaf |
-| Root plus two supporting statements under log-required policies | Three new evidence-log leaves; stored delivery holds identities, not duplicate bytes |
-| Same supporting evidence reused in a later delivery | First index retained; log grows only for new evidence |
-| Same evidence resubmitted after intervening leaves | Canonical index does not move; no new leaf |
-| Duplicate supporting evidence in one acceptance | One leaf; stored support lists the identity once |
-| Root repeated in support | Omitted from stored support; one leaf |
-| Accept without a registered route, then Dispatch | Evidence is registered; outbox stays pending until the route exists; Dispatch does not append |
-| Acknowledged Dispatch retry | No-op; no new leaf and no repeated authorization |
-| Common reserved relation or trust-update root, even when a profile claims ownership | Fail closed without suite `Apply` or ordinary effects |
-| Policy-matched predicate the profile does not `Owns` | Fail closed without calling suite `Apply` |
-| Producer signs a `managed-resource/v1` spec with an addon-signed fulfillment relation | Target applies the derived manifest of the relation's media type; supporting items carry inclusions at their canonical indexes |
-| Managed resource with no relation, wrong resource type, or unenrolled relation signer | Rejected |
-| Fulfillment relation couriered with a deployment | Ignored; deployment apply is unchanged |
-| Tampered unused supporting inclusion | Ignored; deployment still applies |
-| Malformed proof digest on unused support | Rejected during structural catalog validation |
-| Tampered used supporting inclusion | Rejected; checkpoint still advances |
-| Missing used supporting inclusion under a log-required policy | Rejected; checkpoint still advances |
-| Unknown root predicate | Fail closed |
-| Authenticated fulfillment relation presented as the root | Rejected by predicate dispatch; no effects |
-| Original intent reused as a dependency of a later delivery | Same assertion-purpose policy; verified once per identity in each delivery |
-| Cached authentication used for different semantic tenant checks | Matching use succeeds, mismatched use fails; one profile attempt, no edge from the rejected use |
-| Selected root/relation with retained temporal boundary evidence | Completed action includes selected identities and successful normalized boundary basis, without new proofs for retained identities |
-| Independently authenticated but unused evidence, or failed profile attempt | Its distinctive evidence basis is excluded |
-| A temporal basis entry already names a subsequently selected relation | That relation's own validity-basis contribution is still merged |
-| Shared dependencies used repeatedly | One contribution per selected node, one authentication per identity, semantic checks on every use, and a detached sorted snapshot |
-| Circular or invalid required premise, including cached authentication, or an exhausted active-depth/selected-edge bound | Evaluation rejects without an action or effects despite earlier partial basis accumulation |
-| Complete ordinary action and mutated applied observation | Root identity, principal, scope, predicate, exact manifests, and basis are retained; observation changes cannot alter retained or cached data |
-| Managed-resource spec with internal whitespace and a misleading tentative media type | Final manifest uses exact authenticated spec bytes and the authenticated relation's media type |
-| Removal action | Complete action is derived before apply; afterward only the generation marker remains |
-| Concurrent ordinary deliveries | The application fence retains the newer accepted action |
-| Root and relation use different installed provenance types | Each uses its own real native verifier/source policy through Deliver and retains the common action |
-| Real suite-owned enrollment or conflicting key replacement | Apply receives authenticated root and finalized temporal facts; real Apply failure rejects before acknowledgement while retaining the verified checkpoint |
-| Deployment item missing manifest media type | Rejected |
-| Resource manager signs a delivery with an unenrolled key | Rejected |
-| Resource manager changes assertion bytes after the user signs | Rejected by content digest binding |
-| Resource manager wins first enrollment for a claimed subject | Accepted (TOFU limitation) |
-| Resource manager substitutes the key after the mapping is retained | Rejected |
-| Resource manager bypasses RBAC but forwards genuine evidence | Accepted by the agent |
-| Unknown root provenance type | Fail closed |
-| Unsupported provenance type or unreadable predicate encountered during supporting lookup | Skipped; required relation must still be found and fully verified |
-| Trusted lookup missing, or reporting success with nil/the wrong implementation type | Rejected when encountered |
-| Second bootstrap of an initialized verifier | Rejected |
-| Lost acknowledgement then retry | Completed resource generation is a no-op; manager cache catches up via stale-checkpoint recovery |
-| Public verifier with independent application | Verification produces a complete action without effects; acceptance owns the final fence |
-| Optional precheck and invalid completed retry | Early lookup succeeds without support; deferred lookup may reject the retry without changing earlier completion |
-| Generation advances between precheck and acceptance | Final acceptance rejects stale work and preserves newer effects |
-| Queued acceptance before effects | ACK follows full evaluation and retained work; incomplete in-progress retries still require support |
-| Newer accepted generation has no effects yet | Queued execution rejects older work against the accepted high-water mark |
-| Evaluation or acceptance fails | No ACK or accepted-generation advancement; transient guards and attempts are closed |
-| Completed put or removal retried without support | Root still verifies; no support lookup or manifest derivation; original live view or removed state is preserved |
-| Invalid signature or scope on a completed key | Rejected before the generation no-op |
-| Scope/action mismatch, or stale generation found by the default precheck, with unusable support | Rejected before supporting lookup or verification |
-| Higher managed-resource generation without its relation | Rejected without advancing the generation marker |
-| Removal loses its acknowledgement, then retries; a stale put follows | Retry succeeds, checkpoint recovers, and the retained removal generation rejects resurrection |
-| Missing, null, empty, or malformed resource type | Rejected at common predicate decoding; unconstructed producer values cannot be encoded for signing |
-| Lost acknowledgement, other target advances the log, then retry | Agent reports a stale checkpoint; manager rebuilds proofs without appending evidence |
-| Rejected delivery after a verified log update | Log checkpoint advances; its normal failure response updates the manager cache without applying or growing the log |
-| Package constructed from an older `From` than the retained checkpoint | Stale, even when equal-size RFC 6962 consistency against the retained head would no-op, and even when the successor lags or forks that head |
-| `From` newer than retained, or same-size different `From` root | Rejected as a log fork, not reported as stale |
-| Delivery to B while A is idle, then delivery to A | A's consistency proof covers B's leaf without disclosing B's evidence |
-| Root Item inclusion does not prove root evidence identity | Rejected |
-| Forked or skip-ahead log proofs | Rejected as a log fork, not reported as stale |
-| Duplicate root/supporting identity in one couriered package | Rejected before log preparation or apply |
-| Requested relation at the last supporting position within the 256-statement package cap | Found without a separate item scan limit; each supporting item is lookup-parsed at most once |
-| Repeated lookup for a discovered key or an exhausted missing key | No additional lookup parsing |
-| Additional relation claims for a discovered type | Preserve the first mapping; trailing claims remain unparsed unless another lookup reaches them |
-| Good selected relation followed by a bad same-type claim | Accepted without examining the later claim |
-| Bad selected relation followed by a good same-type claim | Rejected without examining the later claim |
-| Unrelated type with a well-formed bad inclusion | Never occurrence-verified; requested relation still applies |
-| False tentative relation purpose or resource type | Rejected by authenticated reselection/semantic checks; no dependency edge |
-| Shared issuer, distinct consumer/provider partitions with the same subject | Separate principals; relation uses provider policy and provisioned tenant |
-| Consumer/provider policies independently require logging | All four combinations apply; only required identities register and retries add no leaves |
-| Mechanism requires logging while delivery policy makes it optional | Inclusion remains required at RM and target |
-| Tenant exception before default, or default before exception | First match controls logging at RM and target, including consumer/provider policies and retries |
-| First matching policy fails while a later policy could verify | Rejected without policy fallback |
-| Omitted tenant hint would select a different policy entry | Rejected after authentication |
-| Missing or duplicate profile configuration references | Invalid configuration before profile attempts |
-| Caller has the same issuer/subject but another tenant partition | RM rejects enrollment or delivery |
-| Authenticated relation with a mismatched or missing platform provider reference | Rejected before dependency selection or apply |
-| Signed delivery scope | Carries external tenant identity; internal routing ID stays in RM permission requests |
-| 100 targets across 10 agents, 25-target batches | Fill agents as 10/10/5, then 5/10/10; one prepared session across batches |
-| One agent with independent target generations | Each tenant/target/resource has its own generation fence; cached authentication cannot retarget a signed scope |
-| Shared provider relation used by two targets | Authenticate once under the frozen state view; evaluate each target's semantics independently |
-| Statement limit or full ordinary catalog with pending state | Shorten target batching or send a separate bounded state-only page |
-| Unavailable route alongside ready work | Ready agent continues; unavailable outbox work stays pending |
-| Bad enrollment with valid native structure and unrelated good work | Retain native successor plus bounded exception; reject the bad event and accept unrelated work |
-| Invalid later state proof | Retain the verified prefix, report both cursor types, and run no ordinary work |
-| Exception capacity exhausted | Refuse that native successor while retaining independently verified common-log progress |
-| Completed target retry with new required state | Process required state before the ordinary completion shortcut |
-| Lost lifecycle ACK through JSON transport | Recover both cursors through one normal stale response; no duplicate transition or log leaf |
-| Ordinary proofs prepared before an unacknowledged native advance within the same common-log prefix | Report the explicitly named native scope without a required update, then repin only the stale work |
-| Delayed suite application after verifier state changes | Reject the stale apply; reevaluation can produce a fresh fenced event |
-| Lifecycle first registered before admission, or native preparation fails | Registration is inert and its position is reused; preparation failure commits nothing |
-| Packet mutation or proof reads concurrent with new appends | Repository/proof caches remain isolated; pinned Merkle proofs remain valid without races |
+| Scenario                                                                                                                | Result                                                                                                                                                    |
+| ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Producer enrolls and signs a `deployment/v1` authorization                                                              | Target applies the typed manifests                                                                                                                        |
+| Enrollment is logged and Delivered to every registered agent                                                            | One evidence-log leaf and two dispatches; both agents Apply the mapping; later content consistency-proves over the enrollment leaf                        |
+| Root plus two supporting statements under log-required policies                                                         | Three new evidence-log leaves; stored delivery holds identities, not duplicate bytes                                                                      |
+| Same supporting evidence reused in a later delivery                                                                     | First index retained; log grows only for new evidence                                                                                                     |
+| Same evidence resubmitted after intervening leaves                                                                      | Canonical index does not move; no new leaf                                                                                                                |
+| Duplicate supporting evidence in one acceptance                                                                         | One leaf; stored support lists the identity once                                                                                                          |
+| Root repeated in support                                                                                                | Omitted from stored support; one leaf                                                                                                                     |
+| Accept without a registered route, then Dispatch                                                                        | Evidence is registered; outbox stays pending until the route exists; Dispatch does not append                                                             |
+| Acknowledged Dispatch retry                                                                                             | No-op; no new leaf and no repeated authorization                                                                                                          |
+| Common reserved relation or trust-update root, even when a profile claims ownership                                     | Fail closed without suite `Apply` or ordinary effects                                                                                                     |
+| Policy-matched predicate the profile does not `Owns`                                                                    | Fail closed without calling suite `Apply`                                                                                                                 |
+| Producer signs a `managed-resource/v1` spec with an addon-signed fulfillment relation                                   | Target applies the derived manifest of the relation's media type; supporting items carry inclusions at their canonical indexes                            |
+| Managed resource with no relation, wrong resource type, or unenrolled relation signer                                   | Rejected                                                                                                                                                  |
+| Fulfillment relation couriered with a deployment                                                                        | Ignored; deployment apply is unchanged                                                                                                                    |
+| Tampered unused supporting inclusion                                                                                    | Ignored; deployment still applies                                                                                                                         |
+| Malformed proof digest on unused support                                                                                | Rejected during structural catalog validation                                                                                                             |
+| Tampered used supporting inclusion                                                                                      | Rejected; checkpoint still advances                                                                                                                       |
+| Missing used supporting inclusion under a log-required policy                                                           | Rejected; checkpoint still advances                                                                                                                       |
+| Unknown root predicate                                                                                                  | Fail closed                                                                                                                                               |
+| Authenticated fulfillment relation presented as the root                                                                | Rejected by predicate dispatch; no effects                                                                                                                |
+| Original intent reused as a dependency of a later delivery                                                              | Same assertion-purpose policy; verified once per identity in each delivery                                                                                |
+| Cached authentication used for different semantic tenant checks                                                         | Matching use succeeds, mismatched use fails; one profile attempt, no edge from the rejected use                                                           |
+| Selected root/relation with retained temporal boundary evidence                                                         | Completed action includes selected identities and successful normalized boundary basis, without new proofs for retained identities                        |
+| Independently authenticated but unused evidence, or failed profile attempt                                              | Its distinctive evidence basis is excluded                                                                                                                |
+| A temporal basis entry already names a subsequently selected relation                                                   | That relation's own validity-basis contribution is still merged                                                                                           |
+| Shared dependencies used repeatedly                                                                                     | One contribution per selected node, one authentication per identity, semantic checks on every use, and a detached sorted snapshot                         |
+| Circular or invalid required premise, including cached authentication, or an exhausted active-depth/selected-edge bound | Evaluation rejects without an action or effects despite earlier partial basis accumulation                                                                |
+| Complete ordinary action and mutated applied observation                                                                | Root identity, principal, scope, predicate, exact manifests, and basis are retained; observation changes cannot alter retained or cached data             |
+| Managed-resource spec with internal whitespace and a misleading tentative media type                                    | Final manifest uses exact authenticated spec bytes and the authenticated relation's media type                                                            |
+| Removal action                                                                                                          | Complete action is derived before apply; afterward only the generation marker remains                                                                     |
+| Concurrent ordinary deliveries                                                                                          | The application fence retains the newer accepted action                                                                                                   |
+| Root and relation use different installed provenance types                                                              | Each uses its own real native verifier/source policy through Deliver and retains the common action                                                        |
+| Real suite-owned enrollment or conflicting key replacement                                                              | Apply receives authenticated root and finalized temporal facts; real Apply failure rejects before acknowledgement while retaining the verified checkpoint |
+| Deployment item missing manifest media type                                                                             | Rejected                                                                                                                                                  |
+| Resource manager signs a delivery with an unenrolled key                                                                | Rejected                                                                                                                                                  |
+| Resource manager changes assertion bytes after the user signs                                                           | Rejected by content digest binding                                                                                                                        |
+| Resource manager wins first enrollment for a claimed subject                                                            | Accepted (TOFU limitation)                                                                                                                                |
+| Resource manager substitutes the key after the mapping is retained                                                      | Rejected                                                                                                                                                  |
+| Resource manager bypasses RBAC but forwards genuine evidence                                                            | Accepted by the agent                                                                                                                                     |
+| Unknown root provenance type                                                                                            | Fail closed                                                                                                                                               |
+| Unsupported provenance type or unreadable predicate encountered during supporting lookup                                | Skipped; required relation must still be found and fully verified                                                                                         |
+| Trusted lookup missing, or reporting success with nil/the wrong implementation type                                     | Rejected when encountered                                                                                                                                 |
+| Second bootstrap of an initialized verifier                                                                             | Rejected                                                                                                                                                  |
+| Lost acknowledgement then retry                                                                                         | Completed resource generation is a no-op; manager cache catches up via stale-checkpoint recovery                                                          |
+| Public verifier with independent application                                                                            | Verification produces a complete action without effects; acceptance owns the final fence                                                                  |
+| Optional precheck and invalid completed retry                                                                           | Early lookup succeeds without support; deferred lookup may reject the retry without changing earlier completion                                           |
+| Generation advances between precheck and acceptance                                                                     | Final acceptance rejects stale work and preserves newer effects                                                                                           |
+| Queued acceptance before effects                                                                                        | ACK follows full evaluation and retained work; incomplete in-progress retries still require support                                                       |
+| Newer accepted generation has no effects yet                                                                            | Queued execution rejects older work against the accepted high-water mark                                                                                  |
+| Evaluation or acceptance fails                                                                                          | No ACK or accepted-generation advancement; transient guards and attempts are closed                                                                       |
+| Completed put or removal retried without support                                                                        | Root still verifies; no support lookup or manifest derivation; original live view or removed state is preserved                                           |
+| Invalid signature or scope on a completed key                                                                           | Rejected before the generation no-op                                                                                                                      |
+| Scope/action mismatch, or stale generation found by the default precheck, with unusable support                         | Rejected before supporting lookup or verification                                                                                                         |
+| Higher managed-resource generation without its relation                                                                 | Rejected without advancing the generation marker                                                                                                          |
+| Removal loses its acknowledgement, then retries; a stale put follows                                                    | Retry succeeds, checkpoint recovers, and the retained removal generation rejects resurrection                                                             |
+| Missing, null, empty, or malformed resource type                                                                        | Rejected at common predicate decoding; unconstructed producer values cannot be encoded for signing                                                        |
+| Lost acknowledgement, other target advances the log, then retry                                                         | Agent reports a stale checkpoint; manager rebuilds proofs without appending evidence                                                                      |
+| Rejected delivery after a verified log update                                                                           | Log checkpoint advances; its normal failure response updates the manager cache without applying or growing the log                                        |
+| Package constructed from an older `From` than the retained checkpoint                                                   | Stale, even when equal-size RFC 6962 consistency against the retained head would no-op, and even when the successor lags or forks that head               |
+| `From` newer than retained, or same-size different `From` root                                                          | Rejected as a log fork, not reported as stale                                                                                                             |
+| Delivery to B while A is idle, then delivery to A                                                                       | A's consistency proof covers B's leaf without disclosing B's evidence                                                                                     |
+| Root Item inclusion does not prove root evidence identity                                                               | Rejected                                                                                                                                                  |
+| Forked or skip-ahead log proofs                                                                                         | Rejected as a log fork, not reported as stale                                                                                                             |
+| Duplicate root/supporting identity in one couriered package                                                             | Rejected before log preparation or apply                                                                                                                  |
+| Requested relation at the last supporting position within the 256-statement package cap                                 | Found without a separate item scan limit; each supporting item is lookup-parsed at most once                                                              |
+| Repeated lookup for a discovered key or an exhausted missing key                                                        | No additional lookup parsing                                                                                                                              |
+| Additional relation claims for a discovered type                                                                        | Preserve the first mapping; trailing claims remain unparsed unless another lookup reaches them                                                            |
+| Good selected relation followed by a bad same-type claim                                                                | Accepted without examining the later claim                                                                                                                |
+| Bad selected relation followed by a good same-type claim                                                                | Rejected without examining the later claim                                                                                                                |
+| Unrelated type with a well-formed bad inclusion                                                                         | Never occurrence-verified; requested relation still applies                                                                                               |
+| False tentative relation purpose or resource type                                                                       | Rejected by authenticated reselection/semantic checks; no dependency edge                                                                                 |
+| Shared issuer, distinct consumer/provider partitions with the same subject                                              | Separate principals; relation uses provider policy and provisioned tenant                                                                                 |
+| Consumer/provider policies independently require logging                                                                | All four combinations apply; only required identities register and retries add no leaves                                                                  |
+| Mechanism requires logging while delivery policy makes it optional                                                      | Inclusion remains required at RM and target                                                                                                               |
+| Tenant exception before default, or default before exception                                                            | First match controls logging at RM and target, including consumer/provider policies and retries                                                           |
+| First matching policy fails while a later policy could verify                                                           | Rejected without policy fallback                                                                                                                          |
+| Omitted tenant hint would select a different policy entry                                                               | Rejected after authentication                                                                                                                             |
+| Missing or duplicate profile configuration references                                                                   | Invalid configuration before profile attempts                                                                                                             |
+| Caller has the same issuer/subject but another tenant partition                                                         | RM rejects enrollment or delivery                                                                                                                         |
+| Authenticated relation with a mismatched or missing platform provider reference                                         | Rejected before dependency selection or apply                                                                                                             |
+| Signed delivery scope                                                                                                   | Carries external tenant identity; internal routing ID stays in RM permission requests                                                                     |
+| 100 targets across 10 agents, 25-target batches                                                                         | Fill agents as 10/10/5, then 5/10/10; one prepared session across batches                                                                                 |
+| One agent with independent target generations                                                                           | Each tenant/target/resource has its own generation fence; cached authentication cannot retarget a signed scope                                            |
+| Shared provider relation used by two targets                                                                            | Authenticate once under the frozen state view; evaluate each target's semantics independently                                                             |
+| Statement limit or full ordinary catalog with pending state                                                             | Shorten target batching or send a separate bounded state-only page                                                                                        |
+| Unavailable route alongside ready work                                                                                  | Ready agent continues; unavailable outbox work stays pending                                                                                              |
+| Bad enrollment with valid native structure and unrelated good work                                                      | Retain native successor plus bounded exception; reject the bad event and accept unrelated work                                                            |
+| Invalid later state proof                                                                                               | Retain the verified prefix, report both cursor types, and run no ordinary work                                                                            |
+| Exception capacity exhausted                                                                                            | Refuse that native successor while retaining independently verified common-log progress                                                                   |
+| Completed target retry with new required state                                                                          | Process required state before the ordinary completion shortcut                                                                                            |
+| Lost lifecycle ACK through JSON transport                                                                               | Recover both cursors through one normal stale response; no duplicate transition or log leaf                                                               |
+| Ordinary proofs prepared before an unacknowledged native advance within the same common-log prefix                      | Report the explicitly named native scope without a required update, then repin only the stale work                                                        |
+| Delayed suite application after verifier state changes                                                                  | Reject the stale apply; reevaluation can produce a fresh fenced event                                                                                     |
+| Lifecycle first registered before admission, or native preparation fails                                                | Registration is inert and its position is reused; preparation failure commits nothing                                                                     |
+| Packet mutation or proof reads concurrent with new appends                                                              | Repository/proof caches remain isolated; pinned Merkle proofs remain valid without races                                                                  |
 
 ## Run it
 
@@ -682,17 +685,17 @@ Standalone `poc/` modules are intentionally outside the Nx project graph.
 
 ## File guide
 
-| Path | Purpose |
-| --- | --- |
-| `protocol/` | TypedEvidence, Item, Principal, AuthorityConfig, selection coordinator (`SelectAndVerify` on Item), evidence-log update and inclusion, ordered-log and validity-window types, `VerifiedSubjectTemporalInfo` on `ApplyRequest`, and the three APIs |
-| `internal/merklelog/` | In-memory RFC 6962 compact-range store copied from the v3 POC |
-| `temporal/` | Named source-log preparation through `PrepareLogs`; memoizing `VerifyOccurrence` |
-| `internal/statefixture/` | Reusable test profile with real signatures and RFC 6962 native proofs for progression, exceptions, and feedback; not continuity/v3 |
-| `directkey/` | Naive profile: enrollment, signature encoding, retained mapping, trivial Prepare/Finish session |
-| `producer/` | Controlled-producer role |
-| `resourcemanager/` | Authorization, canonical registration/native unit of work, source logs, outbox, reusable assembly, agent-first batching, cursor feedback, compromise harness |
-| `deliveryagent/` | Bootstrap, bounded agent catalog, ordered state phase, shared authentication with per-target semantics, fenced safe acceptance |
-| `provenance_test.go`, `policy_integration_test.go`, `state_contract_test.go` | End-to-end guarantees, source-tenant isolation, streamed state/exception/cursor recovery, and accepted direct-key TOFU limitation |
+| Path                                                                         | Purpose                                                                                                                                                                                                                                           |
+| ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `protocol/`                                                                  | TypedEvidence, Item, Principal, AuthorityConfig, selection coordinator (`SelectAndVerify` on Item), evidence-log update and inclusion, ordered-log and validity-window types, `VerifiedSubjectTemporalInfo` on `ApplyRequest`, and the three APIs |
+| `internal/merklelog/`                                                        | In-memory RFC 6962 compact-range store copied from the v3 POC                                                                                                                                                                                     |
+| `temporal/`                                                                  | Named source-log preparation through `PrepareLogs`; memoizing `VerifyOccurrence`                                                                                                                                                                  |
+| `internal/statefixture/`                                                     | Reusable test profile with real signatures and RFC 6962 native proofs for progression, exceptions, and feedback; not continuity/v3                                                                                                                |
+| `directkey/`                                                                 | Naive profile: enrollment, signature encoding, retained mapping, trivial Prepare/Finish session                                                                                                                                                   |
+| `producer/`                                                                  | Controlled-producer role                                                                                                                                                                                                                          |
+| `resourcemanager/`                                                           | Authorization, canonical registration/native unit of work, source logs, outbox, reusable assembly, agent-first batching, cursor feedback, compromise harness                                                                                      |
+| `deliveryagent/`                                                             | Bootstrap, bounded agent catalog, ordered state phase, shared authentication with per-target semantics, fenced safe acceptance                                                                                                                    |
+| `provenance_test.go`, `policy_integration_test.go`, `state_contract_test.go` | End-to-end guarantees, source-tenant isolation, streamed state/exception/cursor recovery, and accepted direct-key TOFU limitation                                                                                                                 |
 
 ## Recommended next experiments
 

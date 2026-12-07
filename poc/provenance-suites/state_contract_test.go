@@ -32,7 +32,7 @@ func TestProfileStateProgressSeparatesExceptionsFromTargetAcceptance(t *testing.
 	if err := s.manager.DispatchMany(context.Background(), work.DispatchIDs, 25); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.agent.Applied(deploymentName("good-work")); !ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("good-work")); !ok {
 		t.Fatal("unrelated target work was blocked by Carol's exception")
 	}
 	if s.nativeTarget.ExceptionCount() != 1 || s.nativeTarget.HasKey(carol.Principal()) || !s.nativeTarget.HasKey(alice.Principal()) {
@@ -62,7 +62,7 @@ func TestProfileStateLostAcknowledgementRecoversBothCursors(t *testing.T) {
 	if err := s.manager.DispatchMany(context.Background(), receipt.DispatchIDs, 25); !errors.Is(err, deliveryagent.ErrAcknowledgementLost) {
 		t.Fatalf("lost ACK = %v", err)
 	}
-	acknowledged, _ := s.manager.AgentCheckpoint(testTarget)
+	acknowledged, _ := s.manager.AgentLogCheckpoint("verifier-east", protocol.TenantEvidenceLog(testTenantIdentity()))
 	if s.head(t).Size != 1 || acknowledged.Size != 0 {
 		t.Fatal("lost response changed the RM's cache or lost verifier progress")
 	}
@@ -220,7 +220,7 @@ func TestProfileStateCatchupKeepsPreparedSessionAcrossBoundedPages(t *testing.T)
 	if s.head(t).Size != 3 || s.nativeTarget.AdvanceCount() != 3 {
 		t.Fatal("catchup did not process every introducing event once")
 	}
-	if _, ok := s.agent.Applied(deploymentName("after-catchup")); !ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("after-catchup")); !ok {
 		t.Fatal("ordinary work did not follow catchup")
 	}
 }
@@ -263,7 +263,7 @@ func TestProfileStateStructuralFailureKeepsVerifiedPrefix(t *testing.T) {
 	if s.head(t).Size != 1 || s.nativeTarget.AdvanceCount() != 1 {
 		t.Fatal("structural failure installed the invalid successor or rolled back the verified prefix")
 	}
-	if _, ok := s.agent.Applied(deploymentName("pending")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("pending")); ok {
 		t.Fatal("ordinary target work ran after an incomplete state phase")
 	}
 	out := s.wire.outcomes()[0]
@@ -363,7 +363,7 @@ func newStateScenario(t *testing.T, pageSize, exceptionCapacity int) *stateScena
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier, err := deliveryagent.NewVerifier(deliveryagent.Config{Tenant: tenant, TargetID: testTarget}, func(kind protocol.ProvenanceType) (protocol.TargetAPI, bool) {
+	verifier, err := deliveryagent.NewVerifier(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(testTarget), Tenant: tenant}}}, func(kind protocol.ProvenanceType) (protocol.TargetAPI, bool) {
 		return nativeTarget, kind == statefixture.ProvenanceType
 	})
 	if err != nil {

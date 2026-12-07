@@ -39,7 +39,7 @@ func TestRequestedRelationUsesItsOwnInstalledImplementationAndPolicy(t *testing.
 	authority.DeliveryPolicies = append(authority.DeliveryPolicies, sessionPolicy(protocol.PredicateTypeManagedResourceV1, authority.ProvenanceProfiles[0]))
 	// Compose the public verifier with explicit installed implementations and
 	// independent application state, including preparation and final acceptance.
-	verifier, err := NewVerifier(Config{Tenant: sessionTenant(), ProviderTenant: providerPrincipal.Tenant(), TargetID: "target-test"}, catalogLookup(map[protocol.ProvenanceType]protocol.TargetAPI{
+	verifier, err := NewVerifier(Config{Targets: []TargetConfig{{ID: "target-test", Tenant: sessionTenant(), ProviderTenant: providerPrincipal.Tenant()}}}, catalogLookup(map[protocol.ProvenanceType]protocol.TargetAPI{
 		rootCounted.ProvenanceType():     rootCounted,
 		relationCounted.ProvenanceType(): relationCounted,
 	}))
@@ -53,10 +53,10 @@ func TestRequestedRelationUsesItsOwnInstalledImplementationAndPolicy(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := agent.Deliver(pkg); err != nil {
+	if err := deliverForTest(agent, pkg); err != nil {
 		t.Fatal(err)
 	}
-	view, ok := agent.Applied("//open-cluster-management.io/clusters/test")
+	view, ok := agent.AppliedFor("target-test", "//open-cluster-management.io/clusters/test")
 	if !ok {
 		t.Fatal("mixed provenance delivery did not apply")
 	}

@@ -18,7 +18,11 @@ type PreparedLogs struct {
 // PrepareLogs validates all required log transitions under authenticated source
 // configuration. It does not compare indices or roots belonging to different
 // logs and does not accept courier-created namespaces. Item occurrences are
-// checked independently when each statement is reached.
+// checked independently when each statement is reached. From must equal the
+// retained checkpoint exactly. An older From is stale even when its successor
+// matches, lags, or forks the retained head. A newer From, same-size different
+// From root, rollback from an exact From, or invalid consistency proof is invalid.
+// Successful consistency progression is independent of later item rejection.
 func PrepareLogs(retained map[protocol.LogDomainID]protocol.Checkpoint, updates []protocol.EvidenceLogUpdate, trust protocol.TrustConfiguration) (PreparedLogs, error) {
 	next := maps.Clone(retained)
 	if next == nil {
@@ -46,7 +50,7 @@ func PrepareLogs(retained map[protocol.LogDomainID]protocol.Checkpoint, updates 
 		}
 		if update.From != previous {
 			if update.From.Size < previous.Size {
-				return PreparedLogs{}, &CheckpointStaleError{checkpoint: previous, cause: protocol.ErrStaleState}
+				return PreparedLogs{}, fmt.Errorf("%w: From size %d precedes retained size %d for %v", protocol.ErrStaleState, update.From.Size, previous.Size, update.Domain)
 			}
 			return PreparedLogs{}, fmt.Errorf("%w: From differs from the retained checkpoint for its log", protocol.ErrInvalidLogUpdate)
 		}

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
-	"github.com/stolostron/ocm-fleet/poc/provenance-suites/resourcemanager"
 )
 
 func TestEvidenceCatalogRejectsDuplicateIdentities(t *testing.T) {
@@ -26,7 +25,7 @@ func TestEvidenceCatalogRejectsDuplicateIdentities(t *testing.T) {
 		{name: "conflicting inclusion material", clone: inclusionConflict},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: root, Supporting: []protocol.Item{test.clone}}, catalogLookup(nil), defaultVerificationLimits())
+			_, err := newCatalogForTest(packageForTest("target-test", root, []protocol.Item{test.clone}), catalogLookup(nil), defaultVerificationLimits())
 			if !errors.Is(err, errDuplicateEvidenceIdentity) {
 				t.Fatalf("newEvidenceCatalog error = %v, want duplicate identity", err)
 			}
@@ -47,9 +46,7 @@ func TestEvidenceCatalogPreservesEmptyEvidenceBytesAndIdentity(t *testing.T) {
 		t.Fatalf("evidence identity: %v", err)
 	}
 
-	catalog, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{
-		Root: protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}},
-	}, catalogLookup(nil), defaultVerificationLimits())
+	catalog, err := newCatalogForTest(packageForTest("target-test", protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}}, nil), catalogLookup(nil), defaultVerificationLimits())
 	if err != nil {
 		t.Fatalf("newEvidenceCatalog: %v", err)
 	}
@@ -76,124 +73,110 @@ func TestEvidenceCatalogEnforcesPackageBoundsAtExactLimit(t *testing.T) {
 	}
 	tests := []struct {
 		name      string
-		pkg       resourcemanager.DeliveryPackage
+		pkg       protocol.AgentPackage
 		limits    verificationLimits
 		wantLimit bool
 	}{
 		{
-			name: "statement count exact",
-			pkg: resourcemanager.DeliveryPackage{
-				Root:       catalogItem("r", ""),
-				Supporting: []protocol.Item{catalogItem("s", "")},
-			},
+			name:      "statement count exact",
+			pkg:       packageForTest("target-test", catalogItem("r", ""), []protocol.Item{catalogItem("s", "")}),
 			limits:    limitsWith(verificationLimits{maxStatements: 2}),
 			wantLimit: false,
 		},
 		{
-			name: "statement count over",
-			pkg: resourcemanager.DeliveryPackage{
-				Root:       catalogItem("r", ""),
-				Supporting: []protocol.Item{catalogItem("s1", ""), catalogItem("s2", "")},
-			},
+			name:      "statement count over",
+			pkg:       packageForTest("target-test", catalogItem("r", ""), []protocol.Item{catalogItem("s1", ""), catalogItem("s2", "")}),
 			limits:    limitsWith(verificationLimits{maxStatements: 2}),
 			wantLimit: true,
 		},
 		{
 			name:   "per item evidence exact",
-			pkg:    resourcemanager.DeliveryPackage{Root: byteItem(strings.Repeat("e", 4), "")},
+			pkg:    packageForTest("target-test", byteItem(strings.Repeat("e", 4), ""), nil),
 			limits: limitsWith(verificationLimits{maxEvidencePerItem: 4}),
 		},
 		{
 			name:      "per item evidence over",
-			pkg:       resourcemanager.DeliveryPackage{Root: byteItem(strings.Repeat("e", 5), "")},
+			pkg:       packageForTest("target-test", byteItem(strings.Repeat("e", 5), ""), nil),
 			limits:    limitsWith(verificationLimits{maxEvidencePerItem: 4}),
 			wantLimit: true,
 		},
 		{
-			name: "total evidence exact",
-			pkg: resourcemanager.DeliveryPackage{
-				Root:       byteItem(strings.Repeat("r", 3), ""),
-				Supporting: []protocol.Item{byteItem(strings.Repeat("s", 3), "")},
-			},
+			name:   "total evidence exact",
+			pkg:    packageForTest("target-test", byteItem(strings.Repeat("r", 3), ""), []protocol.Item{byteItem(strings.Repeat("s", 3), "")}),
 			limits: limitsWith(verificationLimits{maxTotalEvidence: 6}),
 		},
 		{
-			name: "total evidence over",
-			pkg: resourcemanager.DeliveryPackage{
-				Root:       byteItem(strings.Repeat("r", 3), ""),
-				Supporting: []protocol.Item{byteItem(strings.Repeat("s", 4), "")},
-			},
+			name:      "total evidence over",
+			pkg:       packageForTest("target-test", byteItem(strings.Repeat("r", 3), ""), []protocol.Item{byteItem(strings.Repeat("s", 4), "")}),
 			limits:    limitsWith(verificationLimits{maxTotalEvidence: 6}),
 			wantLimit: true,
 		},
 		{
 			name:   "per item support exact",
-			pkg:    resourcemanager.DeliveryPackage{Root: byteItem("r", strings.Repeat("s", 4))},
+			pkg:    packageForTest("target-test", byteItem("r", strings.Repeat("s", 4)), nil),
 			limits: limitsWith(verificationLimits{maxSupportPerItem: 4}),
 		},
 		{
 			name:      "per item support over",
-			pkg:       resourcemanager.DeliveryPackage{Root: byteItem("r", strings.Repeat("s", 5))},
+			pkg:       packageForTest("target-test", byteItem("r", strings.Repeat("s", 5)), nil),
 			limits:    limitsWith(verificationLimits{maxSupportPerItem: 4}),
 			wantLimit: true,
 		},
 		{
-			name: "total support exact",
-			pkg: resourcemanager.DeliveryPackage{
-				Root:       byteItem("r", "ssss"),
-				Supporting: []protocol.Item{byteItem("s", "tttt")},
-			},
+			name:   "total support exact",
+			pkg:    packageForTest("target-test", byteItem("r", "ssss"), []protocol.Item{byteItem("s", "tttt")}),
 			limits: limitsWith(verificationLimits{maxTotalSupport: 8}),
 		},
 		{
-			name: "total support over",
-			pkg: resourcemanager.DeliveryPackage{
-				Root:       byteItem("r", "ssss"),
-				Supporting: []protocol.Item{byteItem("s", "ttttt")},
-			},
+			name:      "total support over",
+			pkg:       packageForTest("target-test", byteItem("r", "ssss"), []protocol.Item{byteItem("s", "ttttt")}),
 			limits:    limitsWith(verificationLimits{maxTotalSupport: 8}),
 			wantLimit: true,
 		},
 		{
 			name: "per proof hashes exact",
-			pkg: resourcemanager.DeliveryPackage{
-				Root: catalogItem("r", ""),
-				EvidenceLog: &protocol.EvidenceLogUpdate{
-					ConsistencyProof: []protocol.Digest{validHash},
-				},
-			},
+			pkg: packageForTest("target-test", catalogItem("r", ""), nil, protocol.EvidenceLogUpdate{
+				ConsistencyProof: []protocol.Digest{validHash},
+			}),
 			limits: limitsWith(verificationLimits{maxProofHashes: 1}),
 		},
 		{
 			name: "per proof hashes over",
-			pkg: resourcemanager.DeliveryPackage{
-				Root: catalogItem("r", ""),
-				EvidenceLog: &protocol.EvidenceLogUpdate{
-					ConsistencyProof: []protocol.Digest{validHash, validHash},
-				},
-			},
+			pkg: packageForTest("target-test", catalogItem("r", ""), nil, protocol.EvidenceLogUpdate{
+				ConsistencyProof: []protocol.Digest{validHash, validHash},
+			}),
 			limits:    limitsWith(verificationLimits{maxProofHashes: 1}),
 			wantLimit: true,
 		},
 		{
 			name: "encoded proof bytes exact",
-			pkg: resourcemanager.DeliveryPackage{
-				Root: rootWithInclusion,
-				EvidenceLog: &protocol.EvidenceLogUpdate{
-					ConsistencyProof: []protocol.Digest{validHash},
-				},
-			},
+			pkg: packageForTest("target-test", rootWithInclusion, nil, protocol.EvidenceLogUpdate{
+				ConsistencyProof: []protocol.Digest{validHash},
+			}),
 			limits: limitsWith(verificationLimits{maxProofBytes: 2 * len(validHash)}),
 		},
 		{
 			name: "encoded proof bytes over",
-			pkg: resourcemanager.DeliveryPackage{
-				Root:       rootWithInclusion,
-				Supporting: []protocol.Item{supportWithInclusion},
-				EvidenceLog: &protocol.EvidenceLogUpdate{
-					ConsistencyProof: []protocol.Digest{validHash},
-				},
-			},
+			pkg: packageForTest("target-test", rootWithInclusion, []protocol.Item{supportWithInclusion}, protocol.EvidenceLogUpdate{
+				ConsistencyProof: []protocol.Digest{validHash},
+			}),
+			limits:    limitsWith(verificationLimits{maxProofBytes: 2 * len(validHash)}),
+			wantLimit: true,
+		},
+		{
+			name: "multiple named logs and inclusion exact",
+			pkg: packageForTest("target-test", rootWithInclusion, nil,
+				protocol.EvidenceLogUpdate{Domain: protocol.TenantEvidenceLog(sessionTenant()), ConsistencyProof: []protocol.Digest{validHash}},
+				protocol.EvidenceLogUpdate{Domain: protocol.TenantEvidenceLog(otherSessionTenant()), ConsistencyProof: []protocol.Digest{validHash}},
+			),
+			limits: limitsWith(verificationLimits{maxProofBytes: 3 * len(validHash)}),
+		},
+		{
+			name: "multiple named logs and inclusion over",
+			pkg: packageForTest("target-test", rootWithInclusion, nil,
+				protocol.EvidenceLogUpdate{Domain: protocol.TenantEvidenceLog(sessionTenant()), ConsistencyProof: []protocol.Digest{validHash}},
+				protocol.EvidenceLogUpdate{Domain: protocol.TenantEvidenceLog(otherSessionTenant()), ConsistencyProof: []protocol.Digest{validHash}},
+			),
 			limits:    limitsWith(verificationLimits{maxProofBytes: 2 * len(validHash)}),
 			wantLimit: true,
 		},
@@ -201,7 +184,7 @@ func TestEvidenceCatalogEnforcesPackageBoundsAtExactLimit(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := newEvidenceCatalog(test.pkg, catalogLookup(nil), test.limits)
+			_, err := newCatalogForTest(test.pkg, catalogLookup(nil), test.limits)
 			if test.wantLimit {
 				if !errors.Is(err, errVerificationWorkLimit) {
 					t.Fatalf("newEvidenceCatalog error = %v, want work limit", err)
@@ -229,7 +212,7 @@ func TestEvidenceCatalogBoundsEnvelopeFieldsAlongsideBytes(t *testing.T) {
 			Bytes:     []byte("u"),
 		}),
 	}}
-	_, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: exact}, catalogLookup(nil), limitsWith(verificationLimits{
+	_, err := newCatalogForTest(packageForTest("target-test", exact, nil), catalogLookup(nil), limitsWith(verificationLimits{
 		maxEvidencePerItem: 5,
 		maxTotalEvidence:   5,
 		maxSupportPerItem:  4,
@@ -245,33 +228,27 @@ func TestEvidenceCatalogBoundsEnvelopeFieldsAlongsideBytes(t *testing.T) {
 	evidenceMediaTypeOver.Evidence.MediaType = protocol.MediaType(strings.Repeat("m", 5))
 	supportMediaTypeOver := protocol.Item{}
 	supportMediaTypeOver.Support.MediaType = protocol.MediaType(strings.Repeat("s", 5))
-	evidenceAggregate := resourcemanager.DeliveryPackage{
-		Root: protocol.Item{SignedStatement: protocol.SignedStatement{
-			Evidence: protocol.TypedEvidence{ProvenanceType: "rr"},
-		}},
-		Supporting: []protocol.Item{{SignedStatement: protocol.SignedStatement{
-			Evidence: protocol.TypedEvidence{Encoded: protocol.Encoded{MediaType: "ss"}},
-		}}},
-	}
-	supportAggregate := resourcemanager.DeliveryPackage{
-		Root: protocol.Item{SignedStatement: protocol.SignedStatement{
-			Evidence: protocol.TypedEvidence{ProvenanceType: "r"},
-			Support:  protocol.SupportMaterial(protocol.Encoded{MediaType: "rr"}),
-		}},
-		Supporting: []protocol.Item{{SignedStatement: protocol.SignedStatement{
-			Evidence: protocol.TypedEvidence{ProvenanceType: "s"},
-			Support:  protocol.SupportMaterial(protocol.Encoded{MediaType: "ss"}),
-		}}},
-	}
+	evidenceAggregate := packageForTest("target-test", protocol.Item{SignedStatement: protocol.SignedStatement{
+		Evidence: protocol.TypedEvidence{ProvenanceType: "rr"},
+	}}, []protocol.Item{{SignedStatement: protocol.SignedStatement{
+		Evidence: protocol.TypedEvidence{Encoded: protocol.Encoded{MediaType: "ss"}},
+	}}})
+	supportAggregate := packageForTest("target-test", protocol.Item{SignedStatement: protocol.SignedStatement{
+		Evidence: protocol.TypedEvidence{ProvenanceType: "r"},
+		Support:  protocol.SupportMaterial(protocol.Encoded{MediaType: "rr"}),
+	}}, []protocol.Item{{SignedStatement: protocol.SignedStatement{
+		Evidence: protocol.TypedEvidence{ProvenanceType: "s"},
+		Support:  protocol.SupportMaterial(protocol.Encoded{MediaType: "ss"}),
+	}}})
 	tests := []struct {
 		name      string
-		pkg       resourcemanager.DeliveryPackage
+		pkg       protocol.AgentPackage
 		limits    verificationLimits
 		wantLimit bool
 	}{
 		{
 			name: "combined evidence envelope per item",
-			pkg:  resourcemanager.DeliveryPackage{Root: exact},
+			pkg:  packageForTest("target-test", exact, nil),
 			limits: limitsWith(verificationLimits{
 				maxEvidencePerItem: 4,
 				maxTotalEvidence:   5,
@@ -282,7 +259,7 @@ func TestEvidenceCatalogBoundsEnvelopeFieldsAlongsideBytes(t *testing.T) {
 		},
 		{
 			name: "combined support envelope per item",
-			pkg:  resourcemanager.DeliveryPackage{Root: exact},
+			pkg:  packageForTest("target-test", exact, nil),
 			limits: limitsWith(verificationLimits{
 				maxEvidencePerItem: 5,
 				maxTotalEvidence:   5,
@@ -293,13 +270,13 @@ func TestEvidenceCatalogBoundsEnvelopeFieldsAlongsideBytes(t *testing.T) {
 		},
 		{
 			name:      "provenance type per item",
-			pkg:       resourcemanager.DeliveryPackage{Root: provenanceOver},
+			pkg:       packageForTest("target-test", provenanceOver, nil),
 			limits:    limitsWith(verificationLimits{maxEvidencePerItem: 4}),
 			wantLimit: true,
 		},
 		{
 			name:      "evidence media type per item",
-			pkg:       resourcemanager.DeliveryPackage{Root: evidenceMediaTypeOver},
+			pkg:       packageForTest("target-test", evidenceMediaTypeOver, nil),
 			limits:    limitsWith(verificationLimits{maxEvidencePerItem: 4}),
 			wantLimit: true,
 		},
@@ -322,7 +299,7 @@ func TestEvidenceCatalogBoundsEnvelopeFieldsAlongsideBytes(t *testing.T) {
 		},
 		{
 			name:      "support media type per item",
-			pkg:       resourcemanager.DeliveryPackage{Root: supportMediaTypeOver},
+			pkg:       packageForTest("target-test", supportMediaTypeOver, nil),
 			limits:    limitsWith(verificationLimits{maxSupportPerItem: 4}),
 			wantLimit: true,
 		},
@@ -350,7 +327,7 @@ func TestEvidenceCatalogBoundsEnvelopeFieldsAlongsideBytes(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := newEvidenceCatalog(test.pkg, catalogLookup(nil), test.limits)
+			_, err := newCatalogForTest(test.pkg, catalogLookup(nil), test.limits)
 			if test.wantLimit {
 				if !errors.Is(err, errVerificationWorkLimit) {
 					t.Fatalf("newEvidenceCatalog error = %v, want envelope work limit", err)
@@ -369,10 +346,7 @@ func TestEvidenceCatalogBoundsCheckpointRootStringsBeforeTemporalValidation(t *t
 	if len(empty.Root) != maxCheckpointRootBytes {
 		t.Fatalf("canonical checkpoint-root bytes = %d, want exact limit %d", len(empty.Root), maxCheckpointRootBytes)
 	}
-	if _, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{
-		Root:        catalogItem("root", ""),
-		EvidenceLog: &protocol.EvidenceLogUpdate{From: empty, Checkpoint: empty},
-	}, catalogLookup(nil), defaultVerificationLimits()); err != nil {
+	if _, err := newCatalogForTest(packageForTest("target-test", catalogItem("root", ""), nil, protocol.EvidenceLogUpdate{From: empty, Checkpoint: empty}), catalogLookup(nil), defaultVerificationLimits()); err != nil {
 		t.Fatalf("newEvidenceCatalog with canonical checkpoint roots: %v", err)
 	}
 
@@ -398,10 +372,7 @@ func TestEvidenceCatalogBoundsCheckpointRootStringsBeforeTemporalValidation(t *t
 		t.Run(test.name, func(t *testing.T) {
 			update := protocol.EvidenceLogUpdate{From: empty, Checkpoint: empty}
 			test.mutate(&update)
-			_, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{
-				Root:        catalogItem("root", ""),
-				EvidenceLog: &update,
-			}, catalogLookup(nil), defaultVerificationLimits())
+			_, err := newCatalogForTest(packageForTest("target-test", catalogItem("root", ""), nil, update), catalogLookup(nil), defaultVerificationLimits())
 			if !errors.Is(err, errVerificationWorkLimit) {
 				t.Fatalf("newEvidenceCatalog error = %v, want checkpoint-root work limit", err)
 			}
@@ -422,7 +393,7 @@ func TestEvidenceCatalogValidatesUnusedProofEncodingWithoutVerifyingIt(t *testin
 		Index:          99,
 		InclusionProof: []protocol.Digest{"not-a-canonical-sha256-digest"},
 	}
-	if _, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: root, Supporting: []protocol.Item{malformed}}, catalogLookup(nil), defaultVerificationLimits()); !errors.Is(err, protocol.ErrInvalidLogInclusion) {
+	if _, err := newCatalogForTest(packageForTest("target-test", root, []protocol.Item{malformed}), catalogLookup(nil), defaultVerificationLimits()); !errors.Is(err, protocol.ErrInvalidLogInclusion) {
 		t.Fatalf("catalog error = %v, want malformed unused inclusion encoding", err)
 	}
 
@@ -431,7 +402,7 @@ func TestEvidenceCatalogValidatesUnusedProofEncodingWithoutVerifyingIt(t *testin
 		Index:          99,
 		InclusionProof: []protocol.Digest{protocol.DigestBytes([]byte("not the actual proof"))},
 	}
-	if _, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: root, Supporting: []protocol.Item{incorrectButWellFormed}}, catalogLookup(nil), defaultVerificationLimits()); err != nil {
+	if _, err := newCatalogForTest(packageForTest("target-test", root, []protocol.Item{incorrectButWellFormed}), catalogLookup(nil), defaultVerificationLimits()); err != nil {
 		t.Fatalf("catalog cryptographically verified unused inclusion: %v", err)
 	}
 }

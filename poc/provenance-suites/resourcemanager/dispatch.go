@@ -13,6 +13,8 @@ import (
 // DispatchMany sends ready outbox work in bounded batches, filling agents by
 // target count. Distinct agents can receive a batch concurrently. Native prepared
 // sessions survive batch boundaries and stale-checkpoint retries.
+// This sends already accepted work without appending evidence or repeating
+// caller authorization. Acknowledged outbox records are skipped.
 func (m *Manager) DispatchMany(ctx context.Context, ids []DispatchID, maxTargets int) error {
 	if maxTargets <= 0 || maxTargets > 256 {
 		return errors.New("target budget must be between 1 and 256")
@@ -435,10 +437,6 @@ func cloneOutcome(in protocol.DeliveryOutcome) protocol.DeliveryOutcome {
 		out.Targets[i].Failure = copyFailure(out.Targets[i].Failure)
 	}
 	return out
-}
-
-func (m *Manager) pushDispatch(ctx context.Context, id DispatchID) error {
-	return m.DispatchMany(ctx, []DispatchID{id}, 1)
 }
 
 func dispatchRef(id DispatchID) protocol.DeliveryRef {

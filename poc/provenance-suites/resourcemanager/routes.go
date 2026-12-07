@@ -10,6 +10,8 @@ import (
 // RegisterDeliveryAgent installs one verifier route serving several targets.
 // Its caches are shared by those targets. An already-running verifier corrects
 // stale sender knowledge through delivery feedback, never an assembly-time RPC.
+// Acceptance may enqueue target work before its route exists. Each new route
+// starts with empty acknowledged checkpoints and learns progress from responses.
 func (m *Manager) RegisterDeliveryAgent(id protocol.AgentID, targets []protocol.TargetID, agent DeliveryAgent) error {
 	if id == "" || len(id) > 256 || len(targets) == 0 || agent == nil {
 		return errors.New("agent ID, targets, and delivery transport are required")

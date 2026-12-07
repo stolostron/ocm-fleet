@@ -71,7 +71,7 @@ func TestOrdinaryBasisIncludesSelectedAndRetainedEvidence(t *testing.T) {
 			}
 			cached := slices.Clone(session.memo[rootID].verified.result.Validity.Basis)
 			assertSelectedBasis(t, session, want...)
-			view, ok := agent.Applied(ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
+			view, ok := agent.AppliedFor("target-test", ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
 			if !ok || view.RootEvidence != rootID || view.Principal != user.Principal() || !slices.Equal(view.Basis, session.selectedBasis()) {
 				t.Fatal("the completed action did not carry the selected and retained basis through apply")
 			}
@@ -93,7 +93,7 @@ func TestOrdinaryBasisIncludesSelectedAndRetainedEvidence(t *testing.T) {
 			basis[0] = protocol.DigestBytes([]byte("caller mutation"))
 			view.Basis[0] = protocol.DigestBytes([]byte("observation mutation"))
 			assertSelectedBasis(t, session, want...)
-			again, _ := agent.Applied(view.Scope.FullResourceName)
+			again, _ := agent.AppliedFor("target-test", view.Scope.FullResourceName)
 			if !slices.Equal(again.Basis, session.selectedBasis()) {
 				t.Fatal("observation mutation changed the retained action basis")
 			}
@@ -115,10 +115,10 @@ func TestOrdinaryBasisIsIndependentOfCurrentInclusions(t *testing.T) {
 				relation := lookupRelationItem(t, user, "kind.example/Cluster", "application/json")
 				pkg := loggedTestPackage(t, root, relation.Evidence)
 				if !rootRequired {
-					pkg.Root.EvidenceLog = nil
+					pkg.Statements[0].EvidenceLog = nil
 				}
 				if !relationRequired {
-					pkg.Supporting[0].EvidenceLog = nil
+					pkg.Statements[1].EvidenceLog = nil
 				}
 				session, logs := relationLookupSession(t, pkg, target)
 				for i := range session.trust.AuthorityRegistry[0].DeliveryPolicies {
@@ -136,7 +136,7 @@ func TestOrdinaryBasisIsIndependentOfCurrentInclusions(t *testing.T) {
 				}
 				rootID, relationID := evidenceIdentity(t, root), evidenceIdentity(t, relation.Evidence)
 				assertSelectedBasis(t, session, rootID, relationID)
-				view, ok := agent.Applied(ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
+				view, ok := agent.AppliedFor("target-test", ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
 				if !ok || !slices.Equal(view.Basis, session.selectedBasis()) {
 					t.Fatal("action basis depends on the presence of current inclusions")
 				}
@@ -177,7 +177,7 @@ func TestFailedProfileValidityBasisDoesNotContribute(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSelectedBasis(t, session, session.catalog.rootID, accepted)
-	view, ok := agent.Applied(ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
+	view, ok := agent.AppliedFor("target-test", ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
 	if !ok || !slices.Equal(view.Basis, session.selectedBasis()) {
 		t.Fatal("completed action did not retain only the successful profile's basis")
 	}
@@ -246,7 +246,7 @@ func TestSharedDependenciesAccumulateOnceWhileEveryUseChecksSemantics(t *testing
 				t.Fatal(err)
 			}
 			assertSelectedBasis(t, session, session.catalog.rootID, firstID, sharedID)
-			view, _ := agent.Applied(ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
+			view, _ := agent.AppliedFor("target-test", ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
 			if !slices.Equal(view.Basis, session.selectedBasis()) {
 				t.Fatal("action was constructed before its required premises completed")
 			}

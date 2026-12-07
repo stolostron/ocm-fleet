@@ -9,7 +9,6 @@ import (
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/internal/merklelog"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
-	"github.com/stolostron/ocm-fleet/poc/provenance-suites/resourcemanager"
 )
 
 const (
@@ -37,14 +36,14 @@ func TestContinuityProfileUsesAcceptedBoundaryPositionsThroughSelection(t *testi
 
 	target := &continuityTestTarget{}
 	trust := continuityTestTrust()
-	retained := RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}
+	retained := map[protocol.LogDomainID]protocol.Checkpoint{temporalTestLogDomain(): protocol.EmptyCheckpoint()}
 	fullHead := mustCheckpoint(t, tree, tree.Size())
 
 	// E and R are accepted and applied as ordinary deliveries. Their packages
 	// each carry only the current root inclusion, and Apply commits the checked
 	// position into deterministic profile-owned state.
 	for _, name := range []string{"E", "R"} {
-		pkg := continuityTestPackage(t, tree, retained.EvidenceLog, evidence[name], inclusions[name])
+		pkg := continuityTestPackage(t, tree, retained[temporalTestLogDomain()], evidence[name], inclusions[name])
 		result, err := deliverContinuityTestPackage(t, target, trust, &retained, pkg)
 		if err != nil {
 			t.Fatalf("deliver %s: %v", name, err)
@@ -52,8 +51,8 @@ func TestContinuityProfileUsesAcceptedBoundaryPositionsThroughSelection(t *testi
 		if result.Temporal.LogPosition == nil || result.Temporal.LogPosition.Index != inclusions[name].Index {
 			t.Fatalf("%s temporal position = %+v, want index %d", name, result.Temporal.LogPosition, inclusions[name].Index)
 		}
-		if retained.EvidenceLog != fullHead {
-			t.Fatalf("retained checkpoint after %s = %+v, want prebuilt head %+v", name, retained.EvidenceLog, fullHead)
+		if retained[temporalTestLogDomain()] != fullHead {
+			t.Fatalf("retained checkpoint after %s = %+v, want prebuilt head %+v", name, retained[temporalTestLogDomain()], fullHead)
 		}
 		boundary := target.established
 		if name == "R" {
@@ -71,14 +70,14 @@ func TestContinuityProfileUsesAcceptedBoundaryPositionsThroughSelection(t *testi
 
 	// The X package reuses the already verified head and contains only X's
 	// current inclusion. The accepted E and R positions come from profile state.
-	xPackage := continuityTestPackage(t, tree, retained.EvidenceLog, evidence["X"], inclusions["X"])
-	if len(xPackage.Supporting) != 0 {
-		t.Fatalf("X package has %d supporting items, want no fresh E/R items", len(xPackage.Supporting))
+	xPackage := continuityTestPackage(t, tree, retained[temporalTestLogDomain()], evidence["X"], inclusions["X"])
+	if len(xPackage.Deliveries[0].Supporting) != 0 {
+		t.Fatalf("X package has %d supporting items, want no fresh E/R items", len(xPackage.Deliveries[0].Supporting))
 	}
-	if xPackage.Root.EvidenceLog == nil || xPackage.Root.EvidenceLog.Index != inclusions["X"].Index {
-		t.Fatalf("X package root inclusion = %+v, want X at index %d", xPackage.Root.EvidenceLog, inclusions["X"].Index)
+	if xPackage.Statements[0].EvidenceLog == nil || xPackage.Statements[0].EvidenceLog.Index != inclusions["X"].Index {
+		t.Fatalf("X package root inclusion = %+v, want X at index %d", xPackage.Statements[0].EvidenceLog, inclusions["X"].Index)
 	}
-	rootIdentity, err := xPackage.Root.Evidence.Identity()
+	rootIdentity, err := xPackage.Statements[0].Evidence.Identity()
 	if err != nil {
 		t.Fatalf("X root identity: %v", err)
 	}
@@ -119,9 +118,9 @@ func TestContinuityProfileUsesAcceptedBoundaryPositionsThroughSelection(t *testi
 	// X-late has a valid current inclusion but falls after R's retained cutoff.
 	// It reaches Finish and normalization, then the common final validity check
 	// rejects it before the profile's Apply method can run.
-	latePackage := continuityTestPackage(t, tree, retained.EvidenceLog, evidence["X-late"], inclusions["X-late"])
-	if len(latePackage.Supporting) != 0 {
-		t.Fatalf("X-late package has %d supporting items, want no fresh E/R items", len(latePackage.Supporting))
+	latePackage := continuityTestPackage(t, tree, retained[temporalTestLogDomain()], evidence["X-late"], inclusions["X-late"])
+	if len(latePackage.Deliveries[0].Supporting) != 0 {
+		t.Fatalf("X-late package has %d supporting items, want no fresh E/R items", len(latePackage.Deliveries[0].Supporting))
 	}
 	if !slices.Equal(target.applied, []string{"E", "R", "X"}) {
 		t.Fatalf("precondition applied items = %v, want [E R X]", target.applied)
@@ -296,13 +295,13 @@ func (l continuityTraceLog) VerifyOccurrence(ctx context.Context, evidence proto
 	return l.inner.VerifyOccurrence(ctx, evidence, inclusion)
 }
 
-func deliverContinuityTestPackage(t *testing.T, target *continuityTestTarget, trust protocol.TrustConfiguration, retained *RetainedState, pkg resourcemanager.DeliveryPackage) (protocol.VerificationResult, error) {
+func deliverContinuityTestPackage(t *testing.T, target *continuityTestTarget, trust protocol.TrustConfiguration, retained *map[protocol.LogDomainID]protocol.Checkpoint, pkg protocol.AgentPackage) (protocol.VerificationResult, error) {
 	t.Helper()
-	prepared, err := Prepare(*retained, pkg.EvidenceLog, pkg.Root.Evidence, pkg.Root.EvidenceLog)
+	prepared, err := PrepareLogs(*retained, pkg.EvidenceLogs, trust)
 	if err != nil {
 		return protocol.VerificationResult{}, err
 	}
-	// Like Agent.Deliver, retain the independently verified prefix before
+	// Like Agent.DeliverBatch, retain the independently verified prefix before
 	// provenance, temporal-window, and apply decisions.
 	*retained = prepared.NextState
 	lookup := func(kind protocol.ProvenanceType) (protocol.TargetAPI, bool) {
@@ -311,7 +310,7 @@ func deliverContinuityTestPackage(t *testing.T, target *continuityTestTarget, tr
 		}
 		return target, true
 	}
-	result, err := protocol.SelectAndVerify(context.Background(), pkg.Root, trust, lookup, protocol.TemporalVerificationServices{
+	result, err := protocol.SelectAndVerify(context.Background(), pkg.Statements[0], trust, lookup, protocol.TemporalVerificationServices{
 		Log: continuityTraceLog{inner: prepared.Log, target: target},
 	})
 	if err != nil {
@@ -323,7 +322,7 @@ func deliverContinuityTestPackage(t *testing.T, target *continuityTestTarget, tr
 	err = target.Apply(context.Background(), protocol.ApplyRequest{
 		Authenticated: result.Authenticated,
 		Assertion:     result.Assertion,
-		Statement:     pkg.Root.SignedStatement,
+		Statement:     pkg.Statements[0].SignedStatement,
 		Temporal:      result.Temporal,
 	})
 	if err != nil {
@@ -332,15 +331,18 @@ func deliverContinuityTestPackage(t *testing.T, target *continuityTestTarget, tr
 	return result, nil
 }
 
-func continuityTestPackage(t *testing.T, tree *merklelog.Tree, retained protocol.Checkpoint, evidence protocol.TypedEvidence, inclusion protocol.EvidenceLogInclusion) resourcemanager.DeliveryPackage {
+func continuityTestPackage(t *testing.T, tree *merklelog.Tree, retained protocol.Checkpoint, evidence protocol.TypedEvidence, inclusion protocol.EvidenceLogInclusion) protocol.AgentPackage {
 	t.Helper()
 	update := mustEvidenceLogUpdate(t, tree, retained)
-	return resourcemanager.DeliveryPackage{
-		Root: protocol.Item{
-			SignedStatement: protocol.SignedStatement{Evidence: evidence},
-			EvidenceLog:     &inclusion,
-		},
-		EvidenceLog: &update,
+	ref, err := evidence.Reference()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return protocol.AgentPackage{
+		Attempt:      1,
+		Statements:   []protocol.Item{{SignedStatement: protocol.SignedStatement{Evidence: evidence}, EvidenceLog: &inclusion}},
+		Deliveries:   []protocol.TargetDelivery{{ID: "test", Target: "target", Root: ref}},
+		EvidenceLogs: []protocol.EvidenceLogUpdate{update},
 	}
 }
 

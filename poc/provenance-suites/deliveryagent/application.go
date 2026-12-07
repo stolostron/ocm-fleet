@@ -75,29 +75,9 @@ func (a *MemoryApplication) NewAttempt() ApplicationAttempt {
 	return &memoryAttempt{application: a}
 }
 
-// Applied returns a detached observation of the live accepted put action.
-// Removal leaves no view; its generation fence is retained separately.
-func (a *MemoryApplication) Applied(name protocol.FullResourceName) (AppliedDelivery, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	var view AppliedDelivery
-	found := false
-	for key, candidate := range a.applied {
-		if key.name == name {
-			if found {
-				return AppliedDelivery{}, false
-			}
-			view, found = candidate, true
-		}
-	}
-	if !found {
-		return AppliedDelivery{}, false
-	}
-	return AppliedDelivery{AuthorizedAction: view.AuthorizedAction.Clone()}, true
-}
-
 // AppliedFor reports one concrete target's put action. Resource names and
 // generations are independent across tenant/target contexts on the same agent.
+// The observation is detached. Removal leaves no view but retains its generation.
 func (a *MemoryApplication) AppliedFor(tenant protocol.Tenant, target protocol.TargetID, name protocol.FullResourceName) (AppliedDelivery, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

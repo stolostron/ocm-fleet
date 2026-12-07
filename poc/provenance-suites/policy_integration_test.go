@@ -52,7 +52,7 @@ func TestPoliciesControlLoggingAcrossConsumerAndProviderTenants(t *testing.T) {
 					makePolicy(protocol.PredicateTypeFulfillmentRelationV1, laterRelationPartition, !tc.relationLog),
 				},
 			}}}
-			agent, err := deliveryagent.New(deliveryagent.Config{Tenant: protocol.Tenant{PrincipalAuthority: trust.AuthorityRegistry[0].PrincipalAuthority, Partition: consumerPartition}, ProviderTenant: protocol.Tenant{PrincipalAuthority: trust.AuthorityRegistry[0].PrincipalAuthority, Partition: providerPartition}, TargetID: testTarget})
+			agent, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(testTarget), Tenant: protocol.Tenant{PrincipalAuthority: trust.AuthorityRegistry[0].PrincipalAuthority, Partition: consumerPartition}, ProviderTenant: protocol.Tenant{PrincipalAuthority: trust.AuthorityRegistry[0].PrincipalAuthority, Partition: providerPartition}}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -64,7 +64,7 @@ func TestPoliciesControlLoggingAcrossConsumerAndProviderTenants(t *testing.T) {
 				t.Fatal(err)
 			}
 			recording := &packageRecordingAgent{delegate: agent}
-			if err := manager.RegisterAgent(testTarget, recording); err != nil {
+			if err := manager.RegisterDeliveryAgent(protocol.AgentID(testTarget), []protocol.TargetID{protocol.TargetID(testTarget)}, recording); err != nil {
 				t.Fatal(err)
 			}
 			makeProducer := func(partition protocol.TenantPartition, subject protocol.Subject) *producer.Producer {
@@ -104,11 +104,11 @@ func TestPoliciesControlLoggingAcrossConsumerAndProviderTenants(t *testing.T) {
 			if err != deliveryagent.ErrAcknowledgementLost && !errors.Is(err, deliveryagent.ErrAcknowledgementLost) {
 				t.Fatalf("lost acknowledgement error = %v", err)
 			}
-			accepted, ok := agent.Applied(clusterName("cross-tenant"))
+			accepted, ok := agent.AppliedFor(testTarget, clusterName("cross-tenant"))
 			if !ok {
 				t.Fatal("lost acknowledgement happened before the action was retained")
 			}
-			if err := manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); err != nil {
+			if err := manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); err != nil {
 				t.Fatal(err)
 			}
 			wantLeaves := uint64(0)
@@ -123,20 +123,20 @@ func TestPoliciesControlLoggingAcrossConsumerAndProviderTenants(t *testing.T) {
 			}
 			rootID, _ := root.Identity()
 			relationID, _ := relation.Identity()
-			if _, logged := manager.EvidenceLogIndex(rootID); logged != tc.rootLog {
+			if _, logged := manager.EvidenceLogPosition(rootID); logged != tc.rootLog {
 				t.Fatal("root log registration disagrees with consumer policy")
 			}
-			if _, logged := manager.EvidenceLogIndex(relationID); logged != tc.relationLog {
+			if _, logged := manager.EvidenceLogPosition(relationID); logged != tc.relationLog {
 				t.Fatal("relation log registration disagrees with provider policy")
 			}
 			pkg := recording.last
-			if (pkg.Root.EvidenceLog != nil) != tc.rootLog || (pkg.Supporting[0].EvidenceLog != nil) != tc.relationLog {
+			if (pkg.Statements[0].EvidenceLog != nil) != tc.rootLog || (pkg.Statements[1].EvidenceLog != nil) != tc.relationLog {
 				t.Fatal("couriered inclusions disagree with policy")
 			}
-			if (pkg.EvidenceLog != nil || len(pkg.EvidenceLogs) > 0) != (tc.rootLog || tc.relationLog) {
+			if (len(pkg.EvidenceLogs) != 0 || len(pkg.EvidenceLogs) > 0) != (tc.rootLog || tc.relationLog) {
 				t.Fatal("package log update presence disagrees with registered items")
 			}
-			view, ok := agent.Applied(clusterName("cross-tenant"))
+			view, ok := agent.AppliedFor(testTarget, clusterName("cross-tenant"))
 			if !ok {
 				t.Fatal("cross-tenant managed resource was not applied")
 			}
@@ -157,10 +157,10 @@ func TestPoliciesControlLoggingAcrossConsumerAndProviderTenants(t *testing.T) {
 
 type packageRecordingAgent struct {
 	delegate resourcemanager.DeliveryAgent
-	last     resourcemanager.DeliveryPackage
+	last     protocol.AgentPackage
 }
 
 func (a *packageRecordingAgent) DeliverBatch(ctx context.Context, pkg protocol.AgentPackage) (protocol.DeliveryOutcome, error) {
-	a.last = recordedSinglePackage(pkg)
+	a.last = rootFirstForTest(pkg)
 	return a.delegate.DeliverBatch(ctx, pkg)
 }

@@ -9,6 +9,134 @@ import (
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
 )
 
+func TestVerifierEvaluatesCanonicalBatchWithoutApplicationAcceptance(t *testing.T) {
+	user := testProducer(t, "alice")
+	native := directkey.NewTarget()
+	enrollTestTarget(t, native, user)
+	verifier, err := NewVerifier(Config{Targets: []TargetConfig{{ID: "a", Tenant: sessionTenant()}, {ID: "b", Tenant: sessionTenant()}}}, catalogLookup(map[protocol.ProvenanceType]protocol.TargetAPI{native.ProvenanceType(): native}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := sessionTestTrust()
+	for i := range trust.AuthorityRegistry[0].DeliveryPolicies {
+		trust.AuthorityRegistry[0].DeliveryPolicies[i].RequireEvidenceLog = false
+	}
+	if err := verifier.Bootstrap(trust); err != nil {
+		t.Fatal(err)
+	}
+	application := NewMemoryApplication()
+	agent, err := NewAgent(verifier, application)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := protocol.AgentPackage{Attempt: 1}
+	for _, target := range []protocol.TargetID{"a", "b"} {
+		evidence := batchDeployment(t, user, string(target), 1)
+		ref, _ := evidence.Reference()
+		pkg.Statements = append(pkg.Statements, protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}})
+		pkg.Deliveries = append(pkg.Deliveries, protocol.TargetDelivery{ID: protocol.DeliveryRef(target), Target: target, Root: ref})
+	}
+	verified := agent.Verifier.Verify(context.Background(), pkg, nil)
+	if !verified.State.Complete || len(verified.Targets) != 2 {
+		t.Fatalf("batch verification = %+v", verified)
+	}
+	for i, target := range verified.Targets {
+		if target.Failure != nil || target.Delivery.Action == nil || target.Delivery.Action.Scope.TargetID != string(pkg.Deliveries[i].Target) {
+			t.Fatalf("target verification = %+v", target)
+		}
+		if _, accepted := application.AppliedFor(sessionTenant(), pkg.Deliveries[i].Target, target.Delivery.Action.Scope.FullResourceName); accepted {
+			t.Fatal("verification performed application acceptance")
+		}
+	}
+}
+
+func TestBatchVerificationCorrelatesRepeatedTargetOperations(t *testing.T) {
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "a", Tenant: sessionTenant()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := sessionTestTrust()
+	for i := range trust.AuthorityRegistry[0].DeliveryPolicies {
+		trust.AuthorityRegistry[0].DeliveryPolicies[i].RequireEvidenceLog = false
+	}
+	if err := agent.Bootstrap(trust); err != nil {
+		t.Fatal(err)
+	}
+	user := testProducer(t, "alice")
+	enrollTestTarget(t, agent.profile, user)
+	pkg := protocol.AgentPackage{Attempt: 1}
+	for i, target := range []string{"a", "elsewhere", "a"} {
+		evidence := batchDeployment(t, user, target, uint64(i+1))
+		ref, _ := evidence.Reference()
+		pkg.Statements = append(pkg.Statements, protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}})
+		pkg.Deliveries = append(pkg.Deliveries, protocol.TargetDelivery{ID: protocol.DeliveryRef(target), Target: "a", Root: ref})
+	}
+	pkg.Deliveries[2].ID = "last"
+	result := agent.Verifier.Verify(context.Background(), pkg, nil)
+	if !result.State.Complete || len(result.Targets) != 3 {
+		t.Fatalf("verification = %+v", result)
+	}
+	for i, target := range result.Targets {
+		if target.ID != pkg.Deliveries[i].ID {
+			t.Fatalf("operation %d lost correlation", i)
+		}
+		if i == 1 {
+			if !errors.Is(target.Failure, protocol.ErrPolicyReevaluation) || target.Delivery.Action != nil {
+				t.Fatalf("wrong-scope operation = %+v", target)
+			}
+		} else if target.Failure != nil || target.Delivery.Action == nil || target.Delivery.Action.Scope.Generation != uint64(i+1) {
+			t.Fatalf("independent operation %d = %+v", i, target)
+		}
+	}
+}
+
+func TestBatchVerificationReturnsEachSharedSuiteEvent(t *testing.T) {
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "a", Tenant: sessionTenant()}, {ID: "b", Tenant: sessionTenant()}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := sessionTestTrust()
+	policy := sessionPolicy(directkey.PredicateTypeEnrollmentV1, trust.AuthorityRegistry[0].ProvenanceProfiles[0])
+	policy.RequireEvidenceLog = false
+	trust.AuthorityRegistry[0].DeliveryPolicies = append(trust.AuthorityRegistry[0].DeliveryPolicies, policy)
+	if err := agent.Bootstrap(trust); err != nil {
+		t.Fatal(err)
+	}
+	user := testProducer(t, "alice")
+	evidence, err := user.CreateEnrollment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, _ := evidence.Reference()
+	pkg := protocol.AgentPackage{Attempt: 1, Statements: []protocol.Item{{SignedStatement: protocol.SignedStatement{Evidence: evidence}}}, Deliveries: []protocol.TargetDelivery{
+		{ID: "first", Target: "a", Root: ref}, {ID: "second", Target: "b", Root: ref},
+	}}
+	verified := agent.Verifier.Verify(context.Background(), pkg, nil)
+	if !verified.State.Complete || len(verified.Targets) != 2 {
+		t.Fatalf("verification = %+v", verified)
+	}
+	for _, target := range verified.Targets {
+		if target.Failure != nil || target.Delivery.SuiteEvent == nil {
+			t.Fatalf("missing evaluated event: %+v", target)
+		}
+	}
+	if _, retained := agent.PublicKey(user.Principal()); retained {
+		t.Fatal("verification applied suite authority")
+	}
+	out, err := agent.DeliverBatch(context.Background(), pkg)
+	if err != nil || !out.State.Complete || len(out.Targets) != 2 {
+		t.Fatalf("delivery = %+v, %v", out, err)
+	}
+	for _, target := range out.Targets {
+		if target.Failure != nil {
+			t.Fatal(target.Failure)
+		}
+	}
+	if agent.SuiteApplyCount() != 1 {
+		t.Fatal("shared suite event was not applied exactly once")
+	}
+}
+
 func TestBatchSeparatesTargetAdmissionAndFencesGenerationsByTarget(t *testing.T) {
 	user := testProducer(t, "alice")
 	agent, err := New(Config{Targets: []TargetConfig{{ID: "a", Tenant: sessionTenant()}, {ID: "b", Tenant: sessionTenant()}}})
@@ -43,7 +171,7 @@ func TestBatchSeparatesTargetAdmissionAndFencesGenerationsByTarget(t *testing.T)
 }
 
 func TestDelayedSuiteApplyRejectsAChangedVerifierState(t *testing.T) {
-	agent, err := New(Config{Tenant: sessionTenant(), TargetID: "target"})
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "target", Tenant: sessionTenant()}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +191,7 @@ func TestDelayedSuiteApplyRejectsAChangedVerifierState(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verified, err := agent.Verifier.Verify(context.Background(), protocol.DeliveryPackage{Root: protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}}}, nil)
+		verified, err := verifyForTest(agent.Verifier, context.Background(), packageForTest("target", protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}}, nil), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +214,7 @@ func TestDelayedSuiteApplyRejectsAChangedVerifierState(t *testing.T) {
 }
 
 func TestUninitializedBatchDoesNotReportUnvalidatedScopes(t *testing.T) {
-	agent, err := New(Config{Tenant: sessionTenant(), TargetID: "target"})
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "target", Tenant: sessionTenant()}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +224,8 @@ func TestUninitializedBatchDoesNotReportUnvalidatedScopes(t *testing.T) {
 	}
 }
 
-func TestDefaultTargetUsesItsProvisionedTenantForCheckpointObservation(t *testing.T) {
-	agent, err := New(Config{TargetID: "b", Targets: []TargetConfig{{ID: "a", Tenant: sessionTenant()}, {ID: "b", Tenant: sessionTenant()}}})
+func TestBatchUsesProvisionedTargetAndExplicitLogScope(t *testing.T) {
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "a", Tenant: sessionTenant()}, {ID: "b", Tenant: sessionTenant()}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,14 +234,35 @@ func TestDefaultTargetUsesItsProvisionedTenantForCheckpointObservation(t *testin
 	}
 	user := testProducer(t, "alice")
 	enrollTestTarget(t, agent.profile, user)
-	if err := agent.Deliver(loggedTestPackage(t, batchDeployment(t, user, "b", 1))); err != nil {
-		t.Fatal(err)
+	pkg := loggedTestPackage(t, batchDeployment(t, user, "b", 1))
+	pkg.Deliveries[0].Target = "b"
+	out, err := agent.DeliverBatch(context.Background(), pkg)
+	if err != nil || !out.State.Complete || len(out.Targets) != 1 || out.Targets[0].Failure != nil {
+		t.Fatalf("delivery = %+v, %v", out, err)
 	}
-	if agent.Checkpoint().Size != 1 {
-		t.Fatal("default observation lost the provisioned target's source tenant")
+	if agent.LogCheckpoint(protocol.TenantEvidenceLog(sessionTenant())).Size != 1 {
+		t.Fatal("scoped observation lost the source tenant")
 	}
-	if _, err := New(Config{TargetID: "unknown", Targets: []TargetConfig{{ID: "a", Tenant: sessionTenant()}}}); err == nil {
-		t.Fatal("accepted an unprovisioned default target")
+	if _, ok := agent.AppliedFor("b", "//example.test/deployments/shared"); !ok {
+		t.Fatal("non-first provisioned target was not applied")
+	}
+	unknown := protocol.AgentPackage{Attempt: 2, Statements: pkg.Statements, Deliveries: []protocol.TargetDelivery{{ID: "unknown", Target: "unknown", Root: pkg.Deliveries[0].Root}}}
+	out, err = agent.DeliverBatch(context.Background(), unknown)
+	if err != nil || !out.State.Complete || len(out.Targets) != 1 || !errors.Is(out.Targets[0].Failure, protocol.ErrTenantMismatch) {
+		t.Fatalf("unprovisioned target = %+v, %v", out, err)
+	}
+}
+
+func TestVerifierRequiresExplicitTargetProvisioning(t *testing.T) {
+	for _, config := range []Config{
+		{},
+		{Targets: []TargetConfig{{ID: "target"}}},
+		{Targets: []TargetConfig{{Tenant: sessionTenant()}}},
+		{Targets: []TargetConfig{{ID: "a", Tenant: sessionTenant()}, {ID: "a", Tenant: sessionTenant()}}},
+	} {
+		if _, err := New(config); err == nil {
+			t.Fatalf("accepted invalid provisioning: %+v", config)
+		}
 	}
 }
 

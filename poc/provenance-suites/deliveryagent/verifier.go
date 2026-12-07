@@ -7,7 +7,6 @@ import (
 	"sync"
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
-	"github.com/stolostron/ocm-fleet/poc/provenance-suites/temporal"
 )
 
 // GenerationPrecheck optionally consults application progress for a validated
@@ -24,6 +23,24 @@ type VerifiedDelivery struct {
 	Action     *AuthorizedAction
 	Completed  bool
 	SuiteEvent *SuiteEvent
+}
+
+// BatchVerification reports required state progression separately from each
+// target's evaluated work, including repeated operations on the same target.
+// It performs no ordinary acceptance and sends no ACK.
+type BatchVerification struct {
+	Attempt  protocol.AttemptID
+	State    protocol.StatePhaseOutcome
+	Targets  []TargetVerification
+	Progress protocol.AgentProgressReport
+}
+
+// TargetVerification correlates evaluated work or failure with one operation.
+// Its Delivery follows VerifiedDelivery's acceptance and completion rules.
+type TargetVerification struct {
+	ID       protocol.DeliveryRef
+	Delivery VerifiedDelivery
+	Failure  *protocol.Failure
 }
 
 // SuiteEvent carries an evaluated profile-owned event and its finalized temporal
@@ -63,18 +80,17 @@ func (e *SuiteEvent) applyLocked(ctx context.Context) error {
 
 // Verifier authenticates evidence and evaluates common predicates independently
 // of ordinary target storage, application effects, and acknowledgements. It owns
-// authenticated trust and the retained evidence-log checkpoint; installed native
+// authenticated trust and retained named evidence-log checkpoints; installed native
 // implementations own profile state. Verifier serializes verification state and
 // is safe for concurrent use. Its mutex is not an application generation fence.
 type Verifier struct {
 	mu sync.Mutex
 
-	config       Config
 	trust        protocol.TrustConfiguration
 	initialized  bool
 	lookup       protocol.TargetLookup
 	retained     map[protocol.LogDomainID]protocol.Checkpoint
-	targets      map[protocol.TargetID]Config
+	targets      map[protocol.TargetID]TargetConfig
 	stateVersion uint64
 
 	staleCheckpointResponses uint64
@@ -83,40 +99,23 @@ type Verifier struct {
 // NewVerifier constructs an uninitialized common verifier with explicitly
 // installed trusted provenance implementations. No application is required.
 func NewVerifier(config Config, lookup protocol.TargetLookup) (*Verifier, error) {
-	targets := make(map[protocol.TargetID]Config)
-	provisioned := config.Targets
-	if len(provisioned) == 0 {
-		provisioned = []TargetConfig{{ID: protocol.TargetID(config.TargetID), Tenant: config.Tenant, ProviderTenant: config.ProviderTenant}}
+	if len(config.Targets) == 0 {
+		return nil, errors.New("at least one provisioned target is required")
 	}
-	for _, target := range provisioned {
+	targets := make(map[protocol.TargetID]TargetConfig, len(config.Targets))
+	for _, target := range config.Targets {
 		if target.ID == "" || target.Tenant.Scheme == "" || target.Tenant.Authority == "" {
 			return nil, errors.New("tenant and target are required")
 		}
 		if _, duplicate := targets[target.ID]; duplicate {
 			return nil, errors.New("duplicate provisioned target")
 		}
-		targets[target.ID] = Config{Tenant: target.Tenant, ProviderTenant: target.ProviderTenant, TargetID: string(target.ID)}
+		targets[target.ID] = target
 	}
-	defaultTarget := protocol.TargetID(config.TargetID)
-	if defaultTarget == "" {
-		defaultTarget = provisioned[0].ID
-	}
-	selected, exists := targets[defaultTarget]
-	if !exists {
-		return nil, errors.New("default target is not provisioned")
-	}
-	if config.Tenant != (protocol.Tenant{}) && config.Tenant != selected.Tenant {
-		return nil, errors.New("default target tenant conflicts with provisioning")
-	}
-	if config.ProviderTenant != (protocol.Tenant{}) && config.ProviderTenant != selected.ProviderTenant {
-		return nil, errors.New("default target provider conflicts with provisioning")
-	}
-	config = selected
 	if lookup == nil {
 		return nil, errors.New("installed verifier lookup is required")
 	}
 	return &Verifier{
-		config:   config,
 		lookup:   lookup,
 		retained: make(map[protocol.LogDomainID]protocol.Checkpoint),
 		targets:  targets,
@@ -139,8 +138,8 @@ func (v *Verifier) Bootstrap(trust protocol.TrustConfiguration) error {
 	return nil
 }
 
-// Verify snapshots and bounds the package, prepares common temporal services,
-// authenticates its root, validates common scope, optionally checks completed
+// Verify snapshots and bounds the batch, prepares common temporal services,
+// authenticates each root, validates common scope, optionally checks completed
 // application progress, and evaluates all required premises before returning an
 // action or suite event. Required log/profile progression runs first, even for
 // completed ordinary retries. It performs no ordinary application or ordinary
@@ -150,33 +149,21 @@ func (v *Verifier) Bootstrap(trust protocol.TrustConfiguration) error {
 // Unused supporting inclusions are structurally checked but not cryptographically
 // verified. Each selected statement has independent source policy and finalized
 // temporal facts; a suite event carries only its root's facts to profile apply.
-// The single-target helper returns normal failures as errors. The canonical
-// DeliverBatch response carries scoped recovery vectors and separate results.
-func (v *Verifier) Verify(ctx context.Context, pkg protocol.DeliveryPackage, precheck GenerationPrecheck) (VerifiedDelivery, error) {
+// Agent.DeliverBatch holds the same verifier lock through safe acceptance;
+// callers composing their own acceptance must provide an equivalent local fence.
+func (v *Verifier) Verify(ctx context.Context, pkg protocol.AgentPackage, precheck GenerationPrecheck) BatchVerification {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return VerifiedDelivery{}, err
+	verified := make(map[protocol.DeliveryRef]VerifiedDelivery)
+	outcome := v.verifyAgentPackageLocked(ctx, pkg, func(protocol.TargetID) (GenerationPrecheck, error) { return precheck, nil }, func(delivery protocol.TargetDelivery, result VerifiedDelivery) error {
+		verified[delivery.ID] = result
+		return nil
+	})
+	result := BatchVerification{Attempt: outcome.Attempt, State: outcome.State, Progress: outcome.Progress}
+	for _, target := range outcome.Targets {
+		result.Targets = append(result.Targets, TargetVerification{ID: target.ID, Delivery: verified[target.ID], Failure: target.Failure})
 	}
-	if !v.initialized {
-		return VerifiedDelivery{}, protocol.ErrUninitializedVerifier
-	}
-	batch, err := singleAgentPackage(pkg, protocol.TargetID(v.config.TargetID))
-	if err != nil {
-		return VerifiedDelivery{}, err
-	}
-	var result VerifiedDelivery
-	outcome := v.verifyAgentPackageLocked(ctx, batch, func(protocol.TargetID) (GenerationPrecheck, error) { return precheck, nil }, func(_ protocol.TargetID, verified VerifiedDelivery) error { result = verified; return nil })
-	if outcome.State.Failure != nil {
-		return VerifiedDelivery{}, outcome.State.Failure
-	}
-	if len(outcome.Targets) != 1 {
-		return VerifiedDelivery{}, errors.New("single delivery returned no target outcome")
-	}
-	if outcome.Targets[0].Failure != nil {
-		return VerifiedDelivery{}, outcome.Targets[0].Failure
-	}
-	return result, nil
+	return result
 }
 
 func (v *Verifier) evaluateRoot(ctx context.Context, session *verificationSession, root verifiedNode, precheck GenerationPrecheck) (VerifiedDelivery, error) {
@@ -219,21 +206,6 @@ func (v *Verifier) evaluateRoot(ctx context.Context, session *verificationSessio
 	}
 }
 
-// Checkpoint returns the retained append-only evidence-log checkpoint.
-func (v *Verifier) Checkpoint() protocol.Checkpoint {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	authority, err := v.trust.Authority(v.config.Tenant.PrincipalAuthority)
-	if err != nil {
-		return protocol.EmptyCheckpoint()
-	}
-	domain, err := authority.EvidenceLog(v.config.Tenant)
-	if err != nil {
-		return protocol.EmptyCheckpoint()
-	}
-	return v.checkpointLocked(domain)
-}
-
 // LogCheckpoint reports this verifier's locally retained concrete log instance.
 // RM assembly must use its own cache and delivery responses, not call this getter.
 func (v *Verifier) LogCheckpoint(domain protocol.LogDomainID) protocol.Checkpoint {
@@ -257,10 +229,9 @@ func (v *Verifier) StaleCheckpointResponses() uint64 {
 }
 
 func (v *Verifier) mapLogError(err error) error {
-	var stale *temporal.CheckpointStaleError
-	if errors.As(err, &stale) {
+	if errors.Is(err, protocol.ErrStaleState) {
 		v.staleCheckpointResponses++
-		return &CheckpointStaleError{checkpoint: stale.LatestCheckpoint(), cause: err}
+		return err
 	}
 	return fmt.Errorf("%w: %w", ErrLogFork, err)
 }

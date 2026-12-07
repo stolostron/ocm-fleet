@@ -167,26 +167,6 @@ type SignedStatement struct {
 	Support  SupportMaterial `json:"support"`
 }
 
-// DeliveryPackage is a single-target convenience input adapted to AgentPackage.
-// The RM transport uses AgentPackage directly. Root and supporting items are
-// the same kind of object: a SignedStatement plus that
-// statement's optional evidence-log inclusion. The inner assertion is
-// extracted from each statement's evidence by the selected profile.
-// EvidenceLog is the shared checkpoint transition and consistency proof;
-// it does not authorize content. Per-item inclusion lives on Item.
-// Common code treats the package and all nested buffers as immutable. A target
-// takes its own snapshot at ingestion; transport packets own their buffers.
-type DeliveryPackage struct {
-	Root        Item               `json:"root"`
-	Supporting  []Item             `json:"supporting,omitempty"`
-	EvidenceLog *EvidenceLogUpdate `json:"evidence_log,omitempty"`
-	// EvidenceLogs is the named-log form used when this single-target helper
-	// needs several source logs. It cannot be combined with EvidenceLog.
-	EvidenceLogs   []EvidenceLogUpdate  `json:"evidence_logs,omitempty"`
-	ProfileUpdates []ProfileStateUpdate `json:"profile_updates,omitempty"`
-	ProfileStates  []ProfileStateID     `json:"profile_states,omitempty"`
-}
-
 // Item is one slot in a couriered delivery package: a SignedStatement plus
 // that statement's optional resource manager evidence-log inclusion. It is a
 // package slot, not a provenance type. Embedding keeps the JSON object

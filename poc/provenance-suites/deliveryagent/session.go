@@ -39,7 +39,7 @@ type verificationSession struct {
 	trust        protocol.TrustConfiguration
 	temporal     protocol.TemporalVerificationServices
 	limits       verificationLimits
-	targetConfig Config
+	targetConfig TargetConfig
 
 	memo      map[protocol.Digest]nodeState
 	active    []protocol.Digest

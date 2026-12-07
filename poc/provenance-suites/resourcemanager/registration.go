@@ -32,6 +32,7 @@ func (m *Manager) CommitLifecycle(ctx context.Context, evidence protocol.TypedEv
 }
 
 // EvidenceLogPosition exposes the complete canonical registration coordinate.
+// It is assigned on first registration, independently of deliveries and retries.
 func (m *Manager) EvidenceLogPosition(identity protocol.Digest) (protocol.LogPosition, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

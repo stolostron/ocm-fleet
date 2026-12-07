@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/internal/merklelog"
@@ -11,149 +12,92 @@ import (
 	"github.com/transparency-dev/merkle/rfc6962"
 )
 
-func TestPrepareAllowsNoLogMaterial(t *testing.T) {
-	retained := RetainedState{EvidenceLog: newLogFixture(t).u2.Checkpoint}
-	prepared, err := Prepare(retained, nil, protocol.TypedEvidence{}, nil)
+func TestPrepareLogsWithoutUpdatesRetainsState(t *testing.T) {
+	domain := temporalTestLogDomain()
+	retained := map[protocol.LogDomainID]protocol.Checkpoint{domain: newLogFixture(t).u2.Checkpoint}
+	prepared, err := PrepareLogs(retained, nil, continuityTestTrust())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prepared.Log != nil || prepared.NextState != retained {
+	if !maps.Equal(prepared.NextState, retained) {
 		t.Fatal("absent log material changed temporal state")
 	}
-	if _, err := Prepare(retained, nil, protocol.TypedEvidence{}, &protocol.EvidenceLogInclusion{}); !errors.Is(err, ErrMissingUpdate) {
-		t.Fatalf("inclusion without checkpoint error = %v", err)
+	if _, err := prepared.Log.VerifyOccurrence(context.Background(), testLogEvidence("one"), protocol.EvidenceLogInclusion{Domain: domain}); !errors.Is(err, protocol.ErrInvalidLogInclusion) {
+		t.Fatalf("inclusion without a prepared checkpoint: %v", err)
 	}
 }
 
-func TestPrepare(t *testing.T) {
+func TestPrepareLogsRequiresExactRetainedPrefix(t *testing.T) {
 	fx := newLogFixture(t)
+	domain := temporalTestLogDomain()
 	forkRoot := mustForkRoot(t)
-
-	t.Run("normal extension", func(t *testing.T) {
-		prepared, err := Prepare(RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}, &fx.u1, fx.e1, &fx.i1)
-		if err != nil {
-			t.Fatalf("Prepare: %v", err)
-		}
-		if prepared.NextState.EvidenceLog != fx.u1.Checkpoint {
-			t.Fatalf("NextState = %+v, want %+v", prepared.NextState.EvidenceLog, fx.u1.Checkpoint)
-		}
-		if prepared.Log == nil {
-			t.Fatal("prepared log verifier is nil")
-		}
-	})
-
-	t.Run("equal-head retry with From equal to retained", func(t *testing.T) {
-		retry := mustEvidenceLogUpdate(t, fx.tree, fx.u2.Checkpoint)
-		if retry.From != fx.u2.Checkpoint {
-			t.Fatalf("retry From = %+v, want retained %+v", retry.From, fx.u2.Checkpoint)
-		}
-		inclusion := mustEvidenceLogInclusion(t, fx.tree, fx.i2.Index)
-		prepared, err := Prepare(RetainedState{EvidenceLog: fx.u2.Checkpoint}, &retry, fx.e2, &inclusion)
-		if err != nil {
-			t.Fatalf("Prepare: %v", err)
-		}
-		if prepared.NextState.EvidenceLog != fx.u2.Checkpoint {
-			t.Fatalf("NextState = %+v, want %+v", prepared.NextState.EvidenceLog, fx.u2.Checkpoint)
-		}
-	})
-
-	t.Run("older From is stale even when equal-size consistency would no-op", func(t *testing.T) {
-		fromEmpty := mustEvidenceLogUpdate(t, fx.tree, protocol.EmptyCheckpoint())
-		if err := protocol.VerifyEvidenceLogUpdate(fx.u2.Checkpoint, fromEmpty); err != nil {
-			t.Fatalf("Merkle equal-size no-op against retained head: %v", err)
-		}
-		_, err := Prepare(RetainedState{EvidenceLog: fx.u2.Checkpoint}, &fromEmpty, protocol.TypedEvidence{}, nil)
-		assertStale(t, err, fx.u2.Checkpoint)
-	})
-
-	t.Run("older From with successor behind retained is stale", func(t *testing.T) {
-		update := protocol.EvidenceLogUpdate{
-			From:       fx.u1.Checkpoint,
-			Checkpoint: protocol.EmptyCheckpoint(),
-		}
-		_, err := Prepare(RetainedState{EvidenceLog: fx.u2.Checkpoint}, &update, protocol.TypedEvidence{}, nil)
-		assertStale(t, err, fx.u2.Checkpoint)
-	})
-
-	t.Run("older From with same-size different successor root is stale", func(t *testing.T) {
-		update := protocol.EvidenceLogUpdate{
-			From:       fx.u1.Checkpoint,
-			Checkpoint: protocol.Checkpoint{Size: fx.u2.Checkpoint.Size, Root: forkRoot},
-		}
-		_, err := Prepare(RetainedState{EvidenceLog: fx.u2.Checkpoint}, &update, protocol.TypedEvidence{}, nil)
-		assertStale(t, err, fx.u2.Checkpoint)
-	})
-
-	t.Run("same-size different From root is a fork", func(t *testing.T) {
-		update := protocol.EvidenceLogUpdate{
-			From:       protocol.Checkpoint{Size: fx.u2.Checkpoint.Size, Root: forkRoot},
-			Checkpoint: fx.u2.Checkpoint,
-		}
-		_, err := Prepare(RetainedState{EvidenceLog: fx.u2.Checkpoint}, &update, protocol.TypedEvidence{}, nil)
-		assertFork(t, err)
-	})
-
-	t.Run("newer From is a fork", func(t *testing.T) {
-		update := protocol.EvidenceLogUpdate{
-			From:       fx.u2.Checkpoint,
-			Checkpoint: fx.u2.Checkpoint,
-		}
-		_, err := Prepare(RetainedState{EvidenceLog: fx.u1.Checkpoint}, &update, protocol.TypedEvidence{}, nil)
-		assertFork(t, err)
-	})
-
-	t.Run("rollback successor is a fork", func(t *testing.T) {
-		update := protocol.EvidenceLogUpdate{
-			From:       fx.u2.Checkpoint,
-			Checkpoint: fx.u1.Checkpoint,
-		}
-		_, err := Prepare(RetainedState{EvidenceLog: fx.u2.Checkpoint}, &update, protocol.TypedEvidence{}, nil)
-		assertFork(t, err)
-	})
-
-	t.Run("skip-ahead is a fork", func(t *testing.T) {
-		update := protocol.EvidenceLogUpdate{
-			From:       fx.u1.Checkpoint,
-			Checkpoint: protocol.Checkpoint{Size: 99, Root: forkRoot},
-		}
-		_, err := Prepare(RetainedState{EvidenceLog: fx.u1.Checkpoint}, &update, protocol.TypedEvidence{}, nil)
-		assertFork(t, err)
-	})
-
-	t.Run("bad consistency is a fork", func(t *testing.T) {
-		tampered := fx.u2
-		tampered.ConsistencyProof = append([]protocol.Digest(nil), fx.u2.ConsistencyProof...)
-		tampered.ConsistencyProof[0] = forkRoot
-		_, err := Prepare(RetainedState{EvidenceLog: fx.u1.Checkpoint}, &tampered, protocol.TypedEvidence{}, nil)
-		assertFork(t, err)
-	})
-
-	t.Run("update with unlogged root", func(t *testing.T) {
-		prepared, err := Prepare(RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}, &fx.u1, fx.e1, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if prepared.Log == nil || prepared.NextState.EvidenceLog != fx.u1.Checkpoint {
-			t.Fatal("support log update was not prepared")
-		}
-	})
-
-	t.Run("mismatched adjacent root evidence", func(t *testing.T) {
-		_, err := Prepare(RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}, &fx.u1, fx.e2, &fx.i1)
-		if !errors.Is(err, protocol.ErrInvalidLogInclusion) {
-			t.Fatalf("error = %v, want ErrInvalidLogInclusion", err)
-		}
-	})
+	fromEmpty := mustEvidenceLogUpdate(t, fx.tree, protocol.EmptyCheckpoint())
+	// RFC 6962 alone permits this equal-size no-op; the protocol also requires
+	// the proof's explicit From to equal the retained checkpoint.
+	if err := protocol.VerifyEvidenceLogUpdate(fx.u2.Checkpoint, fromEmpty); err != nil {
+		t.Fatal(err)
+	}
+	tampered := fx.u2
+	tampered.ConsistencyProof = append([]protocol.Digest(nil), fx.u2.ConsistencyProof...)
+	tampered.ConsistencyProof[0] = forkRoot
+	for _, tc := range []struct {
+		name     string
+		retained protocol.Checkpoint
+		update   protocol.EvidenceLogUpdate
+		wantErr  error
+	}{
+		{"normal extension", protocol.EmptyCheckpoint(), fx.u1, nil},
+		{"equal-head retry", fx.u2.Checkpoint, mustEvidenceLogUpdate(t, fx.tree, fx.u2.Checkpoint), nil},
+		{"older From with equal successor", fx.u2.Checkpoint, fromEmpty, protocol.ErrStaleState},
+		{"older From with lagging successor", fx.u2.Checkpoint, protocol.EvidenceLogUpdate{Domain: domain, From: fx.u1.Checkpoint, Checkpoint: protocol.EmptyCheckpoint()}, protocol.ErrStaleState},
+		{"older From with forked successor", fx.u2.Checkpoint, protocol.EvidenceLogUpdate{Domain: domain, From: fx.u1.Checkpoint, Checkpoint: protocol.Checkpoint{Size: fx.u2.Checkpoint.Size, Root: forkRoot}}, protocol.ErrStaleState},
+		{"same-size different From root", fx.u2.Checkpoint, protocol.EvidenceLogUpdate{Domain: domain, From: protocol.Checkpoint{Size: fx.u2.Checkpoint.Size, Root: forkRoot}, Checkpoint: fx.u2.Checkpoint}, protocol.ErrInvalidLogUpdate},
+		{"newer From", fx.u1.Checkpoint, protocol.EvidenceLogUpdate{Domain: domain, From: fx.u2.Checkpoint, Checkpoint: fx.u2.Checkpoint}, protocol.ErrInvalidLogUpdate},
+		{"rollback successor", fx.u2.Checkpoint, protocol.EvidenceLogUpdate{Domain: domain, From: fx.u2.Checkpoint, Checkpoint: fx.u1.Checkpoint}, protocol.ErrInvalidLogUpdate},
+		{"skip-ahead", fx.u1.Checkpoint, protocol.EvidenceLogUpdate{Domain: domain, From: fx.u1.Checkpoint, Checkpoint: protocol.Checkpoint{Size: 99, Root: forkRoot}}, protocol.ErrInvalidLogUpdate},
+		{"bad consistency", fx.u1.Checkpoint, tampered, protocol.ErrInvalidLogUpdate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retained := map[protocol.LogDomainID]protocol.Checkpoint{domain: tc.retained}
+			prepared, err := PrepareLogs(retained, []protocol.EvidenceLogUpdate{tc.update}, continuityTestTrust())
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if prepared.NextState[domain] != tc.update.Checkpoint {
+					t.Fatalf("successor = %+v", prepared.NextState[domain])
+				}
+			} else {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("error = %v, want %v", err, tc.wantErr)
+				}
+				other := protocol.ErrStaleState
+				if tc.wantErr == other {
+					other = protocol.ErrInvalidLogUpdate
+				}
+				if errors.Is(err, other) {
+					t.Fatalf("ambiguous failure classification: %v", err)
+				}
+				if prepared.Log != nil || len(prepared.NextState) != 0 {
+					t.Fatal("failed preparation returned installable state")
+				}
+			}
+			if retained[domain] != tc.retained {
+				t.Fatal("preparation mutated retained input")
+			}
+		})
+	}
 }
 
-func TestPrepareDoesNotReturnStateWhenRootBindingFails(t *testing.T) {
+func TestPreparedConsistencySurvivesLaterOccurrenceFailure(t *testing.T) {
 	fx := newLogFixture(t)
-	prepared, err := Prepare(RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}, &fx.u1, fx.e2, &fx.i1)
-	if err == nil {
-		t.Fatal("Prepare succeeded with mismatched root evidence")
+	prepared := mustPrepareLogs(t, protocol.EmptyCheckpoint(), fx.u1)
+	// Consistency is retained independently of root authentication or semantics.
+	if _, err := prepared.Log.VerifyOccurrence(context.Background(), fx.e2, fx.i1); !errors.Is(err, protocol.ErrInvalidLogInclusion) {
+		t.Fatalf("mismatched evidence: %v", err)
 	}
-	if prepared.Log != nil || prepared.NextState.EvidenceLog != (protocol.Checkpoint{}) {
-		t.Fatalf("failed Prepare returned installable state: %+v", prepared)
+	if prepared.NextState[temporalTestLogDomain()] != fx.u1.Checkpoint {
+		t.Fatal("item rejection rolled back independently verified consistency")
 	}
 }
 
@@ -163,7 +107,7 @@ func TestVerifyOccurrence(t *testing.T) {
 	i1AtHead := mustEvidenceLogInclusion(t, fx.tree, fx.i1.Index)
 
 	t.Run("valid pair returns domain identity and index", func(t *testing.T) {
-		prepared := mustPrepare(t, fx.u1.Checkpoint, fx.u2, fx.e2, fx.i2)
+		prepared := mustPrepareLogs(t, fx.u1.Checkpoint, fx.u2)
 		got, err := prepared.Log.VerifyOccurrence(ctx, fx.e1, i1AtHead)
 		if err != nil {
 			t.Fatalf("VerifyOccurrence: %v", err)
@@ -181,7 +125,7 @@ func TestVerifyOccurrence(t *testing.T) {
 	})
 
 	t.Run("moved inclusion onto other evidence fails", func(t *testing.T) {
-		prepared := mustPrepare(t, fx.u1.Checkpoint, fx.u2, fx.e2, fx.i2)
+		prepared := mustPrepareLogs(t, fx.u1.Checkpoint, fx.u2)
 		_, err := prepared.Log.VerifyOccurrence(ctx, fx.e1, fx.i2)
 		if !errors.Is(err, protocol.ErrInvalidLogInclusion) {
 			t.Fatalf("error = %v, want ErrInvalidLogInclusion", err)
@@ -189,7 +133,7 @@ func TestVerifyOccurrence(t *testing.T) {
 	})
 
 	t.Run("second call with the same pair returns the cached binding", func(t *testing.T) {
-		prepared := mustPrepare(t, fx.u1.Checkpoint, fx.u2, fx.e2, fx.i2)
+		prepared := mustPrepareLogs(t, fx.u1.Checkpoint, fx.u2)
 		first, err := prepared.Log.VerifyOccurrence(ctx, fx.e1, i1AtHead)
 		if err != nil {
 			t.Fatalf("first VerifyOccurrence: %v", err)
@@ -225,16 +169,19 @@ func TestVerifyOccurrenceRejectsSecondOccurrenceOfSameIdentity(t *testing.T) {
 	}
 
 	update := mustEvidenceLogUpdate(t, tree, protocol.EmptyCheckpoint())
-	prepared := mustPrepare(t, protocol.EmptyCheckpoint(), update, evidence, first)
+	prepared := mustPrepareLogs(t, protocol.EmptyCheckpoint(), update)
+	if _, err := prepared.Log.VerifyOccurrence(context.Background(), evidence, first); err != nil {
+		t.Fatal(err)
+	}
 	_, err := prepared.Log.VerifyOccurrence(context.Background(), evidence, second)
 	if !errors.Is(err, ErrSecondOccurrence) {
 		t.Fatalf("error = %v, want ErrSecondOccurrence", err)
 	}
 }
 
-func TestPrepareMemoizesRootOccurrence(t *testing.T) {
+func TestVerifyOccurrenceMemoizesFirstBinding(t *testing.T) {
 	fx := newLogFixture(t)
-	prepared := mustPrepare(t, protocol.EmptyCheckpoint(), fx.u1, fx.e1, fx.i1)
+	prepared := mustPrepareLogs(t, protocol.EmptyCheckpoint(), fx.u1)
 	ctx := context.Background()
 
 	got, err := prepared.Log.VerifyOccurrence(ctx, fx.e1, fx.i1)
@@ -262,7 +209,7 @@ func TestPrepareMemoizesRootOccurrence(t *testing.T) {
 
 func TestVerifyOccurrenceDoesNotMemoizeFailure(t *testing.T) {
 	fx := newLogFixture(t)
-	prepared := mustPrepare(t, fx.u1.Checkpoint, fx.u2, fx.e2, fx.i2)
+	prepared := mustPrepareLogs(t, fx.u1.Checkpoint, fx.u2)
 	ctx := context.Background()
 	if _, err := prepared.Log.VerifyOccurrence(ctx, fx.e1, fx.i2); !errors.Is(err, protocol.ErrInvalidLogInclusion) {
 		t.Fatalf("mismatched pair error = %v, want ErrInvalidLogInclusion", err)
@@ -290,38 +237,13 @@ func newLogFixture(t *testing.T) logFixture {
 	return logFixture{tree: tree, e1: e1, e2: e2, u1: u1, u2: u2, i1: i1, i2: i2}
 }
 
-func mustPrepare(t *testing.T, retained protocol.Checkpoint, update protocol.EvidenceLogUpdate, evidence protocol.TypedEvidence, inclusion protocol.EvidenceLogInclusion) PreparedUpdate {
+func mustPrepareLogs(t *testing.T, retained protocol.Checkpoint, update protocol.EvidenceLogUpdate) PreparedLogs {
 	t.Helper()
-	prepared, err := Prepare(RetainedState{EvidenceLog: retained}, &update, evidence, &inclusion)
+	prepared, err := PrepareLogs(map[protocol.LogDomainID]protocol.Checkpoint{update.Domain: retained}, []protocol.EvidenceLogUpdate{update}, continuityTestTrust())
 	if err != nil {
-		t.Fatalf("Prepare: %v", err)
+		t.Fatalf("PrepareLogs: %v", err)
 	}
 	return prepared
-}
-
-func assertStale(t *testing.T, err error, want protocol.Checkpoint) {
-	t.Helper()
-	var stale *CheckpointStaleError
-	if !errors.As(err, &stale) {
-		t.Fatalf("error = %v, want CheckpointStaleError", err)
-	}
-	if stale.LatestCheckpoint() != want {
-		t.Fatalf("stale checkpoint = %+v, want %+v", stale.LatestCheckpoint(), want)
-	}
-	if errors.Is(err, protocol.ErrInvalidLogUpdate) {
-		t.Fatalf("stale error also reported as a log fork: %v", err)
-	}
-}
-
-func assertFork(t *testing.T, err error) {
-	t.Helper()
-	if !errors.Is(err, protocol.ErrInvalidLogUpdate) {
-		t.Fatalf("error = %v, want ErrInvalidLogUpdate", err)
-	}
-	var stale *CheckpointStaleError
-	if errors.As(err, &stale) {
-		t.Fatalf("fork error reported as stale checkpoint: %v", err)
-	}
 }
 
 func testLogEvidence(label string) protocol.TypedEvidence {

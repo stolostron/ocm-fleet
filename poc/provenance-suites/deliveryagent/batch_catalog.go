@@ -29,12 +29,13 @@ func snapshotAgentPackage(pkg protocol.AgentPackage, lookup protocol.TargetLooku
 	if _, err := pkg.StateScopes(); err != nil {
 		return nil, err
 	}
+	statements, err := newEvidenceCatalog(pkg, lookup, defaultVerificationLimits())
+	if err != nil {
+		return nil, err
+	}
 	snapshot := protocol.AgentPackage{Attempt: pkg.Attempt, ProfileStates: cloneSlice(pkg.ProfileStates)}
 	for _, update := range pkg.EvidenceLogs {
 		if err := update.Domain.Validate(); err != nil {
-			return nil, err
-		}
-		if err := validatePackageBounds(protocol.DeliveryPackage{EvidenceLog: &update}, defaultVerificationLimits()); err != nil {
 			return nil, err
 		}
 		update.ConsistencyProof = cloneSlice(update.ConsistencyProof)
@@ -70,17 +71,6 @@ func snapshotAgentPackage(pkg protocol.AgentPackage, lookup protocol.TargetLooku
 		}
 		delivery.Supporting = cloneSlice(delivery.Supporting)
 		snapshot.Deliveries = append(snapshot.Deliveries, delivery)
-	}
-	flat := protocol.DeliveryPackage{}
-	if len(pkg.Statements) > 0 {
-		flat.Root, flat.Supporting = pkg.Statements[0], pkg.Statements[1:]
-	}
-	statements, err := newEvidenceCatalog(flat, lookup, defaultVerificationLimits())
-	if err != nil {
-		return nil, err
-	}
-	if len(pkg.Statements) == 0 {
-		statements.byID = make(map[protocol.Digest]protocol.Item)
 	}
 	for _, item := range statements.byID {
 		if item.EvidenceLog != nil {
@@ -129,34 +119,4 @@ func (c *evidenceCatalog) forDelivery(delivery protocol.TargetDelivery) (*eviden
 		}
 	}
 	return view, nil
-}
-
-func singleAgentPackage(pkg protocol.DeliveryPackage, target protocol.TargetID) (protocol.AgentPackage, error) {
-	if err := validatePackageBounds(pkg, defaultVerificationLimits()); err != nil {
-		return protocol.AgentPackage{}, err
-	}
-	if pkg.EvidenceLog != nil && len(pkg.EvidenceLogs) != 0 {
-		return protocol.AgentPackage{}, fmt.Errorf("single and multiple log update forms cannot be combined")
-	}
-	root, err := pkg.Root.Evidence.Reference()
-	if err != nil {
-		return protocol.AgentPackage{}, err
-	}
-	result := protocol.AgentPackage{
-		Attempt: 1, Statements: append([]protocol.Item{pkg.Root}, pkg.Supporting...),
-		EvidenceLogs: pkg.EvidenceLogs, ProfileUpdates: pkg.ProfileUpdates, ProfileStates: pkg.ProfileStates,
-	}
-	if pkg.EvidenceLog != nil {
-		result.EvidenceLogs = []protocol.EvidenceLogUpdate{*pkg.EvidenceLog}
-	}
-	delivery := protocol.TargetDelivery{ID: "single", Target: target, Root: root}
-	for _, item := range pkg.Supporting {
-		ref, err := item.Evidence.Reference()
-		if err != nil {
-			return protocol.AgentPackage{}, err
-		}
-		delivery.Supporting = append(delivery.Supporting, ref)
-	}
-	result.Deliveries = []protocol.TargetDelivery{delivery}
-	return result, nil
 }

@@ -40,7 +40,7 @@ func TestEnrollmentAndSignedDelivery(t *testing.T) {
 	if _, err := s.manager.SubmitDelivery(context.Background(), s.user.Principal(), evidence); err != nil {
 		t.Fatalf("submit delivery: %v", err)
 	}
-	applied, ok := s.agent.Applied(deploymentName("fulfillment-1"))
+	applied, ok := s.agent.AppliedFor(testTarget, deploymentName("fulfillment-1"))
 	if !ok {
 		t.Fatal("agent did not apply the delivery")
 	}
@@ -64,8 +64,8 @@ func TestLoggedEnrollmentIsOrdinaryDeliveryAndLaterContentSkipsTheLeaf(t *testin
 	if got := s.manager.EvidenceLogSize(); got != 1 {
 		t.Fatalf("log size after enrollment = %d, want 1", got)
 	}
-	if s.agent.Checkpoint().Size != 1 || s.west.Checkpoint().Size != 1 {
-		t.Fatalf("agent checkpoints after enrollment: east=%d west=%d, want 1", s.agent.Checkpoint().Size, s.west.Checkpoint().Size)
+	if s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())).Size != 1 || s.west.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())).Size != 1 {
+		t.Fatalf("agent checkpoints after enrollment: east=%d west=%d, want 1", s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())).Size, s.west.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())).Size)
 	}
 	if s.agent.SuiteApplyCount() != 1 {
 		t.Fatalf("east suite Apply count = %d, want 1", s.agent.SuiteApplyCount())
@@ -87,7 +87,7 @@ func TestLoggedEnrollmentIsOrdinaryDeliveryAndLaterContentSkipsTheLeaf(t *testin
 	if got := s.manager.EvidenceLogSize(); got != 2 {
 		t.Fatalf("content checkpoint size = %d, want 2", got)
 	}
-	if _, ok := s.agent.Applied(deploymentName("after-enroll")); !ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("after-enroll")); !ok {
 		t.Fatal("east agent did not apply the content delivery")
 	}
 	if s.agent.SuiteApplyCount() != 1 {
@@ -177,7 +177,7 @@ func TestUnownedPredicateWithPolicyDoesNotCallSuiteApply(t *testing.T) {
 	if s.agent.SuiteApplyCount() != afterEnroll {
 		t.Fatal("unowned predicate called suite Apply")
 	}
-	if _, ok := s.agent.Applied(deploymentName("unowned")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("unowned")); ok {
 		t.Fatal("agent applied an unowned root predicate")
 	}
 }
@@ -191,7 +191,7 @@ func TestResourceManagerCannotForgeDeliverySignature(t *testing.T) {
 	if !errors.Is(err, protocol.ErrVerificationFailed) {
 		t.Fatalf("compromised push error = %v, want ErrVerificationFailed", err)
 	}
-	if _, ok := s.agent.Applied(deploymentName("forged")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("forged")); ok {
 		t.Fatal("agent applied a delivery signed by an unenrolled key")
 	}
 }
@@ -248,7 +248,7 @@ func TestAuthorizerBypassStillRequiresAuthenticProvenance(t *testing.T) {
 	s.manager = newTestManager(t, func(resourcemanager.AuthorizationRequest) error {
 		return errors.New("rbac denied")
 	})
-	if err := s.manager.RegisterAgent(testTarget, s.agent); err != nil {
+	if err := s.manager.RegisterDeliveryAgent(protocol.AgentID(testTarget), []protocol.TargetID{protocol.TargetID(testTarget)}, s.agent); err != nil {
 		t.Fatalf("register agent: %v", err)
 	}
 	enrollment, err := s.user.DirectKey().CreateEnrollment()
@@ -268,7 +268,7 @@ func TestAuthorizerBypassStillRequiresAuthenticProvenance(t *testing.T) {
 	if _, err := s.manager.Compromised().PushDelivery(context.Background(), evidence); err != nil {
 		t.Fatalf("compromised genuine delivery: %v", err)
 	}
-	if _, ok := s.agent.Applied(deploymentName("rbac")); !ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("rbac")); !ok {
 		t.Fatal("agent rejected authentic provenance after RM authorization bypass")
 	}
 }
@@ -291,13 +291,13 @@ func TestInitializedVerifierRejectsSecondBootstrap(t *testing.T) {
 }
 
 func TestUninitializedVerifierRejectsDelivery(t *testing.T) {
-	agent, err := deliveryagent.New(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: testTarget})
+	agent, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(testTarget), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}})
 	if err != nil {
 		t.Fatalf("new agent: %v", err)
 	}
 	user := mustProducer(t, "alice")
 	evidence := mustSignDeployment(t, user, deploymentName("too-early"), 1, []byte(`{}`))
-	err = agent.Deliver(resourcemanager.DeliveryPackage{Root: protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}}})
+	err = deliverForTest(agent, packageForTest(protocol.TargetID(testTarget), protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}}, nil))
 	if !errors.Is(err, protocol.ErrUninitializedVerifier) {
 		t.Fatalf("error = %v, want ErrUninitializedVerifier", err)
 	}
@@ -332,25 +332,25 @@ func TestRetryAfterLostAcknowledgementIsIdempotent(t *testing.T) {
 	if !errors.Is(err, deliveryagent.ErrAcknowledgementLost) {
 		t.Fatalf("error = %v, want ErrAcknowledgementLost", err)
 	}
-	accepted, ok := s.agent.Applied(deploymentName("lost-ack"))
+	accepted, ok := s.agent.AppliedFor(testTarget, deploymentName("lost-ack"))
 	if !ok {
 		t.Fatal("agent did not apply before losing the acknowledgement")
 	}
-	cached, ok := s.manager.AgentCheckpoint(testTarget)
+	cached, ok := s.manager.AgentLogCheckpoint(protocol.AgentID(testTarget), protocol.TenantEvidenceLog(testTenantIdentity()))
 	if !ok || cached.Size != 1 {
 		t.Fatalf("manager cache after lost ack = %+v, want enrollment checkpoint size 1", cached)
 	}
-	if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); err != nil {
+	if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	cached, ok = s.manager.AgentCheckpoint(testTarget)
-	if !ok || cached != s.agent.Checkpoint() {
-		t.Fatalf("manager cache after retry = %+v, agent checkpoint = %+v", cached, s.agent.Checkpoint())
+	cached, ok = s.manager.AgentLogCheckpoint(protocol.AgentID(testTarget), protocol.TenantEvidenceLog(testTenantIdentity()))
+	if !ok || cached != s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())) {
+		t.Fatalf("manager cache after retry = %+v, agent checkpoint = %+v", cached, s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())))
 	}
 	if got, want := s.agent.StaleCheckpointResponses(), uint64(1); got != want {
 		t.Fatalf("agent stale-checkpoint responses = %d, want %d", got, want)
 	}
-	view, _ := s.agent.Applied(deploymentName("lost-ack"))
+	view, _ := s.agent.AppliedFor(testTarget, deploymentName("lost-ack"))
 	if !reflect.DeepEqual(view, accepted) {
 		t.Fatal("lost-ack retry replaced the accepted action")
 	}
@@ -358,7 +358,7 @@ func TestRetryAfterLostAcknowledgementIsIdempotent(t *testing.T) {
 
 func TestRejectedDeliveryAdvancesCheckpointAndRetryRecoversWithoutApplying(t *testing.T) {
 	s := newEnrolledScenario(t)
-	managerBefore, ok := s.manager.AgentCheckpoint(testTarget)
+	managerBefore, ok := s.manager.AgentLogCheckpoint(protocol.AgentID(testTarget), protocol.TenantEvidenceLog(testTenantIdentity()))
 	if !ok {
 		t.Fatal("resource manager did not retain the registered-agent checkpoint")
 	}
@@ -369,28 +369,28 @@ func TestRejectedDeliveryAdvancesCheckpointAndRetryRecoversWithoutApplying(t *te
 	if !errors.Is(err, protocol.ErrVerificationFailed) {
 		t.Fatalf("push forged delivery error = %v, want ErrVerificationFailed", err)
 	}
-	if _, applied := s.agent.Applied(deploymentName("rejected-after-log")); applied {
+	if _, applied := s.agent.AppliedFor(testTarget, deploymentName("rejected-after-log")); applied {
 		t.Fatal("agent applied a delivery it rejected after advancing the log")
 	}
 	wantSize := evidenceIndex(t, s.manager, forged) + 1
-	if got := s.agent.Checkpoint(); got.Size != wantSize {
+	if got := s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())); got.Size != wantSize {
 		t.Fatalf("agent checkpoint size = %d, want %d after rejecting the included delivery", got.Size, wantSize)
 	}
-	if got, _ := s.manager.AgentCheckpoint(testTarget); got != s.agent.Checkpoint() || got == managerBefore {
+	if got, _ := s.manager.AgentLogCheckpoint(protocol.AgentID(testTarget), protocol.TenantEvidenceLog(testTenantIdentity())); got != s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())) || got == managerBefore {
 		t.Fatalf("manager did not retain independently reported state progress: %+v", got)
 	}
 	if got := s.agent.StaleCheckpointResponses(); got != 0 {
 		t.Fatalf("agent stale-checkpoint responses after first rejection = %d, want 0", got)
 	}
 
-	if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); !errors.Is(err, protocol.ErrVerificationFailed) {
+	if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); !errors.Is(err, protocol.ErrVerificationFailed) {
 		t.Fatalf("retry forged delivery error = %v, want ErrVerificationFailed", err)
 	}
-	if _, applied := s.agent.Applied(deploymentName("rejected-after-log")); applied {
+	if _, applied := s.agent.AppliedFor(testTarget, deploymentName("rejected-after-log")); applied {
 		t.Fatal("retry applied a delivery that remains semantically invalid")
 	}
-	if got, want := s.manager.AgentCheckpoint(testTarget); !want || got != s.agent.Checkpoint() {
-		t.Fatalf("manager checkpoint after retry = %+v, %t; want agent checkpoint %+v", got, want, s.agent.Checkpoint())
+	if got, want := s.manager.AgentLogCheckpoint(protocol.AgentID(testTarget), protocol.TenantEvidenceLog(testTenantIdentity())); !want || got != s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())) {
+		t.Fatalf("manager checkpoint after retry = %+v, %t; want agent checkpoint %+v", got, want, s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())))
 	}
 	if got, want := s.agent.StaleCheckpointResponses(), uint64(0); got != want {
 		t.Fatalf("agent stale-checkpoint responses = %d, want %d", got, want)
@@ -400,7 +400,7 @@ func TestRejectedDeliveryAdvancesCheckpointAndRetryRecoversWithoutApplying(t *te
 	if _, err := s.manager.SubmitDelivery(context.Background(), s.user.Principal(), signed); err != nil {
 		t.Fatalf("submit valid delivery after checkpoint recovery: %v", err)
 	}
-	if _, ok := s.agent.Applied(deploymentName("after-rejected-log")); !ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("after-rejected-log")); !ok {
 		t.Fatal("agent did not apply the valid delivery after recovering the rejected-log checkpoint")
 	}
 }
@@ -415,14 +415,14 @@ func TestRetryManagedResourceAfterLostAcknowledgementReusesRelation(t *testing.T
 	if !errors.Is(err, deliveryagent.ErrAcknowledgementLost) {
 		t.Fatalf("error = %v, want ErrAcknowledgementLost", err)
 	}
-	accepted, ok := s.agent.Applied(clusterName("cluster-retry"))
+	accepted, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-retry"))
 	if !ok {
 		t.Fatal("managed resource was not retained before the lost acknowledgement")
 	}
-	if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); err != nil {
+	if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	applied, ok := s.agent.Applied(clusterName("cluster-retry"))
+	applied, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-retry"))
 	if !ok {
 		t.Fatal("agent did not retain the managed resource after retry")
 	}
@@ -464,7 +464,7 @@ func TestOrdinaryRemovalRetryRetainsGenerationAfterLostAcknowledgement(t *testin
 				if _, err := s.manager.SubmitDelivery(context.Background(), s.user.Principal(), sign(generation, protocol.ActionPut, []byte(`{"live":true}`)), support...); err != nil {
 					t.Fatal(err)
 				}
-				view, ok := s.agent.Applied(name)
+				view, ok := s.agent.AppliedFor(testTarget, name)
 				if !ok || view.Scope.Generation != generation {
 					t.Fatal("put did not retain advancing generation")
 				}
@@ -474,23 +474,23 @@ func TestOrdinaryRemovalRetryRetainsGenerationAfterLostAcknowledgement(t *testin
 			if !errors.Is(err, deliveryagent.ErrAcknowledgementLost) {
 				t.Fatalf("remove: %v", err)
 			}
-			if _, ok := s.agent.Applied(name); ok {
+			if _, ok := s.agent.AppliedFor(testTarget, name); ok {
 				t.Fatal("removal did not complete before losing acknowledgement")
 			}
-			if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); err != nil {
+			if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); err != nil {
 				t.Fatalf("retry removal: %v", err)
 			}
 			// The refreshed package has caught up to the retained checkpoint.
 			// Omitting its relation must still acknowledge the completed removal.
 			retry := s.recorder.last
-			retry.Supporting = nil
-			if err := s.agent.Deliver(retry); err != nil {
+			retry.Statements = retry.Statements[:1]
+			if err := deliverForTest(s.agent, retry); err != nil {
 				t.Fatalf("retry without support: %v", err)
 			}
-			if _, ok := s.agent.Applied(name); ok {
+			if _, ok := s.agent.AppliedFor(testTarget, name); ok {
 				t.Fatal("retry resurrected removed resource")
 			}
-			if checkpoint, ok := s.manager.AgentCheckpoint(testTarget); !ok || checkpoint != s.agent.Checkpoint() {
+			if checkpoint, ok := s.manager.AgentLogCheckpoint(protocol.AgentID(testTarget), protocol.TenantEvidenceLog(testTenantIdentity())); !ok || checkpoint != s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())) {
 				t.Fatal("lost-ack retry did not recover manager checkpoint")
 			}
 			// Different signed content avoids RM reuse of the earlier put. The
@@ -499,7 +499,7 @@ func TestOrdinaryRemovalRetryRetainsGenerationAfterLostAcknowledgement(t *testin
 			if !errors.Is(err, deliveryagent.ErrGeneration) {
 				t.Fatalf("stale put after removal: %v", err)
 			}
-			if _, ok := s.agent.Applied(name); ok {
+			if _, ok := s.agent.AppliedFor(testTarget, name); ok {
 				t.Fatal("stale put resurrected removed resource")
 			}
 		})
@@ -517,15 +517,15 @@ func TestManagedResourceAppliesDerivedManifestFromFulfillmentRelation(t *testing
 		t.Fatalf("submit managed resource: %v", err)
 	}
 	pkg := s.recorder.last
-	if pkg.EvidenceLog == nil {
+	if len(pkg.EvidenceLogs) == 0 {
 		t.Fatal("managed-resource package missing evidence-log update")
 	}
-	assertItemInclusion(t, pkg.EvidenceLog.Checkpoint, pkg.Root, evidenceIndex(t, s.manager, evidence))
-	if len(pkg.Supporting) != 1 {
-		t.Fatalf("supporting items = %d, want 1", len(pkg.Supporting))
+	assertItemInclusion(t, pkg.EvidenceLogs[0].Checkpoint, pkg.Statements[0], evidenceIndex(t, s.manager, evidence))
+	if len(pkg.Statements[1:]) != 1 {
+		t.Fatalf("supporting items = %d, want 1", len(pkg.Statements[1:]))
 	}
-	assertItemInclusion(t, pkg.EvidenceLog.Checkpoint, pkg.Supporting[0], evidenceIndex(t, s.manager, relEvidence))
-	applied, ok := s.agent.Applied(clusterName("cluster-1"))
+	assertItemInclusion(t, pkg.EvidenceLogs[0].Checkpoint, pkg.Statements[1], evidenceIndex(t, s.manager, relEvidence))
+	applied, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-1"))
 	if !ok {
 		t.Fatal("agent did not apply the managed resource")
 	}
@@ -550,7 +550,7 @@ func TestManagedResourceWithoutFulfillmentRelationIsRejected(t *testing.T) {
 	if !errors.Is(err, deliveryagent.ErrFulfillmentRelationRequired) {
 		t.Fatalf("error = %v, want ErrFulfillmentRelationRequired", err)
 	}
-	if _, ok := s.agent.Applied(clusterName("cluster-missing")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-missing")); ok {
 		t.Fatal("agent applied a managed resource with no fulfillment relation")
 	}
 }
@@ -563,7 +563,7 @@ func TestManagedResourceRejectsFulfillmentRelationWithWrongResourceType(t *testi
 	if err == nil {
 		t.Fatal("accepted a fulfillment relation for a different resource type")
 	}
-	if _, ok := s.agent.Applied(clusterName("cluster-wrong-type")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-wrong-type")); ok {
 		t.Fatal("agent applied a managed resource with a mismatched relation")
 	}
 }
@@ -580,7 +580,7 @@ func TestManagedResourceIgnoresUnrelatedUnenrolledRelation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("delivery with unrelated relation: %v", err)
 	}
-	if _, ok := s.agent.Applied(clusterName("cluster-unrelated-relations")); !ok {
+	if _, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-unrelated-relations")); !ok {
 		t.Fatal("agent did not apply the managed resource using its requested relation")
 	}
 }
@@ -596,18 +596,18 @@ func TestAgentRejectsDuplicatePackageIdentityBeforeLogTransition(t *testing.T) {
 	}
 
 	pkg := s.recorder.last
-	if len(pkg.Supporting) != 1 {
-		t.Fatalf("supporting items = %d, want 1", len(pkg.Supporting))
+	if len(pkg.Statements[1:]) != 1 {
+		t.Fatalf("supporting items = %d, want 1", len(pkg.Statements[1:]))
 	}
-	pkg.Supporting = append(pkg.Supporting, pkg.Supporting[0])
-	retained := s.agent.Checkpoint()
-	if err := s.agent.Deliver(pkg); err == nil || !strings.Contains(err.Error(), "duplicate evidence identity") {
+	pkg.Statements = append(pkg.Statements, pkg.Statements[1])
+	retained := s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity()))
+	if err := deliverForTest(s.agent, pkg); err == nil || !strings.Contains(err.Error(), "duplicate evidence identity") {
 		t.Fatalf("duplicate package error = %v, want duplicate identity", err)
 	}
-	if got := s.agent.Checkpoint(); got != retained {
+	if got := s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())); got != retained {
 		t.Fatalf("checkpoint advanced on structural catalog failure: got %+v, retained %+v", got, retained)
 	}
-	if _, ok := s.agent.Applied(clusterName("cluster-duplicate-package-item")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-duplicate-package-item")); ok {
 		t.Fatal("agent applied a package with a duplicate evidence identity")
 	}
 }
@@ -621,7 +621,7 @@ func TestManagedResourceRejectsRelationSignedByUnenrolledKey(t *testing.T) {
 	if !errors.Is(err, protocol.ErrVerificationFailed) && !errors.Is(err, protocol.ErrNoSuccessfulProfile) {
 		t.Fatalf("error = %v, want verification failure", err)
 	}
-	if _, ok := s.agent.Applied(clusterName("cluster-rogue")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-rogue")); ok {
 		t.Fatal("agent applied a managed resource with an unenrolled relation signer")
 	}
 }
@@ -633,7 +633,7 @@ func TestDeploymentIgnoresCourieredFulfillmentRelation(t *testing.T) {
 	if _, err := s.manager.SubmitDelivery(context.Background(), s.user.Principal(), evidence, relEvidence); err != nil {
 		t.Fatalf("submit deployment: %v", err)
 	}
-	applied, ok := s.agent.Applied(deploymentName("deploy-with-relation"))
+	applied, ok := s.agent.AppliedFor(testTarget, deploymentName("deploy-with-relation"))
 	if !ok {
 		t.Fatal("agent did not apply the deployment")
 	}
@@ -659,17 +659,17 @@ func TestDeploymentIgnoresTamperedUnusedSupportingInclusion(t *testing.T) {
 	}
 
 	pkg := s.recorder.last
-	if len(pkg.Supporting) != 1 || pkg.Supporting[0].EvidenceLog == nil {
-		t.Fatalf("expected one supporting item with an inclusion, got %+v", pkg.Supporting)
+	if len(pkg.Statements[1:]) != 1 || pkg.Statements[1].EvidenceLog == nil {
+		t.Fatalf("expected one supporting item with an inclusion, got %+v", pkg.Statements[1:])
 	}
-	tampered := *pkg.Supporting[0].EvidenceLog
+	tampered := *pkg.Statements[1].EvidenceLog
 	tampered.Index++
-	pkg.Supporting[0].EvidenceLog = &tampered
+	pkg.Statements[1].EvidenceLog = &tampered
 
-	if err := s.agent.Deliver(pkg); err != nil {
+	if err := deliverForTest(s.agent, pkg); err != nil {
 		t.Fatalf("tampered unused supporting inclusion rejected: %v", err)
 	}
-	applied, ok := s.agent.Applied(deploymentName("deploy-with-tampered-relation"))
+	applied, ok := s.agent.AppliedFor(testTarget, deploymentName("deploy-with-tampered-relation"))
 	if !ok {
 		t.Fatal("agent did not apply the deployment")
 	}
@@ -692,14 +692,14 @@ func TestManagedResourceRejectsTamperedUsedSupportingInclusion(t *testing.T) {
 	}
 
 	pkg := s.recorder.last
-	if len(pkg.Supporting) != 1 || pkg.Supporting[0].EvidenceLog == nil {
-		t.Fatalf("expected one supporting item with an inclusion, got %+v", pkg.Supporting)
+	if len(pkg.Statements[1:]) != 1 || pkg.Statements[1].EvidenceLog == nil {
+		t.Fatalf("expected one supporting item with an inclusion, got %+v", pkg.Statements[1:])
 	}
-	tampered := *pkg.Supporting[0].EvidenceLog
+	tampered := *pkg.Statements[1].EvidenceLog
 	tampered.Index++
-	pkg.Supporting[0].EvidenceLog = &tampered
+	pkg.Statements[1].EvidenceLog = &tampered
 
-	err = s.agent.Deliver(pkg)
+	err = deliverForTest(s.agent, pkg)
 	if !errors.Is(err, protocol.ErrInvalidLogInclusion) {
 		t.Fatalf("error = %v, want ErrInvalidLogInclusion", err)
 	}
@@ -707,10 +707,10 @@ func TestManagedResourceRejectsTamperedUsedSupportingInclusion(t *testing.T) {
 		t.Fatalf("used-supporting inclusion error wrapped as ErrLogFork: %v", err)
 	}
 	assertNotStale(t, err)
-	if _, ok := s.agent.Applied(clusterName("cluster-tampered-relation")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-tampered-relation")); ok {
 		t.Fatal("agent applied a managed resource with a tampered used supporting inclusion")
 	}
-	if got, want := s.agent.Checkpoint(), pkg.EvidenceLog.Checkpoint; got != want {
+	if got, want := s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())), pkg.EvidenceLogs[0].Checkpoint; got != want {
 		t.Fatalf("agent checkpoint = %+v, want package successor %+v", got, want)
 	}
 }
@@ -726,12 +726,12 @@ func TestManagedResourceRejectsMissingUsedSupportingInclusion(t *testing.T) {
 	}
 
 	pkg := s.recorder.last
-	if len(pkg.Supporting) != 1 {
-		t.Fatalf("expected one supporting item, got %+v", pkg.Supporting)
+	if len(pkg.Statements[1:]) != 1 {
+		t.Fatalf("expected one supporting item, got %+v", pkg.Statements[1:])
 	}
-	pkg.Supporting[0].EvidenceLog = nil
+	pkg.Statements[1].EvidenceLog = nil
 
-	err = s.agent.Deliver(pkg)
+	err = deliverForTest(s.agent, pkg)
 	if !errors.Is(err, protocol.ErrInvalidLogInclusion) {
 		t.Fatalf("error = %v, want ErrInvalidLogInclusion", err)
 	}
@@ -739,10 +739,10 @@ func TestManagedResourceRejectsMissingUsedSupportingInclusion(t *testing.T) {
 		t.Fatalf("used-supporting inclusion error wrapped as ErrLogFork: %v", err)
 	}
 	assertNotStale(t, err)
-	if _, ok := s.agent.Applied(clusterName("cluster-missing-inclusion")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, clusterName("cluster-missing-inclusion")); ok {
 		t.Fatal("agent applied a managed resource with a missing used supporting inclusion")
 	}
-	if got, want := s.agent.Checkpoint(), pkg.EvidenceLog.Checkpoint; got != want {
+	if got, want := s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())), pkg.EvidenceLogs[0].Checkpoint; got != want {
 		t.Fatalf("agent checkpoint = %+v, want package successor %+v", got, want)
 	}
 }
@@ -772,7 +772,7 @@ func TestUnknownRootPredicateFailsClosed(t *testing.T) {
 	if !errors.Is(err, protocol.ErrNoMatchingPolicy) && !errors.Is(err, protocol.ErrUnknownPredicateType) {
 		t.Fatalf("error = %v, want fail-closed unknown predicate", err)
 	}
-	if _, ok := s.agent.Applied(deploymentName("unknown-pred")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("unknown-pred")); ok {
 		t.Fatal("agent applied an unknown root predicate")
 	}
 }
@@ -807,7 +807,7 @@ func TestDeploymentRejectsMissingManifestMediaType(t *testing.T) {
 	if !errors.Is(err, protocol.ErrMalformedEvidence) {
 		t.Fatalf("error = %v, want ErrMalformedEvidence", err)
 	}
-	if _, ok := s.agent.Applied(deploymentName("missing-media")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("missing-media")); ok {
 		t.Fatal("agent applied a deployment with an untyped manifest")
 	}
 }
@@ -865,7 +865,7 @@ func TestSignManagedResourceRequiresCompleteDeliveryScope(t *testing.T) {
 	}
 }
 
-func TestLostAckRetryRebuildsProofsFromAgentCheckpoint(t *testing.T) {
+func TestLostAckRetryRebuildsProofsFromReportedLogCheckpoint(t *testing.T) {
 	const westTarget = "target-west"
 	s := newTwoTargetScenario(t, westTarget)
 	s.agent.LoseNextAcknowledgement()
@@ -875,7 +875,7 @@ func TestLostAckRetryRebuildsProofsFromAgentCheckpoint(t *testing.T) {
 	if !errors.Is(err, deliveryagent.ErrAcknowledgementLost) {
 		t.Fatalf("error = %v, want ErrAcknowledgementLost", err)
 	}
-	cached, ok := s.manager.AgentCheckpoint(testTarget)
+	cached, ok := s.manager.AgentLogCheckpoint(protocol.AgentID(testTarget), protocol.TenantEvidenceLog(testTenantIdentity()))
 	if !ok || cached.Size != 1 {
 		t.Fatalf("manager cache after lost ack = %+v, want enrollment checkpoint size 1", cached)
 	}
@@ -885,18 +885,18 @@ func TestLostAckRetryRebuildsProofsFromAgentCheckpoint(t *testing.T) {
 		t.Fatalf("submit west delivery: %v", err)
 	}
 
-	if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); err != nil {
+	if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); err != nil {
 		t.Fatalf("retry east delivery: %v", err)
 	}
 	if s.agent.StaleCheckpointResponses() == 0 {
 		t.Fatal("retry did not take the stale-checkpoint loop")
 	}
-	cached, ok = s.manager.AgentCheckpoint(testTarget)
-	if !ok || cached != s.agent.Checkpoint() {
-		t.Fatalf("manager cache after stale retry = %+v, agent checkpoint = %+v", cached, s.agent.Checkpoint())
+	cached, ok = s.manager.AgentLogCheckpoint(protocol.AgentID(testTarget), protocol.TenantEvidenceLog(testTenantIdentity()))
+	if !ok || cached != s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())) {
+		t.Fatalf("manager cache after stale retry = %+v, agent checkpoint = %+v", cached, s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())))
 	}
-	if s.agent.Checkpoint().Size != 3 {
-		t.Fatalf("east agent checkpoint size = %d, want 3", s.agent.Checkpoint().Size)
+	if s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())).Size != 3 {
+		t.Fatalf("east agent checkpoint size = %d, want 3", s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity())).Size)
 	}
 }
 
@@ -915,14 +915,14 @@ func TestTwoTargetDeliverySkipsUnrelatedLeaf(t *testing.T) {
 	}
 
 	pkg := s.recorder.last
-	if pkg.EvidenceLog == nil {
+	if len(pkg.EvidenceLogs) == 0 {
 		t.Fatal("east package missing evidence-log update")
 	}
-	if pkg.EvidenceLog.Checkpoint.Size != 3 {
-		t.Fatalf("east checkpoint size = %d, want 3", pkg.EvidenceLog.Checkpoint.Size)
+	if pkg.EvidenceLogs[0].Checkpoint.Size != 3 {
+		t.Fatalf("east checkpoint size = %d, want 3", pkg.EvidenceLogs[0].Checkpoint.Size)
 	}
-	assertItemInclusion(t, pkg.EvidenceLog.Checkpoint, pkg.Root, evidenceIndex(t, s.manager, evidenceA))
-	rootID, err := pkg.Root.Evidence.Identity()
+	assertItemInclusion(t, pkg.EvidenceLogs[0].Checkpoint, pkg.Statements[0], evidenceIndex(t, s.manager, evidenceA))
+	rootID, err := pkg.Statements[0].Evidence.Identity()
 	if err != nil {
 		t.Fatalf("east root identity: %v", err)
 	}
@@ -940,10 +940,10 @@ func TestTwoTargetDeliverySkipsUnrelatedLeaf(t *testing.T) {
 	if rootID == otherID {
 		t.Fatal("east package disclosed the unrelated west evidence identity")
 	}
-	if _, ok := s.agent.Applied(deploymentName("west-only")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("west-only")); ok {
 		t.Fatal("east agent applied the west resource")
 	}
-	if _, ok := s.west.Applied(deploymentName("west-only")); !ok {
+	if _, ok := s.west.AppliedFor(protocol.TargetID(westTarget), deploymentName("west-only")); !ok {
 		t.Fatal("west agent did not apply its delivery")
 	}
 }
@@ -1046,11 +1046,11 @@ func TestReusedEvidenceKeepsItsFirstLogIndex(t *testing.T) {
 func TestEnrollmentBroadcastIsOneLeafAndTwoDispatches(t *testing.T) {
 	const westTarget = "target-west"
 	user := mustProducer(t, "alice")
-	east, err := deliveryagent.New(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: testTarget})
+	east, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(testTarget), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}})
 	if err != nil {
 		t.Fatalf("new east agent: %v", err)
 	}
-	west, err := deliveryagent.New(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: westTarget})
+	west, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(westTarget), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}})
 	if err != nil {
 		t.Fatalf("new west agent: %v", err)
 	}
@@ -1061,10 +1061,10 @@ func TestEnrollmentBroadcastIsOneLeafAndTwoDispatches(t *testing.T) {
 		t.Fatalf("bootstrap west: %v", err)
 	}
 	manager := newTestManager(t, nil)
-	if err := manager.RegisterAgent(testTarget, east); err != nil {
+	if err := manager.RegisterDeliveryAgent(protocol.AgentID(testTarget), []protocol.TargetID{protocol.TargetID(testTarget)}, east); err != nil {
 		t.Fatalf("register east: %v", err)
 	}
-	if err := manager.RegisterAgent(westTarget, west); err != nil {
+	if err := manager.RegisterDeliveryAgent(protocol.AgentID(westTarget), []protocol.TargetID{protocol.TargetID(westTarget)}, west); err != nil {
 		t.Fatalf("register west: %v", err)
 	}
 	enrollment, err := user.DirectKey().CreateEnrollment()
@@ -1101,24 +1101,24 @@ func TestAcceptanceWithoutRouteLeavesDispatchableOutbox(t *testing.T) {
 	if got, want := s.manager.EvidenceLogSize(), before+1; got != want {
 		t.Fatalf("log size = %d, want %d", got, want)
 	}
-	if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); !errors.Is(err, resourcemanager.ErrAgentUnavailable) {
+	if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); !errors.Is(err, resourcemanager.ErrAgentUnavailable) {
 		t.Fatalf("dispatch without route error = %v, want ErrAgentUnavailable", err)
 	}
 	if got := s.manager.EvidenceLogSize(); got != before+1 {
 		t.Fatalf("failed dispatch appended evidence: size = %d", got)
 	}
 
-	agent, err := deliveryagent.New(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: missing})
+	agent, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(missing), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}})
 	if err != nil {
 		t.Fatalf("new agent: %v", err)
 	}
 	if err := agent.Bootstrap(testTrust()); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	if err := s.manager.RegisterAgent(missing, agent); err != nil {
+	if err := s.manager.RegisterDeliveryAgent(protocol.AgentID(missing), []protocol.TargetID{protocol.TargetID(missing)}, agent); err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); err == nil {
+	if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); err == nil {
 		t.Fatal("dispatch to an unenrolled agent unexpectedly succeeded")
 	}
 	if got := s.manager.EvidenceLogSize(); got != before+1 {
@@ -1134,14 +1134,14 @@ func TestDispatchDoesNotAppendOrReauthorize(t *testing.T) {
 		}
 		return nil
 	})
-	agent, err := deliveryagent.New(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: testTarget})
+	agent, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(testTarget), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}})
 	if err != nil {
 		t.Fatalf("new agent: %v", err)
 	}
 	if err := agent.Bootstrap(testTrust()); err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	if err := manager.RegisterAgent(testTarget, agent); err != nil {
+	if err := manager.RegisterDeliveryAgent(protocol.AgentID(testTarget), []protocol.TargetID{protocol.TargetID(testTarget)}, agent); err != nil {
 		t.Fatalf("register: %v", err)
 	}
 	s := &scenario{user: mustProducer(t, "alice"), manager: manager, agent: agent}
@@ -1155,11 +1155,11 @@ func TestDispatchDoesNotAppendOrReauthorize(t *testing.T) {
 	if delivers != 1 {
 		t.Fatalf("authorizer delivers = %d, want 1 at accept", delivers)
 	}
-	if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); err != nil {
+	if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); err != nil {
 		t.Fatalf("dispatch: %v", err)
 	}
 	size := s.manager.EvidenceLogSize()
-	if err := s.manager.Dispatch(context.Background(), onlyDispatch(t, receipt)); err != nil {
+	if err := s.manager.DispatchMany(context.Background(), []resourcemanager.DispatchID{onlyDispatch(t, receipt)}, 25); err != nil {
 		t.Fatalf("acknowledged dispatch: %v", err)
 	}
 	if delivers != 1 {
@@ -1239,25 +1239,22 @@ func TestFailedAcceptDoesNotRegisterEvidence(t *testing.T) {
 
 func TestAgentRejectsLogInclusionThatDoesNotMatchRootEvidence(t *testing.T) {
 	s := newEnrolledScenario(t)
-	retained := s.agent.Checkpoint()
+	retained := s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity()))
 	evidence := mustSignDeployment(t, s.user, deploymentName("mismatch"), 1, []byte(`{"ok":true}`))
-	err := s.agent.Deliver(resourcemanager.DeliveryPackage{
-		EvidenceLog: &protocol.EvidenceLogUpdate{
-			Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
-			From:       retained,
-			Checkpoint: retained,
-		},
-		Root: protocol.Item{
-			SignedStatement: protocol.SignedStatement{Evidence: evidence},
-			EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity()), Index: 0},
-		},
-	})
+	err := deliverForTest(s.agent, packageForTest(protocol.TargetID(testTarget), protocol.Item{
+		SignedStatement: protocol.SignedStatement{Evidence: evidence},
+		EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity()), Index: 0},
+	}, nil, protocol.EvidenceLogUpdate{
+		Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
+		From:       retained,
+		Checkpoint: retained,
+	}))
 
 	if !errors.Is(err, protocol.ErrInvalidLogInclusion) {
 		t.Fatalf("error = %v, want ErrInvalidLogInclusion", err)
 	}
 	assertNotStale(t, err)
-	if _, ok := s.agent.Applied(deploymentName("mismatch")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("mismatch")); ok {
 		t.Fatal("agent applied a delivery whose root inclusion did not prove the root evidence")
 	}
 }
@@ -1268,7 +1265,7 @@ func TestAgentRejectsForkedAndSkipAheadLogProofs(t *testing.T) {
 	if _, err := s.manager.SubmitDelivery(context.Background(), s.user.Principal(), evidence); err != nil {
 		t.Fatalf("submit pinning delivery: %v", err)
 	}
-	retained := s.agent.Checkpoint()
+	retained := s.agent.LogCheckpoint(protocol.TenantEvidenceLog(testTenantIdentity()))
 
 	next := mustSignDeployment(t, s.user, deploymentName("forked"), 1, []byte(`{"ok":false}`))
 	forkRoot, err := protocol.EncodeDigest(bytes.Repeat([]byte{0xff}, 32))
@@ -1276,78 +1273,44 @@ func TestAgentRejectsForkedAndSkipAheadLogProofs(t *testing.T) {
 		t.Fatalf("encode fork root: %v", err)
 	}
 
-	err = s.agent.Deliver(resourcemanager.DeliveryPackage{
-		EvidenceLog: &protocol.EvidenceLogUpdate{
-			Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
-			From:       retained,
-			Checkpoint: protocol.Checkpoint{Size: retained.Size + 1, Root: forkRoot},
-		},
-		Root: protocol.Item{
-			SignedStatement: protocol.SignedStatement{Evidence: next},
-			EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity())},
-		},
-	})
+	err = deliverForTest(s.agent, packageForTest(protocol.TargetID(testTarget), protocol.Item{
+		SignedStatement: protocol.SignedStatement{Evidence: next},
+		EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity())},
+	}, nil, protocol.EvidenceLogUpdate{
+		Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
+		From:       retained,
+		Checkpoint: protocol.Checkpoint{Size: retained.Size + 1, Root: forkRoot},
+	}))
 	if !errors.Is(err, deliveryagent.ErrLogFork) {
 		t.Fatalf("forked root error = %v, want ErrLogFork", err)
 	}
 	assertNotStale(t, err)
 
-	err = s.agent.Deliver(resourcemanager.DeliveryPackage{
-		EvidenceLog: &protocol.EvidenceLogUpdate{
-			Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
-			From:       retained,
-			Checkpoint: protocol.Checkpoint{Size: 99, Root: forkRoot},
-		},
-		Root: protocol.Item{
-			SignedStatement: protocol.SignedStatement{Evidence: next},
-			EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity())},
-		},
-	})
+	err = deliverForTest(s.agent, packageForTest(protocol.TargetID(testTarget), protocol.Item{
+		SignedStatement: protocol.SignedStatement{Evidence: next},
+		EvidenceLog:     &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(testTenantIdentity())},
+	}, nil, protocol.EvidenceLogUpdate{
+		Domain:     protocol.TenantEvidenceLog(testTenantIdentity()),
+		From:       retained,
+		Checkpoint: protocol.Checkpoint{Size: 99, Root: forkRoot},
+	}))
 	if !errors.Is(err, deliveryagent.ErrLogFork) {
 		t.Fatalf("skip-ahead error = %v, want ErrLogFork", err)
 	}
 	assertNotStale(t, err)
-	if _, ok := s.agent.Applied(deploymentName("forked")); ok {
+	if _, ok := s.agent.AppliedFor(testTarget, deploymentName("forked")); ok {
 		t.Fatal("agent applied a forked or skip-ahead delivery")
 	}
 }
 
 type recordingAgent struct {
 	inner *deliveryagent.Agent
-	last  resourcemanager.DeliveryPackage
-}
-
-func (r *recordingAgent) Deliver(pkg resourcemanager.DeliveryPackage) error {
-	r.last = pkg
-	return r.inner.Deliver(pkg)
+	last  protocol.AgentPackage
 }
 
 func (r *recordingAgent) DeliverBatch(ctx context.Context, pkg protocol.AgentPackage) (protocol.DeliveryOutcome, error) {
-	r.last = recordedSinglePackage(pkg)
+	r.last = rootFirstForTest(pkg)
 	return r.inner.DeliverBatch(ctx, pkg)
-}
-
-func recordedSinglePackage(pkg protocol.AgentPackage) protocol.DeliveryPackage {
-	var result protocol.DeliveryPackage
-	if len(pkg.Deliveries) == 0 {
-		return result
-	}
-	byID := make(map[protocol.EvidenceRef]protocol.Item)
-	for _, item := range pkg.Statements {
-		ref, _ := item.Evidence.Reference()
-		byID[ref] = item
-	}
-	result.Root = byID[pkg.Deliveries[0].Root]
-	for _, ref := range pkg.Deliveries[0].Supporting {
-		result.Supporting = append(result.Supporting, byID[ref])
-	}
-	if len(pkg.EvidenceLogs) == 1 {
-		update := pkg.EvidenceLogs[0]
-		result.EvidenceLog = &update
-	} else {
-		result.EvidenceLogs = pkg.EvidenceLogs
-	}
-	return result
 }
 
 type scenario struct {
@@ -1367,7 +1330,7 @@ func newScenario(t *testing.T) *scenario {
 func newScenarioWithTrust(t *testing.T, trust protocol.TrustConfiguration) *scenario {
 	t.Helper()
 	user := mustProducer(t, "alice")
-	agent, err := deliveryagent.New(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: testTarget})
+	agent, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(testTarget), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}})
 	if err != nil {
 		t.Fatalf("new agent: %v", err)
 	}
@@ -1379,7 +1342,7 @@ func newScenarioWithTrust(t *testing.T, trust protocol.TrustConfiguration) *scen
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.RegisterAgent(testTarget, recorder); err != nil {
+	if err := manager.RegisterDeliveryAgent(protocol.AgentID(testTarget), []protocol.TargetID{protocol.TargetID(testTarget)}, recorder); err != nil {
 		t.Fatalf("register agent: %v", err)
 	}
 	return &scenario{user: user, manager: manager, agent: agent, recorder: recorder}
@@ -1403,11 +1366,11 @@ func newEnrolledManagedResourceScenario(t *testing.T) *scenario {
 func newTwoTargetScenario(t *testing.T, westTarget string) *scenario {
 	t.Helper()
 	user := mustProducer(t, "alice")
-	east, err := deliveryagent.New(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: testTarget})
+	east, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(testTarget), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}})
 	if err != nil {
 		t.Fatalf("new east agent: %v", err)
 	}
-	west, err := deliveryagent.New(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: westTarget})
+	west, err := deliveryagent.New(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(westTarget), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}})
 	if err != nil {
 		t.Fatalf("new west agent: %v", err)
 	}
@@ -1419,10 +1382,10 @@ func newTwoTargetScenario(t *testing.T, westTarget string) *scenario {
 	}
 	recorder := &recordingAgent{inner: east}
 	manager := newTestManager(t, nil)
-	if err := manager.RegisterAgent(testTarget, recorder); err != nil {
+	if err := manager.RegisterDeliveryAgent(protocol.AgentID(testTarget), []protocol.TargetID{protocol.TargetID(testTarget)}, recorder); err != nil {
 		t.Fatalf("register east agent: %v", err)
 	}
-	if err := manager.RegisterAgent(westTarget, west); err != nil {
+	if err := manager.RegisterDeliveryAgent(protocol.AgentID(westTarget), []protocol.TargetID{protocol.TargetID(westTarget)}, west); err != nil {
 		t.Fatalf("register west agent: %v", err)
 	}
 	s := &scenario{user: user, manager: manager, agent: east, west: west, recorder: recorder}
@@ -1519,8 +1482,7 @@ func mustSignRelation(t *testing.T, c *producer.Producer, resourceType string, m
 
 func assertNotStale(t *testing.T, err error) {
 	t.Helper()
-	var stale *deliveryagent.CheckpointStaleError
-	if errors.As(err, &stale) {
+	if errors.Is(err, protocol.ErrStaleState) {
 		t.Fatalf("error reported as stale checkpoint: %v", err)
 	}
 }
@@ -1552,11 +1514,11 @@ func evidenceIndex(t *testing.T, manager *resourcemanager.Manager, evidence prot
 	if err != nil {
 		t.Fatalf("evidence identity: %v", err)
 	}
-	index, ok := manager.EvidenceLogIndex(identity)
+	index, ok := manager.EvidenceLogPosition(identity)
 	if !ok {
 		t.Fatalf("no evidence-log index for %s", identity)
 	}
-	return index
+	return index.Index
 }
 
 func tamperEmbeddedAssertion(t *testing.T, evidence protocol.TypedEvidence, mutate func(*protocol.TypedAssertion)) protocol.TypedEvidence {

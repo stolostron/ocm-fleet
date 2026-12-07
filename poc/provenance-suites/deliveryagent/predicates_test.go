@@ -33,7 +33,7 @@ func TestDeploymentHandlerPreservesAuthenticatedManifestSequence(t *testing.T) {
 	if err := session.withNode(context.Background(), session.catalog.rootID, func(root verifiedNode) error { return agent.dispatchForTest(session, root) }); err != nil {
 		t.Fatal(err)
 	}
-	view, ok := agent.Applied(authorization.FullResourceName)
+	view, ok := agent.AppliedFor("target-test", authorization.FullResourceName)
 	if !ok || view.Scope != authorization.DeliveryScope || view.PredicateType != protocol.PredicateTypeDeploymentV1 || len(view.Manifests) != len(authorization.Manifests) {
 		t.Fatalf("applied view=%+v", view)
 	}
@@ -173,7 +173,7 @@ func TestCompletedOrdinaryRetriesSkipSupportingAndManifestWork(t *testing.T) {
 				if agent.memory.generations[resourceKey(ordinaryTestScope(0, protocol.ActionPut))] != step.generation {
 					t.Fatal("generation marker lost")
 				}
-				view, applied := agent.Applied(ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
+				view, applied := agent.AppliedFor("target-test", ordinaryTestScope(0, protocol.ActionPut).FullResourceName)
 				if applied != (step.action == protocol.ActionPut) {
 					t.Fatal("retry changed removed/live state")
 				}
@@ -252,7 +252,7 @@ func TestCompletedOrdinaryKeyStillRequiresRootVerificationAndValidScope(t *testi
 					if !errors.Is(err, tc.want) {
 						t.Fatalf("retry error=%v, want %v", err, tc.want)
 					}
-					view, ok := agent.Applied(scope.FullResourceName)
+					view, ok := agent.AppliedFor("target-test", scope.FullResourceName)
 					if !ok || agent.memory.generations[resourceKey(scope)] != 1 || string(view.Manifests[0].Bytes) != `{"region":"east"}` {
 						t.Fatal("invalid retry changed accepted state")
 					}
@@ -302,7 +302,7 @@ func TestHigherManagedGenerationStillRequiresRelation(t *testing.T) {
 			t.Fatal("successful work did not advance generation")
 		}
 	}
-	if _, applied := agent.Applied(ordinaryTestScope(0, protocol.ActionPut).FullResourceName); applied {
+	if _, applied := agent.AppliedFor("target-test", ordinaryTestScope(0, protocol.ActionPut).FullResourceName); applied {
 		t.Fatal("stale or unsupported work resurrected removed resource")
 	}
 }

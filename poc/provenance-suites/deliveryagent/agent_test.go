@@ -8,12 +8,11 @@ import (
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/directkey"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
-	"github.com/stolostron/ocm-fleet/poc/provenance-suites/resourcemanager"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/temporal"
 )
 
 func TestAgentCatalogFailurePrecedesLogTransitionAndApply(t *testing.T) {
-	agent, err := New(Config{Tenant: sessionTenant(), ProviderTenant: sessionTenant(), TargetID: "target-test"})
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "target-test", Tenant: sessionTenant(), ProviderTenant: sessionTenant()}}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -23,14 +22,14 @@ func TestAgentCatalogFailurePrecedesLogTransitionAndApply(t *testing.T) {
 
 	root := catalogItem("duplicate", "root")
 	duplicate := cloneCatalogItem(root)
-	// If temporal.Prepare ran first, the missing update would mask the catalog
+	// If temporal.PrepareLogs ran first, the missing update would mask the catalog
 	// error. Duplicate identity must be rejected before any log transition.
-	before := agent.Checkpoint()
-	err = agent.Deliver(resourcemanager.DeliveryPackage{Root: root, Supporting: []protocol.Item{duplicate}})
+	before := agent.LogCheckpoint(protocol.TenantEvidenceLog(sessionTenant()))
+	err = deliverForTest(agent, packageForTest("target-test", root, []protocol.Item{duplicate}))
 	if !errors.Is(err, errDuplicateEvidenceIdentity) {
 		t.Fatalf("Deliver error = %v, want duplicate identity before log preparation", err)
 	}
-	if got := agent.Checkpoint(); got != before {
+	if got := agent.LogCheckpoint(protocol.TenantEvidenceLog(sessionTenant())); got != before {
 		t.Fatalf("checkpoint changed on catalog failure: got %+v, want %+v", got, before)
 	}
 	if len(agent.memory.applied) != 0 || agent.suiteApplyCount != 0 {
@@ -70,17 +69,17 @@ func TestFulfillmentRelationChecksProviderReferenceAfterAuthentication(t *testin
 				t.Fatal(err)
 			}
 			pkg := loggedTestPackage(t, rootEvidence, relationEvidence)
-			catalog, err := newEvidenceCatalog(pkg, func(kind protocol.ProvenanceType) (protocol.TargetAPI, bool) {
+			catalog, err := newCatalogForTest(pkg, func(kind protocol.ProvenanceType) (protocol.TargetAPI, bool) {
 				return counted, kind == counted.ProvenanceType()
 			}, defaultVerificationLimits())
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepared, err := temporal.Prepare(temporal.RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}, catalog.update, rootEvidence, pkg.Root.EvidenceLog)
+			prepared, err := temporal.PrepareLogs(nil, pkg.EvidenceLogs, sessionTestTrust())
 			if err != nil {
 				t.Fatal(err)
 			}
-			session := newVerificationSession(catalog, sessionTestTrust(), protocol.TemporalVerificationServices{Log: prepared.Log})
+			session := newSessionForTest(catalog, sessionTestTrust(), protocol.TemporalVerificationServices{Log: prepared.Log})
 			// Authentication is independent of each assertion's semantic use.
 			for _, id := range []protocol.Digest{catalog.rootID, catalog.supporting[0]} {
 				if _, err := session.verifyNode(context.Background(), id); err != nil {
@@ -88,7 +87,7 @@ func TestFulfillmentRelationChecksProviderReferenceAfterAuthentication(t *testin
 				}
 			}
 			agent := newDispatchTestAgent()
-			agent.config.ProviderTenant = tc.provider
+			session.targetConfig.ProviderTenant = tc.provider
 			got, err := agent.relationForTest(session, catalog.rootID, protocol.ManagedResourceAuthorization{ResourceType: want.ResourceType})
 			if tc.matches {
 				if err != nil || got != want {
@@ -152,7 +151,7 @@ func TestIntentTenantBindingPrecedesApply(t *testing.T) {
 }
 
 func TestAgentAuthenticatesFulfillmentRelationRootButRejectsApply(t *testing.T) {
-	agent, err := New(Config{Tenant: sessionTenant(), ProviderTenant: sessionTenant(), TargetID: "target-test"})
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "target-test", Tenant: sessionTenant(), ProviderTenant: sessionTenant()}}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -172,7 +171,7 @@ func TestAgentAuthenticatesFulfillmentRelationRootButRejectsApply(t *testing.T) 
 	if err != nil {
 		t.Fatalf("create fulfillment relation: %v", err)
 	}
-	if err := agent.Deliver(loggedTestPackage(t, evidence)); !errors.Is(err, protocol.ErrUnknownPredicateType) {
+	if err := deliverForTest(agent, loggedTestPackage(t, evidence)); !errors.Is(err, protocol.ErrUnknownPredicateType) {
 		t.Fatalf("Deliver error = %v, want predicate dispatch to reject the authenticated relation", err)
 	}
 	if len(agent.memory.applied) != 0 || len(agent.memory.generations) != 0 || agent.suiteApplyCount != 0 {
@@ -181,7 +180,7 @@ func TestAgentAuthenticatesFulfillmentRelationRootButRejectsApply(t *testing.T) 
 }
 
 func TestSuiteApplyFailureRejectsDeliveryAfterVerifiedCheckpoint(t *testing.T) {
-	agent, err := New(Config{Tenant: sessionTenant(), TargetID: "target-test"})
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "target-test", Tenant: sessionTenant()}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,18 +203,18 @@ func TestSuiteApplyFailureRejectsDeliveryAfterVerifiedCheckpoint(t *testing.T) {
 	agent.LoseNextAcknowledgement()
 	// Native enrollment authentication succeeds, but the real Apply refuses
 	// to replace an established key. Failure must precede acknowledgement.
-	if err := agent.Deliver(pkg); !errors.Is(err, protocol.ErrVerificationFailed) {
+	if err := deliverForTest(agent, pkg); !errors.Is(err, protocol.ErrVerificationFailed) {
 		t.Fatalf("suite apply failure: %v", err)
 	}
 	after, _ := agent.PublicKey(existing.Principal())
 	if !bytes.Equal(before, after) || counted.beginCalls != 1 || counted.finishCalls != 1 || counted.applyCalls != 1 || agent.SuiteApplyCount() != 1 || !agent.loseNextAcknowledgement {
 		t.Fatal("suite failure changed the key, skipped verification, or reached acknowledgement")
 	}
-	if agent.Checkpoint() != pkg.EvidenceLog.Checkpoint || len(agent.memory.applied) != 0 || len(agent.memory.generations) != 0 {
+	if agent.LogCheckpoint(protocol.TenantEvidenceLog(sessionTenant())) != pkg.EvidenceLogs[0].Checkpoint || len(agent.memory.applied) != 0 || len(agent.memory.generations) != 0 {
 		t.Fatal("suite failure lost the verified checkpoint or reached ordinary effects")
 	}
 	request := counted.applyRequests[0]
-	if request.Temporal.LogPosition == nil || request.Temporal.LogPosition.Index != pkg.Root.EvidenceLog.Index || request.Authenticated.Principal != replacement.Principal() {
+	if request.Temporal.LogPosition == nil || request.Temporal.LogPosition.Index != pkg.Statements[0].EvidenceLog.Index || request.Authenticated.Principal != replacement.Principal() {
 		t.Fatal("suite apply did not receive finalized root verification facts")
 	}
 }
@@ -225,7 +224,7 @@ func TestSuiteApplyFailureRejectsDeliveryAfterVerifiedCheckpoint(t *testing.T) {
 func newDispatchTestAgent() *Agent {
 	memory := NewMemoryApplication()
 	return &Agent{
-		Verifier:    &Verifier{config: Config{Tenant: sessionTenant(), ProviderTenant: sessionTenant(), TargetID: "target-test"}},
+		Verifier:    &Verifier{targets: map[protocol.TargetID]TargetConfig{"target-test": targetConfigForTest()}},
 		application: memory,
 		memory:      memory,
 	}
@@ -238,7 +237,17 @@ func (a *Agent) dispatchForTest(session *verificationSession, root verifiedNode)
 	if err != nil {
 		return err
 	}
-	return a.acceptVerifiedDelivery(context.Background(), result, attempt)
+	switch {
+	case result.Completed:
+		return nil
+	case result.Action != nil:
+		return attempt.Accept(context.Background(), *result.Action)
+	case result.SuiteEvent != nil:
+		a.suiteApplyCount++
+		return result.SuiteEvent.Apply(context.Background())
+	default:
+		return errors.New("verification returned no evaluated work")
+	}
 }
 
 func (a *Agent) deploymentForTest(session *verificationSession, root verifiedNode) (AuthorizedAction, bool, error) {
@@ -256,7 +265,7 @@ func (a *Agent) managedResourceForTest(session *verificationSession, root verifi
 func (a *Agent) workRequiredForTest(root verifiedNode, scope protocol.DeliveryScope) (bool, error) {
 	attempt := a.application.NewAttempt()
 	defer attempt.Close()
-	return a.ordinaryWorkRequired(context.Background(), root, scope, attempt.(GenerationPrechecker).Precheck)
+	return a.ordinaryWorkRequired(context.Background(), root, scope, attempt.(GenerationPrechecker).Precheck, a.targets["target-test"])
 }
 
 func (a *Agent) relationForTest(session *verificationSession, parent protocol.Digest, authorization protocol.ManagedResourceAuthorization) (protocol.FulfillmentRelation, error) {

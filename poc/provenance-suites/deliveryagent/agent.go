@@ -5,9 +5,7 @@
 package deliveryagent
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"sync"
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/directkey"
@@ -21,7 +19,6 @@ var (
 	// ErrAcknowledgementLost is a test fault injected after an otherwise
 	// successful, locally retained delivery.
 	ErrAcknowledgementLost = errors.New("delivery acknowledgement was lost")
-	ErrCheckpointStale     = errors.New("manager used a stale agent checkpoint")
 	ErrDeliveryUnavailable = errors.New("delivery did not reach the agent")
 
 	// ErrFulfillmentRelationRequired is returned when a managed-resource
@@ -29,45 +26,20 @@ var (
 	ErrFulfillmentRelationRequired = errors.New("managed resource requires a verified fulfillment relation")
 )
 
-// CheckpointStaleError tells the manager that proof construction started from
-// an older checkpoint than this agent currently retains.
-type CheckpointStaleError struct {
-	checkpoint protocol.Checkpoint
-	cause      error
-}
-
-func (e *CheckpointStaleError) Error() string {
-	return fmt.Sprintf("%v: agent is at checkpoint size %d: %v", ErrCheckpointStale, e.checkpoint.Size, e.cause)
-}
-
-func (e *CheckpointStaleError) Unwrap() error {
-	return ErrCheckpointStale
-}
-
-func (e *CheckpointStaleError) LatestCheckpoint() protocol.Checkpoint {
-	return e.checkpoint
-}
-
 // Config provisions one delivery agent.
 type Config struct {
 	// Targets provisions the independent target contexts served by this agent.
-	// When empty, the single-target fields below provide the initial context.
 	Targets []TargetConfig
+}
+
+// TargetConfig is authenticated local provisioning, never supplied by a courier.
+type TargetConfig struct {
+	ID protocol.TargetID
 	// Tenant is the provisioned external identity for resource deliveries.
 	Tenant protocol.Tenant
 	// ProviderTenant references the platform's single provider tenant, whose
 	// fulfillment relations this target admits. It is provisioned separately
 	// from the authority/profile configurations used to authenticate evidence.
-	ProviderTenant protocol.Tenant
-	// TargetID selects the single-target convenience default. With Targets,
-	// empty selects the first provisioned context; a named default must exist.
-	TargetID string
-}
-
-// TargetConfig is authenticated local provisioning, never supplied by a courier.
-type TargetConfig struct {
-	ID             protocol.TargetID
-	Tenant         protocol.Tenant
 	ProviderTenant protocol.Tenant
 }
 
@@ -127,70 +99,9 @@ func NewAgent(verifier *Verifier, application Application) (*Agent, error) {
 	return agent, nil
 }
 
-// Deliver verifies the package and delegates ordinary safe acceptance or
-// profile-owned apply before acknowledging. See [Agent.DeliverContext].
-func (a *Agent) Deliver(pkg protocol.DeliveryPackage) error {
-	return a.DeliverContext(context.Background(), pkg)
-}
-
-// DeliverContext adapts one target operation to [Agent.DeliverBatch].
-// An attempt's optional precheck runs only after authenticated scope validation;
-// omitting it defers application progress queries until a complete action exists.
-// Every attempt is closed, including on evaluation or acceptance failure.
-// A nil return acknowledges only previously completed work, successful suite
-// apply, or an application Accept that guarantees safe progress or resumption.
-// The default memory application completes effects before ACK; another application
-// may safely retain evaluated work and ACK before effects. No ACK precedes evaluation.
-func (a *Agent) DeliverContext(ctx context.Context, pkg protocol.DeliveryPackage) error {
-	batch, err := singleAgentPackage(pkg, protocol.TargetID(a.config.TargetID))
-	if err != nil {
-		return err
-	}
-	outcome, err := a.DeliverBatch(ctx, batch)
-	if err != nil {
-		return err
-	}
-	if outcome.State.Failure != nil {
-		return outcome.State.Failure
-	}
-	if len(outcome.Targets) != 1 {
-		return errors.New("single delivery returned no target outcome")
-	}
-	if outcome.Targets[0].Failure != nil {
-		return outcome.Targets[0].Failure
-	}
-	return nil
-}
-
-func (a *Agent) acceptVerifiedDelivery(ctx context.Context, result VerifiedDelivery, attempt ApplicationAttempt) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	switch {
-	case result.Completed:
-		return nil
-	case result.Action != nil:
-		return attempt.Accept(ctx, *result.Action)
-	case result.SuiteEvent != nil:
-		a.mu.Lock()
-		a.suiteApplyCount++
-		a.mu.Unlock()
-		return result.SuiteEvent.Apply(ctx)
-	default:
-		return errors.New("verification returned no completed work, action, or suite event")
-	}
-}
-
-// Applied returns a detached observation from the default memory application.
-// Custom applications expose their own progress and target observations.
-func (a *Agent) Applied(name protocol.FullResourceName) (AppliedDelivery, bool) {
-	if a.memory == nil {
-		return AppliedDelivery{}, false
-	}
-	return a.memory.AppliedFor(a.config.Tenant, protocol.TargetID(a.config.TargetID), name)
-}
-
 // AppliedFor reports one locally provisioned target's retained put action.
+// This detached observation is available for the default memory application;
+// custom applications expose their own operational state.
 func (a *Agent) AppliedFor(target protocol.TargetID, name protocol.FullResourceName) (AppliedDelivery, bool) {
 	config, provisioned := a.targets[target]
 	if !provisioned || a.memory == nil {
@@ -199,7 +110,7 @@ func (a *Agent) AppliedFor(target protocol.TargetID, name protocol.FullResourceN
 	return a.memory.AppliedFor(config.Tenant, target, name)
 }
 
-// SuiteApplyCount is the number of evaluated suite events Deliver sent for apply.
+// SuiteApplyCount is the number of evaluated suite events sent for apply.
 // Intent, trust-config-update, and unowned predicates do not increment it.
 func (a *Agent) SuiteApplyCount() uint64 {
 	a.mu.Lock()

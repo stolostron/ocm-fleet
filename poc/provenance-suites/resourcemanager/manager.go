@@ -70,10 +70,6 @@ type StoredDelivery struct {
 	Supporting []protocol.Digest
 }
 
-// DeliveryPackage names the single-target convenience adapter in [protocol].
-// Normal manager dispatch uses protocol.AgentPackage.
-type DeliveryPackage = protocol.DeliveryPackage
-
 // DeliveryAgent is the entire manager-side transport boundary to one verifier.
 // A nil transport error supplies a normal outcome, including separate state
 // progress and target failures. Stale recovery is part of this same response;
@@ -193,14 +189,6 @@ func New(config Config, authorizer Authorizer) (*Manager, error) {
 	return manager, nil
 }
 
-// RegisterAgent installs the delivery route for one target. The manager starts
-// with an empty acknowledged checkpoint; an already-running agent can correct
-// that view on the first push. Acceptance may enqueue a dispatch for a target
-// before this route exists.
-func (m *Manager) RegisterAgent(targetID string, agent DeliveryAgent) error {
-	return m.RegisterDeliveryAgent(protocol.AgentID(targetID), []protocol.TargetID{protocol.TargetID(targetID)}, agent)
-}
-
 // AcceptDirectKeyEnrollment is the typed direct-key/v1 lifecycle API. It is
 // not a generic RegisterKey. After the RM's own enrollment check it stores the
 // evidence and registers its identity if policy or the mechanism requires a
@@ -294,16 +282,6 @@ func (m *Manager) SubmitDelivery(ctx context.Context, caller protocol.Principal,
 	return receipt, m.dispatchAll(ctx, receipt)
 }
 
-// Dispatch pushes one already accepted outbox record without appending
-// evidence or repeating the original caller authorization decision.
-// Dispatching an acknowledged record is a no-op.
-func (m *Manager) Dispatch(ctx context.Context, id DispatchID) error {
-	if err := m.pushDispatch(ctx, id); err != nil {
-		return fmt.Errorf("dispatch %d: %w", id, err)
-	}
-	return nil
-}
-
 func (m *Manager) authorize(caller protocol.Principal, action, targetID string) error {
 	if err := m.authorizer(AuthorizationRequest{
 		TenantID: m.tenantID,
@@ -367,16 +345,6 @@ func (m *Manager) EvidenceLogSize() uint64 {
 	return total
 }
 
-// EvidenceLogIndex is the canonical evidence-log position assigned when the
-// honest RM first accepted this identity. It is independent of later
-// deliveries and outbox entries.
-func (m *Manager) EvidenceLogIndex(identity protocol.Digest) (uint64, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	position, ok := m.logPositionByEvidenceID[identity]
-	return position.Index, ok
-}
-
 // Evidence returns a stored item by identity.
 func (m *Manager) Evidence(identity protocol.Digest) (protocol.TypedEvidence, bool) {
 	m.mu.Lock()
@@ -403,21 +371,18 @@ func (m *Manager) LookupDelivery(id DeliveryID) (StoredDelivery, bool) {
 	return out, true
 }
 
-// AgentCheckpoint is the last acknowledged log checkpoint cached for a target.
-// The cache is not authoritative: loss or corruption only affects availability.
-func (m *Manager) AgentCheckpoint(targetID string) (protocol.Checkpoint, bool) {
+// AgentLogCheckpoint reports the RM's cached observation of one verifier and
+// concrete log instance. The cache is not authoritative: loss or corruption
+// affects availability only. Recovery arrives through normal delivery responses.
+func (m *Manager) AgentLogCheckpoint(agent protocol.AgentID, domain protocol.LogDomainID) (protocol.Checkpoint, bool) {
 	m.mu.Lock()
-	route, ok := m.agents[targetID]
+	route, ok := m.routes[agent]
 	m.mu.Unlock()
 	if !ok {
 		return protocol.Checkpoint{}, false
 	}
 	route.cacheMu.Lock()
 	defer route.cacheMu.Unlock()
-	domain, err := m.sourceLog(m.tenant)
-	if err != nil {
-		return protocol.Checkpoint{}, false
-	}
 	checkpoint, exists := route.checkpoints[domain]
 	if !exists {
 		checkpoint = protocol.EmptyCheckpoint()

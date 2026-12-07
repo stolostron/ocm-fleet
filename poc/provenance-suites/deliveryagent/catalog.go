@@ -100,7 +100,6 @@ type evidenceCatalog struct {
 	cursor     int
 	lookup     protocol.TargetLookup
 	limits     verificationLimits
-	update     *protocol.EvidenceLogUpdate
 	lookupErr  error
 }
 
@@ -110,60 +109,43 @@ type evidenceCatalog struct {
 // replaceable field on the duplicate is byte-for-byte equal. Identity is
 // computed once here for cataloging; the existing protocol and temporal log
 // verifiers still recompute it defensively during occurrence verification.
-func newEvidenceCatalog(pkg protocol.DeliveryPackage, lookup protocol.TargetLookup, limits verificationLimits) (*evidenceCatalog, error) {
+func newEvidenceCatalog(pkg protocol.AgentPackage, lookup protocol.TargetLookup, limits verificationLimits) (*evidenceCatalog, error) {
 	limits = normalizeVerificationLimits(limits)
 	if err := validatePackageBounds(pkg, limits); err != nil {
 		return nil, err
 	}
 
 	catalog := &evidenceCatalog{
-		byID:       make(map[protocol.Digest]protocol.Item, len(pkg.Supporting)+1),
-		supporting: make([]protocol.Digest, 0, len(pkg.Supporting)),
-		relations:  make(map[protocol.ResourceType]protocol.Digest),
-		lookup:     lookup,
-		limits:     limits,
+		byID:   make(map[protocol.Digest]protocol.Item, len(pkg.Statements)),
+		lookup: lookup,
+		limits: limits,
 	}
-	if pkg.EvidenceLog != nil {
-		update := *pkg.EvidenceLog
-		update.ConsistencyProof = cloneSlice(pkg.EvidenceLog.ConsistencyProof)
-		catalog.update = &update
-	}
-
-	root := clonePackageItem(pkg.Root)
-	rootID, err := root.Evidence.Identity()
-	if err != nil {
-		return nil, fmt.Errorf("%w: root evidence identity: %v", protocol.ErrMalformedEvidence, err)
-	}
-	catalog.rootID = rootID
-	catalog.byID[rootID] = root
-
-	for i := range pkg.Supporting {
-		item := clonePackageItem(pkg.Supporting[i])
+	for i := range pkg.Statements {
+		item := clonePackageItem(pkg.Statements[i])
 		identity, err := item.Evidence.Identity()
 		if err != nil {
-			return nil, fmt.Errorf("%w: supporting item %d evidence identity: %v", protocol.ErrMalformedEvidence, i, err)
+			return nil, fmt.Errorf("%w: statement %d evidence identity: %v", protocol.ErrMalformedEvidence, i, err)
 		}
 		if _, duplicate := catalog.byID[identity]; duplicate {
 			return nil, fmt.Errorf("%w: %s", errDuplicateEvidenceIdentity, identity)
 		}
 		catalog.byID[identity] = item
-		catalog.supporting = append(catalog.supporting, identity)
 	}
 	return catalog, nil
 }
 
-func validatePackageBounds(pkg protocol.DeliveryPackage, limits verificationLimits) error {
-	statementCount := len(pkg.Supporting) + 1
+func validatePackageBounds(pkg protocol.AgentPackage, limits verificationLimits) error {
+	statementCount := len(pkg.Statements)
 	if statementCount > limits.maxStatements {
 		return fmt.Errorf("%w: statement count %d exceeds %d", errVerificationWorkLimit, statementCount, limits.maxStatements)
 	}
-	if pkg.EvidenceLog != nil {
+	for _, update := range pkg.EvidenceLogs {
 		for _, root := range [...]struct {
 			name    string
 			encoded protocol.Digest
 		}{
-			{name: "from", encoded: pkg.EvidenceLog.From.Root},
-			{name: "successor", encoded: pkg.EvidenceLog.Checkpoint.Root},
+			{name: "from", encoded: update.From.Root},
+			{name: "successor", encoded: update.Checkpoint.Root},
 		} {
 			if len(root.encoded) > maxCheckpointRootBytes {
 				return fmt.Errorf("%w: evidence-log %s checkpoint root bytes %d exceed %d", errVerificationWorkLimit, root.name, len(root.encoded), maxCheckpointRootBytes)
@@ -206,11 +188,8 @@ func validatePackageBounds(pkg protocol.DeliveryPackage, limits verificationLimi
 		totalSupportBytes += supportBytes
 		return nil
 	}
-	if err := validateItem(pkg.Root, "root"); err != nil {
-		return err
-	}
-	for i := range pkg.Supporting {
-		if err := validateItem(pkg.Supporting[i], fmt.Sprintf("supporting item %d", i)); err != nil {
+	for i, item := range pkg.Statements {
+		if err := validateItem(item, fmt.Sprintf("statement %d", i)); err != nil {
 			return err
 		}
 	}
@@ -219,13 +198,13 @@ func validatePackageBounds(pkg protocol.DeliveryPackage, limits verificationLimi
 		name   string
 		hashes []protocol.Digest
 		kind   error
-	}, 0, len(pkg.Supporting)+2)
-	if pkg.EvidenceLog != nil {
+	}, 0, len(pkg.Statements)+len(pkg.EvidenceLogs))
+	for i, update := range pkg.EvidenceLogs {
 		proofs = append(proofs, struct {
 			name   string
 			hashes []protocol.Digest
 			kind   error
-		}{name: "consistency proof", hashes: pkg.EvidenceLog.ConsistencyProof, kind: protocol.ErrInvalidLogUpdate})
+		}{name: fmt.Sprintf("log %d consistency proof", i), hashes: update.ConsistencyProof, kind: protocol.ErrInvalidLogUpdate})
 	}
 	addInclusion := func(item protocol.Item, label string) {
 		if item.EvidenceLog == nil {
@@ -237,9 +216,8 @@ func validatePackageBounds(pkg protocol.DeliveryPackage, limits verificationLimi
 			kind   error
 		}{name: label, hashes: item.EvidenceLog.InclusionProof, kind: protocol.ErrInvalidLogInclusion})
 	}
-	addInclusion(pkg.Root, "root inclusion proof")
-	for i := range pkg.Supporting {
-		addInclusion(pkg.Supporting[i], fmt.Sprintf("supporting item %d inclusion proof", i))
+	for i, item := range pkg.Statements {
+		addInclusion(item, fmt.Sprintf("statement %d inclusion proof", i))
 	}
 
 	totalProofBytes := 0

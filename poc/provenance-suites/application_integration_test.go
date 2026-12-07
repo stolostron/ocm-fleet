@@ -18,7 +18,7 @@ func TestCommonVerifierHasNoApplicationEffects(t *testing.T) {
 	root := mustSignManagedResource(t, user, clusterName("evaluation"), 1, []byte(`{"region":"east"}`))
 	relation := mustSignRelation(t, addon, testResourceType, testClusterSpecMediaType)
 	var result deliveryagent.VerifiedDelivery
-	result, err := verifier.Verify(context.Background(), applicationPackage(root, relation), nil)
+	result, err := verifyForTest(verifier, context.Background(), applicationPackage(root, relation), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestCommonVerifierHasNoApplicationEffects(t *testing.T) {
 		t.Fatal("evaluation lost authenticated action facts")
 	}
 	application := deliveryagent.NewMemoryApplication()
-	if _, exists := application.Applied(clusterName("evaluation")); exists {
+	if _, exists := application.AppliedFor(testTenantIdentity(), testTarget, clusterName("evaluation")); exists {
 		t.Fatal("evaluation performed application effects")
 	}
 	attempt := application.NewAttempt()
@@ -39,13 +39,13 @@ func TestCommonVerifierHasNoApplicationEffects(t *testing.T) {
 	if err := attempt.Accept(context.Background(), *result.Action); err != nil {
 		t.Fatal(err)
 	}
-	view, ok := application.Applied(clusterName("evaluation"))
+	view, ok := application.AppliedFor(testTenantIdentity(), testTarget, clusterName("evaluation"))
 	if !ok || !reflect.DeepEqual(view.AuthorizedAction, *result.Action) || (view.Basis[0] != relationID && view.Basis[1] != relationID) {
 		t.Fatal("an independent application did not receive the complete action")
 	}
 	result.Action.Manifests[0].Bytes[0] ^= 1
 	result.Action.Basis[0] = "caller mutation"
-	again, _ := application.Applied(clusterName("evaluation"))
+	again, _ := application.AppliedFor(testTenantIdentity(), testTarget, clusterName("evaluation"))
 	if !reflect.DeepEqual(view, again) {
 		t.Fatal("application retained caller-owned action buffers")
 	}
@@ -66,23 +66,23 @@ func TestApplicationPrecheckIsOptionalAndInvalidRetryDoesNotChangeCompletion(t *
 			}
 			root := mustSignManagedResource(t, user, clusterName("retry"), 1, []byte(`{"region":"east"}`))
 			relation := mustSignRelation(t, addon, testResourceType, testClusterSpecMediaType)
-			if err := agent.Deliver(applicationPackage(root, relation)); err != nil {
+			if err := deliverForTest(agent, applicationPackage(root, relation)); err != nil {
 				t.Fatal(err)
 			}
-			before, _ := memory.Applied(clusterName("retry"))
-			err = agent.Deliver(applicationPackage(root))
+			before, _ := memory.AppliedFor(testTenantIdentity(), testTarget, clusterName("retry"))
+			err = deliverForTest(agent, applicationPackage(root))
 			if early && err != nil || !early && !errors.Is(err, deliveryagent.ErrFulfillmentRelationRequired) {
 				t.Fatalf("retry: %v", err)
 			}
-			after, _ := memory.Applied(clusterName("retry"))
+			after, _ := memory.AppliedFor(testTenantIdentity(), testTarget, clusterName("retry"))
 			if !reflect.DeepEqual(before, after) {
 				t.Fatal("invalid retry changed the completed action")
 			}
 			if !early {
-				if err := agent.Deliver(applicationPackage(root, relation)); err != nil {
+				if err := deliverForTest(agent, applicationPackage(root, relation)); err != nil {
 					t.Fatal(err)
 				}
-				after, _ = memory.Applied(clusterName("retry"))
+				after, _ = memory.AppliedFor(testTenantIdentity(), testTarget, clusterName("retry"))
 				if !reflect.DeepEqual(before, after) {
 					t.Fatal("late completed-generation check replaced the accepted action")
 				}
@@ -99,11 +99,11 @@ func TestApplicationRechecksGenerationAfterEvaluation(t *testing.T) {
 	attempt := memory.NewAttempt()
 	defer attempt.Close()
 	precheck := attempt.(deliveryagent.GenerationPrechecker).Precheck
-	first, err := verifier.Verify(context.Background(), applicationPackage(older), precheck)
+	first, err := verifyForTest(verifier, context.Background(), applicationPackage(older), precheck)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := verifier.Verify(context.Background(), applicationPackage(newer), nil)
+	second, err := verifyForTest(verifier, context.Background(), applicationPackage(newer), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestApplicationRechecksGenerationAfterEvaluation(t *testing.T) {
 	if err := attempt.Accept(context.Background(), *first.Action); !errors.Is(err, deliveryagent.ErrGeneration) {
 		t.Fatalf("older action after another writer advanced generation: %v", err)
 	}
-	view, _ := memory.Applied(deploymentName("fence"))
+	view, _ := memory.AppliedFor(testTenantIdentity(), testTarget, deploymentName("fence"))
 	if !reflect.DeepEqual(view.AuthorizedAction, *second.Action) {
 		t.Fatal("the older action overwrote newer effects")
 	}
@@ -130,7 +130,7 @@ func TestAgentAcknowledgesOnlyEvaluatedSafelyAcceptedWork(t *testing.T) {
 	}
 	root := mustSignManagedResource(t, user, clusterName("queued"), 1, []byte(`{"region":"east"}`))
 	relation := mustSignRelation(t, addon, testResourceType, testClusterSpecMediaType)
-	if err := agent.Deliver(applicationPackage(root)); !errors.Is(err, deliveryagent.ErrFulfillmentRelationRequired) {
+	if err := deliverForTest(agent, applicationPackage(root)); !errors.Is(err, deliveryagent.ErrFulfillmentRelationRequired) {
 		t.Fatalf("incomplete evidence: %v", err)
 	}
 	if application.accepts != 0 || application.closes != 1 {
@@ -138,25 +138,25 @@ func TestAgentAcknowledgesOnlyEvaluatedSafelyAcceptedWork(t *testing.T) {
 	}
 	application.failNext = errors.New("acceptance storage failed")
 	agent.LoseNextAcknowledgement()
-	if err := agent.Deliver(applicationPackage(root, relation)); !errors.Is(err, application.failNext) {
+	if err := deliverForTest(agent, applicationPackage(root, relation)); !errors.Is(err, application.failNext) {
 		t.Fatalf("failed acceptance: %v", err)
 	}
 	if len(application.pending) != 0 || application.closes != 2 {
 		t.Fatal("failed acceptance recorded work or leaked its attempt")
 	}
 	application.failNext = nil
-	if err := agent.Deliver(applicationPackage(root, relation)); !errors.Is(err, deliveryagent.ErrAcknowledgementLost) {
+	if err := deliverForTest(agent, applicationPackage(root, relation)); !errors.Is(err, deliveryagent.ErrAcknowledgementLost) {
 		t.Fatalf("ack after safe acceptance: %v", err)
 	}
-	if _, exists := application.effects.Applied(clusterName("queued")); exists || len(application.pending) != 1 {
+	if _, exists := application.effects.AppliedFor(testTenantIdentity(), testTarget, clusterName("queued")); exists || len(application.pending) != 1 {
 		t.Fatal("the queued application did not acknowledge before effects")
 	}
 	// In-progress acceptance is not completion. An incomplete retry still needs
 	// supporting authorization; it cannot use the completed-work shortcut.
-	if err := agent.Deliver(applicationPackage(root)); !errors.Is(err, deliveryagent.ErrFulfillmentRelationRequired) {
+	if err := deliverForTest(agent, applicationPackage(root)); !errors.Is(err, deliveryagent.ErrFulfillmentRelationRequired) {
 		t.Fatalf("in-progress retry skipped evaluation: %v", err)
 	}
-	if err := agent.Deliver(applicationPackage(root, relation)); err != nil {
+	if err := deliverForTest(agent, applicationPackage(root, relation)); err != nil {
 		t.Fatal(err)
 	}
 	if len(application.pending) != 1 {
@@ -165,7 +165,7 @@ func TestAgentAcknowledgesOnlyEvaluatedSafelyAcceptedWork(t *testing.T) {
 	if err := application.finish(clusterName("queued")); err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := application.effects.Applied(clusterName("queued")); !exists {
+	if _, exists := application.effects.AppliedFor(testTenantIdentity(), testTarget, clusterName("queued")); !exists {
 		t.Fatal("acknowledged work could not finish from its retained action")
 	}
 }
@@ -180,26 +180,26 @@ func TestQueuedAcceptanceFencesOlderEffectsBeforeNewerEffectsBegin(t *testing.T)
 	name := deploymentName("queued-fence")
 	older := mustSignDeployment(t, user, name, 1, []byte(`{"replicas":1}`))
 	newer := mustSignDeployment(t, user, name, 2, []byte(`{"replicas":2}`))
-	if err := agent.Deliver(applicationPackage(older)); err != nil {
+	if err := deliverForTest(agent, applicationPackage(older)); err != nil {
 		t.Fatal(err)
 	}
 	capturedOldWork := application.pending[name].Clone()
-	if err := agent.Deliver(applicationPackage(newer)); err != nil {
+	if err := deliverForTest(agent, applicationPackage(newer)); err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := application.effects.Applied(name); exists {
+	if _, exists := application.effects.AppliedFor(testTenantIdentity(), testTarget, name); exists {
 		t.Fatal("queued acceptance performed effects")
 	}
 	if err := application.finishAction(capturedOldWork); !errors.Is(err, deliveryagent.ErrGeneration) {
 		t.Fatalf("older queued execution after newer acceptance: %v", err)
 	}
-	if err := agent.Deliver(applicationPackage(older)); !errors.Is(err, deliveryagent.ErrGeneration) {
+	if err := deliverForTest(agent, applicationPackage(older)); !errors.Is(err, deliveryagent.ErrGeneration) {
 		t.Fatalf("stale retry against accepted high-water mark: %v", err)
 	}
 	if err := application.finish(name); err != nil {
 		t.Fatal(err)
 	}
-	view, ok := application.effects.Applied(name)
+	view, ok := application.effects.AppliedFor(testTenantIdentity(), testTarget, name)
 	if !ok || view.Scope.Generation != 2 {
 		t.Fatal("accepted newer action did not finish from retained work")
 	}
@@ -214,7 +214,7 @@ func TestFailedEvaluationReleasesAnEarlyGuardWithoutAdmittingGeneration(t *testi
 		t.Fatal(err)
 	}
 	root := mustSignManagedResource(t, user, clusterName("guard"), 100, []byte(`{}`))
-	if err := agent.Deliver(applicationPackage(root)); !errors.Is(err, deliveryagent.ErrFulfillmentRelationRequired) {
+	if err := deliverForTest(agent, applicationPackage(root)); !errors.Is(err, deliveryagent.ErrFulfillmentRelationRequired) {
 		t.Fatal(err)
 	}
 	if !application.mu.TryLock() {
@@ -246,7 +246,7 @@ func TestPrecheckFailureOrCancellationClosesAttemptBeforeAcceptance(t *testing.T
 				t.Fatal(err)
 			}
 			root := mustSignDeployment(t, user, deploymentName("precheck-failure"), 1, []byte(`{}`))
-			if err := agent.DeliverContext(ctx, applicationPackage(root)); !errors.Is(err, want) {
+			if err := deliverContextForTest(agent, ctx, applicationPackage(root)); !errors.Is(err, want) {
 				t.Fatalf("precheck result: %v", err)
 			}
 			if application.accepts != 0 || application.closes != 1 || len(application.pending) != 0 {
@@ -268,7 +268,7 @@ func TestInvalidSignatureNeverReachesPrecheck(t *testing.T) {
 		assertion.Bytes = append(assertion.Bytes, ' ')
 	})
 	calls := 0
-	_, err := verifier.Verify(context.Background(), applicationPackage(root), func(context.Context, protocol.DeliveryScope) (bool, error) {
+	_, err := verifyForTest(verifier, context.Background(), applicationPackage(root), func(context.Context, protocol.DeliveryScope) (bool, error) {
 		calls++
 		return true, nil
 	})
@@ -281,7 +281,7 @@ func TestInvalidAuthenticatedScopeNeverReachesPrecheck(t *testing.T) {
 	verifier, user, _ := applicationVerifier(t)
 	root := mustSignDeploymentFor(t, user, "another-target", deploymentName("scope"), 1, []byte(`{}`))
 	calls := 0
-	_, err := verifier.Verify(context.Background(), applicationPackage(root), func(context.Context, protocol.DeliveryScope) (bool, error) {
+	_, err := verifyForTest(verifier, context.Background(), applicationPackage(root), func(context.Context, protocol.DeliveryScope) (bool, error) {
 		calls++
 		return false, nil
 	})
@@ -295,7 +295,7 @@ func TestInvalidAuthenticatedScopeNeverReachesPrecheck(t *testing.T) {
 func applicationVerifier(t *testing.T) (*deliveryagent.Verifier, *producer.Producer, *producer.Producer) {
 	t.Helper()
 	target := directkey.NewTarget()
-	verifier, err := deliveryagent.NewVerifier(deliveryagent.Config{Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity(), TargetID: testTarget}, func(kind protocol.ProvenanceType) (protocol.TargetAPI, bool) {
+	verifier, err := deliveryagent.NewVerifier(deliveryagent.Config{Targets: []deliveryagent.TargetConfig{{ID: protocol.TargetID(testTarget), Tenant: testTenantIdentity(), ProviderTenant: testTenantIdentity()}}}, func(kind protocol.ProvenanceType) (protocol.TargetAPI, bool) {
 		return target, kind == target.ProvenanceType()
 	})
 	if err != nil {
@@ -314,7 +314,7 @@ func applicationVerifier(t *testing.T) (*deliveryagent.Verifier, *producer.Produ
 		if err != nil {
 			t.Fatal(err)
 		}
-		result, err := verifier.Verify(context.Background(), applicationPackage(evidence), nil)
+		result, err := verifyForTest(verifier, context.Background(), applicationPackage(evidence), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -331,10 +331,10 @@ func applicationVerifier(t *testing.T) (*deliveryagent.Verifier, *producer.Produ
 	return verifier, user, addon
 }
 
-func applicationPackage(root protocol.TypedEvidence, supporting ...protocol.TypedEvidence) protocol.DeliveryPackage {
-	pkg := protocol.DeliveryPackage{Root: protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: root}}}
+func applicationPackage(root protocol.TypedEvidence, supporting ...protocol.TypedEvidence) protocol.AgentPackage {
+	pkg := packageForTest(protocol.TargetID(testTarget), protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: root}}, nil)
 	for _, evidence := range supporting {
-		pkg.Supporting = append(pkg.Supporting, protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}})
+		pkg.Statements = append(pkg.Statements, protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: evidence}})
 	}
 	return pkg
 }

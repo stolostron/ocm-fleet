@@ -10,7 +10,6 @@ import (
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/directkey"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
-	"github.com/stolostron/ocm-fleet/poc/provenance-suites/resourcemanager"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/temporal"
 )
 
@@ -62,7 +61,7 @@ func TestRequestedRelationVerificationHasNoAlternativeFallback(t *testing.T) {
 				badIndex = 2
 			}
 			if tc.badInclusion {
-				pkg.Supporting[badIndex-1].EvidenceLog.InclusionProof[0] = protocol.DigestBytes([]byte("bad inclusion"))
+				pkg.Statements[1:][badIndex-1].EvidenceLog.InclusionProof[0] = protocol.DigestBytes([]byte("bad inclusion"))
 			}
 			counted := &countedTarget{delegate: target}
 			session, logs := relationLookupSession(t, pkg, counted)
@@ -100,7 +99,7 @@ func TestRequestedRelationVerificationHasNoAlternativeFallback(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				view, ok := agent.Applied("//open-cluster-management.io/clusters/test")
+				view, ok := agent.AppliedFor("target-test", "//open-cluster-management.io/clusters/test")
 				if !ok || len(view.Manifests) != 1 || view.Manifests[0].MediaType != "application/good" || string(view.Manifests[0].Bytes) != `{"region":"east"}` {
 					t.Fatalf("applied view=%+v", view)
 				}
@@ -245,7 +244,7 @@ func TestManagedResourceIgnoresUnusableAndUnrelatedSupport(t *testing.T) {
 				}
 				pkg := loggedTestPackage(t, root, first.Evidence, second.Evidence)
 				if kind == "unrelated bad inclusion" {
-					pkg.Supporting[decoyIndex].EvidenceLog.InclusionProof[0] = protocol.DigestBytes([]byte("bad unused inclusion"))
+					pkg.Statements[1:][decoyIndex].EvidenceLog.InclusionProof[0] = protocol.DigestBytes([]byte("bad unused inclusion"))
 				}
 				counted := &countedTarget{delegate: target}
 				session, logs := relationLookupSession(t, pkg, counted)
@@ -253,7 +252,7 @@ func TestManagedResourceIgnoresUnusableAndUnrelatedSupport(t *testing.T) {
 				if err := session.withNode(context.Background(), session.catalog.rootID, func(root verifiedNode) error { return agent.dispatchForTest(session, root) }); err != nil {
 					t.Fatal(err)
 				}
-				if _, ok := agent.Applied("//open-cluster-management.io/clusters/test"); !ok {
+				if _, ok := agent.AppliedFor("target-test", "//open-cluster-management.io/clusters/test"); !ok {
 					t.Fatal("valid requested relation did not reach apply")
 				}
 				wantParse := 3
@@ -310,7 +309,7 @@ func TestRequestedRelationPreparationLimitRejectsWithoutFallbackOrApply(t *testi
 	authority.DeliveryPolicies = append(authority.DeliveryPolicies, sessionPolicy(protocol.PredicateTypeManagedResourceV1, authority.ProvenanceProfiles[0]))
 	authority.ProvenanceProfiles = append(authority.ProvenanceProfiles, laterProfile)
 	authority.DeliveryPolicies[1].Profiles = append(authority.DeliveryPolicies[1].Profiles, profileDigest(laterProfile))
-	session = newVerificationSession(session.catalog, trust, session.temporal)
+	session = newSessionForTest(session.catalog, trust, session.temporal)
 	agent := newDispatchTestAgent()
 	err := session.withNode(context.Background(), session.catalog.rootID, func(root verifiedNode) error { return agent.dispatchForTest(session, root) })
 	if !errors.Is(err, protocol.ErrInvalidTimestampBinding) || errors.Is(err, protocol.ErrNoSuccessfulProfile) {
@@ -355,19 +354,18 @@ func (s *overLimitPreparationSession) Prepare(ctx context.Context) (protocol.Tem
 	return preparation, nil
 }
 
-func relationLookupSession(t *testing.T, pkg resourcemanager.DeliveryPackage, target protocol.TargetAPI) (*verificationSession, *countedLogVerifier) {
+func relationLookupSession(t *testing.T, pkg protocol.AgentPackage, target protocol.TargetAPI) (*verificationSession, *countedLogVerifier) {
 	t.Helper()
-	catalog, err := newEvidenceCatalog(pkg, catalogLookup(map[protocol.ProvenanceType]protocol.TargetAPI{target.ProvenanceType(): target}), defaultVerificationLimits())
+	catalog, err := newCatalogForTest(pkg, catalogLookup(map[protocol.ProvenanceType]protocol.TargetAPI{target.ProvenanceType(): target}), defaultVerificationLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := catalog.item(catalog.rootID)
-	prepared, err := temporal.Prepare(temporal.RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}, catalog.update, root.Evidence, root.EvidenceLog)
+	prepared, err := temporal.PrepareLogs(nil, pkg.EvidenceLogs, sessionTestTrust())
 	if err != nil {
 		t.Fatal(err)
 	}
 	logs := &countedLogVerifier{inner: prepared.Log, calls: make(map[protocol.Digest]int)}
 	trust := sessionTestTrust()
 	trust.AuthorityRegistry[0].DeliveryPolicies = append(trust.AuthorityRegistry[0].DeliveryPolicies, sessionPolicy(protocol.PredicateTypeManagedResourceV1, trust.AuthorityRegistry[0].ProvenanceProfiles[0]))
-	return newVerificationSession(catalog, trust, protocol.TemporalVerificationServices{Log: logs}), logs
+	return newSessionForTest(catalog, trust, protocol.TemporalVerificationServices{Log: logs}), logs
 }

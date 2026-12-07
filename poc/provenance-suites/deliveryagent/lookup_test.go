@@ -8,7 +8,6 @@ import (
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/directkey"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
-	"github.com/stolostron/ocm-fleet/poc/provenance-suites/resourcemanager"
 )
 
 func TestRelationLookupStopsCachesAndResumes(t *testing.T) {
@@ -171,7 +170,7 @@ func TestRelationLookupCanExhaustTheWholeBoundedPackage(t *testing.T) {
 		t.Fatal("exhaustion caused repeated parsing")
 	}
 	items = append(items, lookupRelationItem(t, signer, "types.example/Extra", "application/json"))
-	if _, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: catalogItem("root", ""), Supporting: items}, catalog.lookup, defaultVerificationLimits()); !errors.Is(err, errVerificationWorkLimit) {
+	if _, err := newCatalogForTest(packageForTest("target-test", catalogItem("root", ""), items), catalog.lookup, defaultVerificationLimits()); !errors.Is(err, errVerificationWorkLimit) {
 		t.Fatalf("oversized package: %v", err)
 	}
 	if target.parseCalls != 255 {
@@ -198,10 +197,15 @@ func TestRelationLookupUsesTheCatalogSnapshot(t *testing.T) {
 	item := lookupRelationItem(t, signer, "wanted.example/Cluster", "application/json")
 	item.Support = protocol.SupportMaterial(protocol.Encoded{MediaType: "application/support", Bytes: []byte("original support")})
 	proof := protocol.DigestBytes([]byte("inclusion"))
-	item.EvidenceLog = &protocol.EvidenceLogInclusion{Index: 1, InclusionProof: []protocol.Digest{proof}}
+	item.EvidenceLog = &protocol.EvidenceLogInclusion{Domain: protocol.TenantEvidenceLog(sessionTenant()), Index: 1, InclusionProof: []protocol.Digest{proof}}
 	consistency := protocol.DigestBytes([]byte("consistency"))
-	update := &protocol.EvidenceLogUpdate{ConsistencyProof: []protocol.Digest{consistency}}
-	catalog, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: catalogItem("root", ""), Supporting: []protocol.Item{item}, EvidenceLog: update}, catalogLookup(map[protocol.ProvenanceType]protocol.TargetAPI{target.kind: target}), defaultVerificationLimits())
+	update := &protocol.EvidenceLogUpdate{Domain: protocol.TenantEvidenceLog(sessionTenant()), From: protocol.EmptyCheckpoint(), Checkpoint: protocol.EmptyCheckpoint(), ConsistencyProof: []protocol.Digest{consistency}}
+	pkg := packageForTest("target-test", catalogItem("root", ""), []protocol.Item{item}, *update)
+	snapshot, err := snapshotAgentPackage(pkg, catalogLookup(map[protocol.ProvenanceType]protocol.TargetAPI{target.kind: target}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := snapshot.statements.forDelivery(pkg.Deliveries[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +219,7 @@ func TestRelationLookupUsesTheCatalogSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := catalog.item(identity)
-	if got.Evidence.Bytes[0] == 'X' || string(got.Support.Bytes) != "original support" || got.EvidenceLog.Index != 1 || got.EvidenceLog.InclusionProof[0] != proof || catalog.update.ConsistencyProof[0] != consistency {
+	if got.Evidence.Bytes[0] == 'X' || string(got.Support.Bytes) != "original support" || got.EvidenceLog.Index != 1 || got.EvidenceLog.InclusionProof[0] != proof || snapshot.packageView.EvidenceLogs[0].ConsistencyProof[0] != consistency {
 		t.Fatal("caller or profile mutation changed catalog snapshots")
 	}
 	if got.EvidenceLog != catalog.byID[identity].EvidenceLog {
@@ -259,7 +263,7 @@ func lookupRelationItem(t *testing.T, signer *directkey.Producer, kind string, m
 
 func lookupTestCatalog(t *testing.T, items []protocol.Item, lookup protocol.TargetLookup) *evidenceCatalog {
 	t.Helper()
-	catalog, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: catalogItem("root", ""), Supporting: items}, lookup, defaultVerificationLimits())
+	catalog, err := newCatalogForTest(packageForTest("target-test", catalogItem("root", ""), items), lookup, defaultVerificationLimits())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,6 +36,8 @@ type AttemptID uint64
 // occur once; target operations and ordered state updates refer to that catalog.
 // Couriered target IDs resolve only to provisioned local target configuration.
 // Published packages and every nested buffer are immutable.
+// EvidenceLogs carries named consistency transitions, which establish observed
+// prefixes without authorizing content. Each Item carries its own inclusion.
 type AgentPackage struct {
 	Attempt        AttemptID            `json:"attempt"`
 	Statements     []Item               `json:"statements"`

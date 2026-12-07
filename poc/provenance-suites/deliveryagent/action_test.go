@@ -10,14 +10,13 @@ import (
 
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/directkey"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
-	"github.com/stolostron/ocm-fleet/poc/provenance-suites/resourcemanager"
 )
 
 func TestDeliverRetainsCompleteAuthorizedActionAndDetachedObservation(t *testing.T) {
 	for _, purpose := range []protocol.PredicateType{protocol.PredicateTypeDeploymentV1, protocol.PredicateTypeManagedResourceV1} {
 		t.Run(string(purpose), func(t *testing.T) {
 			user, addon := testProducer(t, "user"), testProducer(t, "addon")
-			agent, err := New(Config{Tenant: sessionTenant(), ProviderTenant: sessionTenant(), TargetID: "target-test"})
+			agent, err := New(Config{Targets: []TargetConfig{{ID: "target-test", Tenant: sessionTenant(), ProviderTenant: sessionTenant()}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -35,7 +34,7 @@ func TestDeliverRetainsCompleteAuthorizedActionAndDetachedObservation(t *testing
 			// Unused couriered evidence is structurally sound but cannot be
 			// parsed by an installed implementation, and must supply no basis.
 			pkg := loggedTestPackage(t, root, relation.Evidence, catalogItem("unused", "").Evidence)
-			if err := agent.Deliver(pkg); err != nil {
+			if err := deliverForTest(agent, pkg); err != nil {
 				t.Fatal(err)
 			}
 			want := AuthorizedAction{
@@ -47,12 +46,12 @@ func TestDeliverRetainsCompleteAuthorizedActionAndDetachedObservation(t *testing
 				want.Basis = append(want.Basis, evidenceIdentity(t, relation.Evidence))
 			}
 			slices.Sort(want.Basis)
-			view, ok := agent.Applied(scope.FullResourceName)
+			view, ok := agent.AppliedFor("target-test", scope.FullResourceName)
 			if !ok {
 				t.Fatal("delivery did not retain its action")
 			}
 			assertAuthorizedAction(t, view.AuthorizedAction, want)
-			if agent.Checkpoint() != pkg.EvidenceLog.Checkpoint || agent.SuiteApplyCount() != 0 {
+			if agent.LogCheckpoint(protocol.TenantEvidenceLog(sessionTenant())) != pkg.EvidenceLogs[0].Checkpoint || agent.SuiteApplyCount() != 0 {
 				t.Fatal("ordinary action changed checkpoint or suite-owned dispatch")
 			}
 			view.RootEvidence = "changed"
@@ -62,7 +61,7 @@ func TestDeliverRetainsCompleteAuthorizedActionAndDetachedObservation(t *testing
 			view.Manifests[0].MediaType = "changed"
 			view.Manifests[0].Bytes[0] ^= 1
 			view.Basis[0] = "changed"
-			again, _ := agent.Applied(scope.FullResourceName)
+			again, _ := agent.AppliedFor("target-test", scope.FullResourceName)
 			assertAuthorizedAction(t, again.AuthorizedAction, want)
 		})
 	}
@@ -113,7 +112,7 @@ func TestRemovalActionIsCompleteBeforeApplyAndOnlyGenerationRemains(t *testing.T
 			if err := agent.acceptForTest(action); err != nil {
 				t.Fatal(err)
 			}
-			if _, exists := agent.Applied(scope.FullResourceName); exists || agent.memory.generations[resourceKey(scope)] != scope.Generation || len(agent.memory.applied) != 0 {
+			if _, exists := agent.AppliedFor("target-test", scope.FullResourceName); exists || agent.memory.generations[resourceKey(scope)] != scope.Generation || len(agent.memory.applied) != 0 {
 				t.Fatal("removal retained a live action or lost its generation")
 			}
 			// A fresh session authenticates the retry root, but no support is
@@ -158,13 +157,13 @@ func TestActionOnlyApplyFencesGenerationsAndPreservesCompletedAction(t *testing.
 	if err := agent.acceptForTest(retry); err != nil {
 		t.Fatal(err)
 	}
-	view, _ := agent.Applied(action.Scope.FullResourceName)
+	view, _ := agent.AppliedFor("target-test", action.Scope.FullResourceName)
 	assertAuthorizedAction(t, view.AuthorizedAction, action)
 	retry.Scope.Generation--
 	if err := agent.acceptForTest(retry); !errors.Is(err, ErrGeneration) {
 		t.Fatalf("stale action: %v", err)
 	}
-	view, _ = agent.Applied(action.Scope.FullResourceName)
+	view, _ = agent.AppliedFor("target-test", action.Scope.FullResourceName)
 	assertAuthorizedAction(t, view.AuthorizedAction, action)
 	action.Scope.Generation++
 	action.Scope.Action = protocol.ActionRemove
@@ -181,7 +180,7 @@ func TestActionOnlyApplyFencesGenerationsAndPreservesCompletedAction(t *testing.
 
 func TestConcurrentDeliveriesRetainNewestGeneration(t *testing.T) {
 	user := testProducer(t, "user")
-	agent, err := New(Config{Tenant: sessionTenant(), TargetID: "target-test"})
+	agent, err := New(Config{Targets: []TargetConfig{{ID: "target-test", Tenant: sessionTenant()}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +200,7 @@ func TestConcurrentDeliveriesRetainNewestGeneration(t *testing.T) {
 		}
 		go func() {
 			<-start
-			results <- agent.Deliver(resourcemanager.DeliveryPackage{Root: protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: root}}})
+			results <- deliverForTest(agent, packageForTest("target-test", protocol.Item{SignedStatement: protocol.SignedStatement{Evidence: root}}, nil))
 		}()
 	}
 	close(start)
@@ -210,7 +209,7 @@ func TestConcurrentDeliveriesRetainNewestGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	view, ok := agent.Applied(ordinaryTestScope(2, protocol.ActionPut).FullResourceName)
+	view, ok := agent.AppliedFor("target-test", ordinaryTestScope(2, protocol.ActionPut).FullResourceName)
 	if !ok || view.Scope.Generation != 2 || view.RootEvidence != evidenceIdentity(t, newest) {
 		t.Fatal("concurrent deliveries regressed the accepted action")
 	}
@@ -249,7 +248,7 @@ func TestManagedActionUsesExactAuthenticatedSpecAndRelationMedia(t *testing.T) {
 		Basis:     []protocol.Digest{evidenceIdentity(t, root), evidenceIdentity(t, relation.Evidence)},
 	}
 	slices.Sort(want.Basis)
-	view, ok := agent.Applied(scope.FullResourceName)
+	view, ok := agent.AppliedFor("target-test", scope.FullResourceName)
 	if !ok {
 		t.Fatal("managed action was not applied")
 	}

@@ -12,7 +12,6 @@ import (
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/directkey"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/internal/merklelog"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/protocol"
-	"github.com/stolostron/ocm-fleet/poc/provenance-suites/resourcemanager"
 	"github.com/stolostron/ocm-fleet/poc/provenance-suites/temporal"
 )
 
@@ -89,20 +88,19 @@ func TestVerificationSessionAuthenticatesPriorIntentAsDependency(t *testing.T) {
 	}
 	prior, current := createIntent(1), createIntent(2)
 	pkg := loggedTestPackage(t, prior, current)
-	retained := temporal.RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}
-	newSession := func(pkg resourcemanager.DeliveryPackage) *verificationSession {
+	retained := map[protocol.LogDomainID]protocol.Checkpoint{}
+	newSession := func(pkg protocol.AgentPackage) *verificationSession {
 		t.Helper()
-		catalog, err := newEvidenceCatalog(pkg, lookup, defaultVerificationLimits())
+		catalog, err := newCatalogForTest(pkg, lookup, defaultVerificationLimits())
 		if err != nil {
 			t.Fatalf("newEvidenceCatalog: %v", err)
 		}
-		root := catalog.item(catalog.rootID)
-		prepared, err := temporal.Prepare(retained, catalog.update, root.Evidence, root.EvidenceLog)
+		prepared, err := temporal.PrepareLogs(retained, pkg.EvidenceLogs, trust)
 		if err != nil {
-			t.Fatalf("temporal.Prepare: %v", err)
+			t.Fatalf("temporal.PrepareLogs: %v", err)
 		}
 		retained = prepared.NextState
-		return newVerificationSession(catalog, trust, protocol.TemporalVerificationServices{Log: prepared.Log})
+		return newSessionForTest(catalog, trust, protocol.TemporalVerificationServices{Log: prepared.Log})
 	}
 	first := newSession(pkg)
 	var original verifiedNode
@@ -116,8 +114,8 @@ func TestVerificationSessionAuthenticatesPriorIntentAsDependency(t *testing.T) {
 	// A later delivery consumes the original intent as prior evidence. This
 	// test-only common handler exercises the verification seam for updates;
 	// it does not add an update predicate or transformation to the POC.
-	pkg.Root, pkg.Supporting[0] = pkg.Supporting[0], pkg.Root
-	pkg.EvidenceLog.From = retained.EvidenceLog
+	pkg.Statements[0], pkg.Statements[1] = pkg.Statements[1], pkg.Statements[0]
+	pkg.EvidenceLogs[0].From = retained[protocol.TenantEvidenceLog(sessionTenant())]
 	second := newSession(pkg)
 	priorID := first.catalog.rootID
 	if err := second.withNode(context.Background(), second.catalog.rootID, func(root verifiedNode) error {
@@ -327,7 +325,7 @@ func TestVerificationSessionChecksDependencyEndpointsAndBoundsEdgesAndDepth(t *t
 
 func TestVerificationSessionBorrowsImmutableTrust(t *testing.T) {
 	trust := sessionTestTrust()
-	session := newVerificationSession(nil, trust, protocol.TemporalVerificationServices{})
+	session := newSessionForTest(nil, trust, protocol.TemporalVerificationServices{})
 	if &session.trust.AuthorityRegistry[0] != &trust.AuthorityRegistry[0] {
 		t.Fatal("session copied its immutable trust configuration")
 	}
@@ -359,12 +357,12 @@ func TestSuiteApplyReceivesDetachedVerificationData(t *testing.T) {
 	mutator := &mutatingApplyTarget{}
 	item := catalogItem("apply-evidence", "apply-support")
 	lookup := func(protocol.ProvenanceType) (protocol.TargetAPI, bool) { return mutator, true }
-	catalog, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: item}, lookup, defaultVerificationLimits())
+	catalog, err := newCatalogForTest(packageForTest("target-test", item, nil), lookup, defaultVerificationLimits())
 	if err != nil {
 		t.Fatalf("newEvidenceCatalog: %v", err)
 	}
 	agent := newDispatchTestAgent()
-	session := newVerificationSession(catalog, protocol.TrustConfiguration{}, protocol.TemporalVerificationServices{})
+	session := newSessionForTest(catalog, protocol.TrustConfiguration{}, protocol.TemporalVerificationServices{})
 	memoizeBareNode(session, catalog.rootID)
 	root := verifiedNode{
 		identity:  catalog.rootID,
@@ -424,16 +422,16 @@ func newVerificationFixture(t *testing.T, supportSigner *directkey.Producer, lim
 		t.Fatalf("create support evidence: %v", err)
 	}
 	pkg := loggedTestPackage(t, rootEvidence, supportEvidence)
-	catalog, err := newEvidenceCatalog(pkg, lookup, limits)
+	catalog, err := newCatalogForTest(pkg, lookup, limits)
 	if err != nil {
 		t.Fatalf("newEvidenceCatalog: %v", err)
 	}
-	prepared, err := temporal.Prepare(temporal.RetainedState{EvidenceLog: protocol.EmptyCheckpoint()}, catalog.update, catalog.item(catalog.rootID).Evidence, catalog.item(catalog.rootID).EvidenceLog)
+	prepared, err := temporal.PrepareLogs(nil, pkg.EvidenceLogs, trust)
 	if err != nil {
-		t.Fatalf("temporal.Prepare: %v", err)
+		t.Fatalf("temporal.PrepareLogs: %v", err)
 	}
 	logVerifier := &countedLogVerifier{inner: prepared.Log, calls: make(map[protocol.Digest]int)}
-	session := newVerificationSession(catalog, trust, protocol.TemporalVerificationServices{Log: logVerifier})
+	session := newSessionForTest(catalog, trust, protocol.TemporalVerificationServices{Log: logVerifier})
 	return session, baseTarget, catalog.supporting[0], wrappedTarget, logVerifier
 }
 
@@ -444,11 +442,11 @@ func newBareSession(t *testing.T, limits verificationLimits, supportingCount int
 	for i := range supporting {
 		supporting[i] = catalogItem(fmt.Sprintf("bare-support-%d", i), "")
 	}
-	catalog, err := newEvidenceCatalog(resourcemanager.DeliveryPackage{Root: root, Supporting: supporting}, catalogLookup(nil), limits)
+	catalog, err := newCatalogForTest(packageForTest("target-test", root, supporting), catalogLookup(nil), limits)
 	if err != nil {
 		t.Fatalf("newEvidenceCatalog: %v", err)
 	}
-	return newVerificationSession(catalog, protocol.TrustConfiguration{}, protocol.TemporalVerificationServices{}), catalog.rootID, catalog.supporting[0]
+	return newSessionForTest(catalog, protocol.TrustConfiguration{}, protocol.TemporalVerificationServices{}), catalog.rootID, catalog.supporting[0]
 }
 
 func memoizeBareNode(session *verificationSession, identity protocol.Digest) {
@@ -458,7 +456,7 @@ func memoizeBareNode(session *verificationSession, identity protocol.Digest) {
 	}
 }
 
-func loggedTestPackage(t *testing.T, evidence ...protocol.TypedEvidence) resourcemanager.DeliveryPackage {
+func loggedTestPackage(t *testing.T, evidence ...protocol.TypedEvidence) protocol.AgentPackage {
 	t.Helper()
 	if len(evidence) == 0 {
 		t.Fatal("loggedTestPackage requires evidence")
@@ -519,13 +517,7 @@ func loggedTestPackage(t *testing.T, evidence ...protocol.TypedEvidence) resourc
 		}
 		items[i].EvidenceLog = &protocol.EvidenceLogInclusion{Domain: domains[i], Index: indices[i], InclusionProof: protocol.EncodeProof(proof)}
 	}
-	result := resourcemanager.DeliveryPackage{Root: items[0], Supporting: items[1:]}
-	if len(updates) == 1 {
-		result.EvidenceLog = &updates[0]
-	} else {
-		result.EvidenceLogs = updates
-	}
-	return result
+	return packageForTest("target-test", items[0], items[1:], updates...)
 }
 
 func sessionTestTrust() protocol.TrustConfiguration {

@@ -14,7 +14,7 @@ func (a *Verifier) handleDeployment(ctx context.Context, session *verificationSe
 	if err != nil {
 		return AuthorizedAction{}, false, err
 	}
-	required, err := a.ordinaryWorkRequiredForTarget(ctx, root, authorization.DeliveryScope, precheck, a.sessionTarget(session))
+	required, err := a.ordinaryWorkRequired(ctx, root, authorization.DeliveryScope, precheck, session.targetConfig)
 	if err != nil || !required {
 		return AuthorizedAction{}, false, err
 	}
@@ -32,7 +32,7 @@ func (a *Verifier) handleManagedResource(ctx context.Context, session *verificat
 	if err != nil {
 		return AuthorizedAction{}, false, err
 	}
-	required, err := a.ordinaryWorkRequiredForTarget(ctx, root, authorization.DeliveryScope, precheck, a.sessionTarget(session))
+	required, err := a.ordinaryWorkRequired(ctx, root, authorization.DeliveryScope, precheck, session.targetConfig)
 	if err != nil || !required {
 		return AuthorizedAction{}, false, err
 	}
@@ -43,7 +43,7 @@ func (a *Verifier) handleManagedResource(ctx context.Context, session *verificat
 	}
 	// RegisteredSelfTarget: the named delivery target is the addon itself.
 	// TargetID is this POC's static-placement stand-in; early checks have
-	// already required it to equal this agent's ID before supporting work.
+	// already required it to equal the provisioned target before supporting work.
 	manifests := []protocol.TypedManifest{{
 		MediaType: relation.MediaType,
 		Bytes:     authorization.Spec,
@@ -54,25 +54,14 @@ func (a *Verifier) handleManagedResource(ctx context.Context, session *verificat
 // ordinaryWorkRequired validates common scope before any application query.
 // The optional precheck supplies only a progress observation or transient guard;
 // application-owned acceptance still enforces generation ordering with effects.
-func (a *Verifier) ordinaryWorkRequired(ctx context.Context, root verifiedNode, scope protocol.DeliveryScope, precheck GenerationPrecheck) (bool, error) {
-	return a.ordinaryWorkRequiredForTarget(ctx, root, scope, precheck, a.config)
-}
-
-func (a *Verifier) sessionTarget(session *verificationSession) Config {
-	if session.targetConfig.TargetID != "" {
-		return session.targetConfig
-	}
-	return a.config
-}
-
-func (a *Verifier) ordinaryWorkRequiredForTarget(ctx context.Context, root verifiedNode, scope protocol.DeliveryScope, precheck GenerationPrecheck, config Config) (bool, error) {
+func (a *Verifier) ordinaryWorkRequired(ctx context.Context, root verifiedNode, scope protocol.DeliveryScope, precheck GenerationPrecheck, config TargetConfig) (bool, error) {
 	if scope.Tenant.Scheme == "" || scope.Tenant.Authority == "" || scope.TargetID == "" || scope.FullResourceName == "" || scope.Action == "" {
 		return false, fmt.Errorf("%w: tenant, target, resource name, and action are required", protocol.ErrMalformedEvidence)
 	}
 	if scope.Action != protocol.ActionPut && scope.Action != protocol.ActionRemove {
 		return false, fmt.Errorf("%w: unsupported action %q", protocol.ErrMalformedEvidence, scope.Action)
 	}
-	if scope.Tenant != config.Tenant || scope.TargetID != config.TargetID {
+	if scope.Tenant != config.Tenant || scope.TargetID != string(config.ID) {
 		return false, fmt.Errorf("%w: tenant or target mismatch", protocol.ErrPolicyReevaluation)
 	}
 	if root.result.Authenticated.Principal.Tenant() != config.Tenant {
@@ -95,7 +84,7 @@ func (a *Verifier) ordinaryWorkRequiredForTarget(ctx context.Context, root verif
 }
 
 func (a *Verifier) verifyFulfillmentRelation(ctx context.Context, session *verificationSession, parent protocol.Digest, authorization protocol.ManagedResourceAuthorization) (protocol.FulfillmentRelation, error) {
-	config := a.sessionTarget(session)
+	config := session.targetConfig
 	if config.ProviderTenant == (protocol.Tenant{}) {
 		return protocol.FulfillmentRelation{}, fmt.Errorf("%w: provider tenant is not provisioned", protocol.ErrTenantMismatch)
 	}

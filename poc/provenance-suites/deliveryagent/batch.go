@@ -15,6 +15,9 @@ import (
 // linearization boundary. It never holds an RM lock or consults a remote store.
 // An application callback must not reenter this verifier. Physical persistence
 // is in memory; production implementations must retain equivalent retry state.
+// Each operation's optional precheck runs only after authenticated scope
+// validation. Every application attempt is closed, including on failure.
+// Acceptance guarantees completed effects or safely retained work for resumption.
 func (a *Agent) DeliverBatch(ctx context.Context, pkg protocol.AgentPackage) (protocol.DeliveryOutcome, error) {
 	a.mu.Lock()
 	if a.failBeforeAccepting > 0 {
@@ -50,20 +53,28 @@ func (a *Agent) DeliverBatch(ctx context.Context, pkg protocol.AgentPackage) (pr
 		}
 		return nil, nil
 	}
-	accept := func(target protocol.TargetID, result VerifiedDelivery) error {
+	appliedEvents := make(map[protocol.EvidenceRef]struct{})
+	accept := func(delivery protocol.TargetDelivery, result VerifiedDelivery) error {
 		if result.SuiteEvent != nil {
+			if _, applied := appliedEvents[delivery.Root]; applied {
+				return nil
+			}
 			a.mu.Lock()
 			a.suiteApplyCount++
 			a.mu.Unlock()
-			return result.SuiteEvent.applyLocked(ctx)
+			if err := result.SuiteEvent.applyLocked(ctx); err != nil {
+				return err
+			}
+			appliedEvents[delivery.Root] = struct{}{}
+			return nil
 		}
 		if result.Completed {
 			return nil
 		}
-		if result.Action == nil || attempts[target] == nil {
+		if result.Action == nil || attempts[delivery.Target] == nil {
 			return errors.New("verified target work has no application attempt")
 		}
-		return attempts[target].Accept(ctx, *result.Action)
+		return attempts[delivery.Target].Accept(ctx, *result.Action)
 	}
 	outcome := a.verifyAgentPackageLocked(ctx, pkg, precheck, accept)
 	a.mu.Lock()
@@ -79,11 +90,15 @@ func (a *Agent) DeliverBatch(ctx context.Context, pkg protocol.AgentPackage) (pr
 	return outcome, nil
 }
 
-func (v *Verifier) verifyAgentPackageLocked(ctx context.Context, pkg protocol.AgentPackage, precheck func(protocol.TargetID) (GenerationPrecheck, error), accept func(protocol.TargetID, VerifiedDelivery) error) protocol.DeliveryOutcome {
+func (v *Verifier) verifyAgentPackageLocked(ctx context.Context, pkg protocol.AgentPackage, precheck func(protocol.TargetID) (GenerationPrecheck, error), accept func(protocol.TargetDelivery, VerifiedDelivery) error) protocol.DeliveryOutcome {
 	out := protocol.DeliveryOutcome{Attempt: pkg.Attempt}
 	failState := func(code protocol.FailureCode, err error) protocol.DeliveryOutcome {
 		out.State.Failure = protocol.NewFailure(code, err.Error(), err)
 		out.Progress = v.progressLocked(ctx, pkg)
+		return out
+	}
+	if err := ctx.Err(); err != nil {
+		out.State.Failure = protocol.NewFailure(protocol.FailureAborted, err.Error(), err)
 		return out
 	}
 	if !v.initialized {
@@ -100,8 +115,7 @@ func (v *Verifier) verifyAgentPackageLocked(ctx context.Context, pkg protocol.Ag
 	prepared, err := temporal.PrepareLogs(v.retained, pkg.EvidenceLogs, v.trust)
 	if err != nil {
 		mapped := v.mapLogError(err)
-		var stale *temporal.CheckpointStaleError
-		if errors.As(err, &stale) {
+		if errors.Is(err, protocol.ErrStaleState) {
 			return failState(protocol.FailureStale, mapped)
 		}
 		return failState(protocol.FailureInvalid, mapped)
@@ -128,7 +142,6 @@ func (v *Verifier) verifyAgentPackageLocked(ctx context.Context, pkg protocol.Ag
 	}
 	out.State.Complete = true
 	memo := make(map[protocol.Digest]nodeState)
-	appliedEvents := make(map[protocol.EvidenceRef]struct{})
 	for _, delivery := range pkg.Deliveries {
 		result := protocol.TargetDeliveryOutcome{ID: delivery.ID}
 		if err := ctx.Err(); err != nil {
@@ -145,7 +158,7 @@ func (v *Verifier) verifyAgentPackageLocked(ctx context.Context, pkg protocol.Ag
 		if event, processed := events[delivery.Root]; processed {
 			result.Failure = event.Failure
 			if accept != nil && result.Failure == nil {
-				if err := accept(delivery.Target, VerifiedDelivery{Completed: true}); err != nil {
+				if err := accept(delivery, VerifiedDelivery{Completed: true}); err != nil {
 					result.Failure = protocol.NewFailure(protocol.FailureRejected, err.Error(), err)
 				}
 			}
@@ -170,18 +183,10 @@ func (v *Verifier) verifyAgentPackageLocked(ctx context.Context, pkg protocol.Ag
 			if err != nil {
 				return err
 			}
-			if verified.SuiteEvent != nil {
-				if _, alreadyApplied := appliedEvents[delivery.Root]; alreadyApplied {
-					return nil
-				}
-			}
 			if accept != nil {
-				if err := accept(delivery.Target, verified); err != nil {
+				if err := accept(delivery, verified); err != nil {
 					return err
 				}
-			}
-			if verified.SuiteEvent != nil {
-				appliedEvents[delivery.Root] = struct{}{}
 			}
 			return nil
 		})
