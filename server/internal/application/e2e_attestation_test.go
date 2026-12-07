@@ -47,7 +47,7 @@ func TestEndToEnd_CreateDeployment_AssemblesAndVerifiesAttestation(t *testing.T)
 		Now:   func() time.Time { return time.Date(2026, 3, 11, 12, 0, 0, 0, time.UTC) },
 	}
 	agent := &capturingDeliveryAgent{inner: inner}
-	h := setupWithStoreAndAgent(t, store, agent)
+	h := setupWithStoreAndAgent(t, store, agent, nil)
 	inner.Reporter = h.reporter
 
 	h.fakeReg.Register("https://api.github.com", registrySubject, &privKey.PublicKey)

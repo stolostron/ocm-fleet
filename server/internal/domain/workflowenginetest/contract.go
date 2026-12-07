@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
+	"github.com/stolostron/ocm-fleet/server/internal/testutil"
 )
 
 // AgentRegistrar allows the contract test to register additional
@@ -40,6 +41,7 @@ type Infra struct {
 	DeliveryReporterFactory DeliveryReporterFactory
 	Vault                   domain.Vault
 	AgentRegistrar          AgentRegistrar
+	fulfillmentObserver     domain.FulfillmentObserver
 }
 
 // InfraFactory creates infra for a test. Typically shared across engine tests
@@ -575,9 +577,12 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 
 	t.Run("StartOrchestration_AlreadyRunning", func(t *testing.T) {
 		infra := infraFactory(t)
+		acquisition := testutil.NewGate()
+		infra.fulfillmentObserver = ObserveLockAcquisition(acquisition.Block)
 		wfs := registerWorkflows(t, infra, registryFactory)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), testutil.ContractTimeout)
 		defer cancel()
+		defer acquisition.Release()
 
 		registerTargets(ctx, t, infra, "t1")
 
@@ -598,6 +603,10 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 			t.Fatalf("first Start: %v", err)
 		}
 
+		if err := acquisition.Wait(ctx); err != nil {
+			t.Fatalf("wait for first workflow to reach lock acquisition: %v", err)
+		}
+
 		// Second Start while the first is still running: expect
 		// ErrAlreadyRunning.
 		_, err = wfs.Orchestration.Start(ctx, fID)
@@ -606,8 +615,9 @@ func Run(t *testing.T, infraFactory InfraFactory, registryFactory RegistryFactor
 		}
 
 		// Let the first workflow complete.
-		if exec != nil {
-			exec.AwaitResult(ctx)
+		acquisition.Release()
+		if _, err := exec.AwaitResult(ctx); err != nil {
+			t.Fatalf("first AwaitResult: %v", err)
 		}
 	})
 
@@ -1314,6 +1324,9 @@ func registerWorkflowsWithAgents(t *testing.T, infra Infra, registryFactory Regi
 		domain.WithAckRetryInterval(5*time.Second),
 		domain.WithRetryDelay(10*time.Millisecond),
 	)
+	if infra.fulfillmentObserver != nil {
+		orchSpec.Observer = infra.fulfillmentObserver
+	}
 	orchWf, err := reg.RegisterOrchestration(orchSpec)
 	if err != nil {
 		t.Fatalf("RegisterOrchestration: %v", err)

@@ -14,6 +14,7 @@ import (
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/keyregistry"
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/memworkflow"
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/sqlite"
+	"github.com/stolostron/ocm-fleet/server/internal/testutil"
 )
 
 type testHarness struct {
@@ -31,7 +32,7 @@ func newStore(t *testing.T) *sqlite.Store {
 	return &sqlite.Store{DB: sqlite.OpenTestDB(t)}
 }
 
-func setupWithStoreAndAgent(t *testing.T, store domain.Store, agent domain.DeliveryAgent) testHarness {
+func setupWithStoreAndAgent(t *testing.T, store domain.Store, agent domain.DeliveryAgent, cleanupObserver domain.DeleteObserver) testHarness {
 	t.Helper()
 
 	router := delivery.NewRoutingDeliveryService()
@@ -68,7 +69,8 @@ func setupWithStoreAndAgent(t *testing.T, store domain.Store, agent domain.Deliv
 	provenanceSvc := &domain.ProvenanceService{KeyResolver: keyResolver}
 
 	cleanupSpec := &domain.DeleteDeploymentCleanupWorkflowSpec{
-		Store: store,
+		Store:    store,
+		Observer: cleanupObserver,
 	}
 	cleanupWf, err := reg.RegisterDeleteDeploymentCleanup(cleanupSpec)
 	if err != nil {
@@ -112,12 +114,17 @@ func setupWithStoreAndAgent(t *testing.T, store domain.Store, agent domain.Deliv
 
 func setup(t *testing.T) testHarness {
 	t.Helper()
+	return setupWithCleanupObserver(t, nil)
+}
+
+func setupWithCleanupObserver(t *testing.T, observer domain.DeleteObserver) testHarness {
+	t.Helper()
 	store := newStore(t)
 	agent := &sqlite.RecordingDeliveryService{
 		Store: store,
 		Now:   func() time.Time { return time.Date(2026, 2, 27, 12, 0, 0, 0, time.UTC) },
 	}
-	h := setupWithStoreAndAgent(t, store, agent)
+	h := setupWithStoreAndAgent(t, store, agent, observer)
 	agent.Reporter = h.reporter
 	return h
 }
@@ -424,9 +431,14 @@ func TestDeleteDeployment_SecondDeleteAfterCompleteIsNotFound(t *testing.T) {
 }
 
 func TestDeleteDeployment_IdempotentWhileDeleting(t *testing.T) {
-	h := setup(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	cleanup := &deploymentCleanupObserver{
+		beforeDeletion: testutil.NewGate(),
+		rowsDeleted:    make(chan struct{}),
+	}
+	h := setupWithCleanupObserver(t, cleanup)
+	ctx, cancel := context.WithTimeout(t.Context(), testutil.ServiceTimeout)
 	defer cancel()
+	defer cleanup.beforeDeletion.Release()
 
 	registerTargets(t, h, "t1")
 
@@ -452,6 +464,10 @@ func TestDeleteDeployment_IdempotentWhileDeleting(t *testing.T) {
 		t.Fatalf("first Delete state = %q, want deleting", dep1.Fulfillment.State())
 	}
 
+	if err := cleanup.beforeDeletion.Wait(ctx); err != nil {
+		t.Fatalf("wait for cleanup to receive the orchestration signal: %v", err)
+	}
+
 	// Second delete while still deleting should be idempotent.
 	dep2, err := h.deployments.Delete(ctx, "deployments/d1")
 	if err != nil {
@@ -460,6 +476,41 @@ func TestDeleteDeployment_IdempotentWhileDeleting(t *testing.T) {
 	if dep2.Fulfillment.State() != domain.FulfillmentStateDeleting {
 		t.Fatalf("second Delete state = %q, want deleting", dep2.Fulfillment.State())
 	}
+	if got, want := dep2.Fulfillment.Generation(), dep1.Fulfillment.Generation(); got != want {
+		t.Errorf("second Delete generation = %d, want %d", got, want)
+	}
+
+	cleanup.beforeDeletion.Release()
+	select {
+	case <-cleanup.rowsDeleted:
+	case <-ctx.Done():
+		t.Fatalf("wait for deployment rows to be deleted: %v", ctx.Err())
+	}
+}
+
+type deploymentCleanupObserver struct {
+	domain.NoOpDeleteObserver
+	beforeDeletion  *testutil.Gate
+	rowsDeleted     chan struct{}
+	rowsDeletedOnce sync.Once
+}
+
+func (o *deploymentCleanupObserver) DeploymentCleanupStarted(ctx context.Context, _ domain.DeleteDeploymentCleanupInput) (context.Context, domain.DeleteCleanupProbe) {
+	return ctx, &deploymentCleanupProbe{ctx: ctx, observer: o}
+}
+
+type deploymentCleanupProbe struct {
+	domain.NoOpDeleteCleanupProbe
+	ctx      context.Context
+	observer *deploymentCleanupObserver
+}
+
+func (p *deploymentCleanupProbe) SignalReceived() {
+	p.observer.beforeDeletion.Block(p.ctx)
+}
+
+func (p *deploymentCleanupProbe) RowsDeleted() {
+	p.observer.rowsDeletedOnce.Do(func() { close(p.observer.rowsDeleted) })
 }
 
 func TestDeleteDeployment_DeploymentVisibleDuringCleanup(t *testing.T) {
@@ -767,7 +818,7 @@ func (a *authFailThenSucceedAgent) Remove(_ context.Context, _ domain.TargetInfo
 func TestResumeDeployment_PausedAuth_EndToEnd(t *testing.T) {
 	store := newStore(t)
 	agent := &authFailThenSucceedAgent{}
-	h := setupWithStoreAndAgent(t, store, agent)
+	h := setupWithStoreAndAgent(t, store, agent, nil)
 	agent.reporter = h.reporter
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -850,7 +901,7 @@ func (a *removeAuthFailThenSucceedAgent) Remove(_ context.Context, _ domain.Targ
 func TestDeleteDeployment_PausedAuth_RetryDeleteClearsPause(t *testing.T) {
 	store := newStore(t)
 	agent := &removeAuthFailThenSucceedAgent{}
-	h := setupWithStoreAndAgent(t, store, agent)
+	h := setupWithStoreAndAgent(t, store, agent, nil)
 	agent.reporter = h.reporter
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
