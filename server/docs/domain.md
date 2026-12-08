@@ -28,6 +28,18 @@ persist it. Queries may return aggregates for read-only use.
 For rules that span aggregates or require external coordination, see
 [Internal architecture](./internal-architecture.md#when-to-introduce-a-service).
 
+Fulfillment owns desired strategies. Its stable Rollout owns executing inputs,
+admissions, and completion coverage. Delivery owns its own outcome. Workers
+claim Rollouts. An edit commits its desired inputs and the wake of a live
+Rollout in the same transaction. A report commits its outcome and wakes the
+Rollout if it still has a schedule. [Aggregate design and Go examples](../../docs/design/architecture/rollout_aggregates.md)
+
+A claimed Rollout has a one-turn lifetime in the opt-in durable engine.
+`Claim` returns a detached `*Rollout` and its original claim. After the claim
+commits, the worker can advance that instance and save it in a fresh transaction.
+The save checks the live incarnation, loaded version, and token. On conflict,
+discard the instance and its pending writes. [Claim and advance](../../docs/design/architecture/rollout_aggregates.md#claim-and-advance)
+
 ## Field access and getters
 
 Keep fields private. Within a type's own methods, use direct field access.

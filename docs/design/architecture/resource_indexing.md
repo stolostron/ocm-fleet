@@ -30,6 +30,7 @@ Read this when you need the model for fleet-wide search, drift detection, target
 
 - [../architecture.md](../architecture.md)
 - [resource_identity_and_api.md](resource_identity_and_api.md)
+- [Committed change journal](change_journal.md) describes the proposed replay and retention contracts for history, authorization indexes, and resumable watches.
 - [target_delivery_contract.md](target_delivery_contract.md)
 - [orchestration.md](orchestration.md)
 - [../managed_resources.md](../managed_resources.md)
