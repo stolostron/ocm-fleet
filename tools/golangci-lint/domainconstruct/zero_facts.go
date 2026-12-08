@@ -108,13 +108,25 @@ func (c *zeroChecker) assumeEdge(context *flowContext, predecessor, successor *s
 }
 
 func (c *zeroChecker) assume(context *flowContext, value ssa.Value, state truth) bool {
+	_, possible := c.assumeWithPrior(context, value, state)
+	return possible
+}
+
+// Return the status before refinement so a caller that checks only the
+// successful paths can still distinguish a conditional obligation.
+func (c *zeroChecker) assumeWithPrior(context *flowContext, value ssa.Value, state truth) (truth, bool) {
 	if !context.possible || context.facts[value] == state {
-		return context.possible
+		return context.facts[value], context.possible
 	}
-	if actual := c.valueTruth(value, *context, make(map[ssa.Value]bool)); actual != unknown && actual != state {
+	actual := c.valueTruth(value, *context, make(map[ssa.Value]bool))
+	if actual != unknown && actual != state {
 		context.possible = false
-		return false
+		return actual, false
 	}
+	return actual, c.refineAssumption(context, value, state)
+}
+
+func (c *zeroChecker) refineAssumption(context *flowContext, value ssa.Value, state truth) bool {
 	context.facts[value] = state
 	if origin := localLoadOrigin(value); origin != nil {
 		return c.assume(context, origin, state)
@@ -261,6 +273,23 @@ func (c *zeroChecker) truthInContext(value ssa.Value, context flowContext, seen 
 		return notZero
 	case *ssa.Alloc, *ssa.MakeChan, *ssa.MakeMap, *ssa.MakeSlice:
 		return notZero
+	case *ssa.Index:
+		if literal, ok := value.X.(*ssa.Const); ok && literal.Value != nil && literal.Value.Kind() == constant.String {
+			contents := constant.StringVal(literal.Value)
+			offset, known := integerValue(value.Index)
+			if !known {
+				offset, known = guardedInteger(value.Index, context)
+			}
+			if len(contents) == 1 && !known {
+				offset, known = 0, true // The only indexed byte on returning executions.
+			}
+			if known && offset >= 0 && offset < int64(len(contents)) {
+				if contents[offset] == 0 {
+					return isZero
+				}
+				return notZero
+			}
+		}
 	case *ssa.MakeInterface:
 		if _, generic := types.Unalias(value.X.Type()).(*types.TypeParam); !generic {
 			return notZero

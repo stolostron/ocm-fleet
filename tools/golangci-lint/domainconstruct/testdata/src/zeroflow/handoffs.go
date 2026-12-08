@@ -599,7 +599,7 @@ func WaitedForErrorWrite() (ID, error) {
 	statuses[0] = errors.New("initial")
 	lock.Unlock()
 	worker.Wait()
-	return "", errors.Join(statuses...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(statuses...) // want "return may produce an empty zeroflow.ID"
 }
 
 func WaitWithoutSharedErrors(worker *sync.WaitGroup) (ID, error) {

@@ -299,3 +299,94 @@ func ClearEmpty(ids []ID) {
 	envelope := OptionalEnvelope{}
 	clear(envelope.Values)
 }
+
+type sliceInput struct{ ids []ID }
+
+func CopySliceField(input sliceInput) []ID {
+	ids := make([]ID, len(input.ids))
+	copy(ids, input.ids)
+	return ids
+}
+
+func CopySliceFieldThroughNamedSource(input sliceInput) []ID {
+	source := input.ids
+	ids := make([]ID, len(source))
+	copy(ids, source)
+	return ids
+}
+
+func CopySliceFieldWithUnfilledTail(input sliceInput) []ID {
+	source := input.ids
+	if len(source) == 0 {
+		return nil
+	}
+	ids := make([]ID, 2)
+	copy(ids, source[:1])
+	return ids // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;.*path: \"\\[1\\]\""
+}
+
+func SequentialFieldFill(valid ID) []struct{ Name ID } {
+	rows := make([]struct{ Name ID }, 2)
+	for i := range rows {
+		rows[i].Name = valid
+	}
+	return rows
+}
+
+func SequentialFieldFillSkipped(valid ID, skip bool) []struct{ Name ID } {
+	rows := make([]struct{ Name ID }, 2)
+	for i := range rows {
+		if !skip {
+			rows[i].Name = valid
+		}
+	}
+	return rows // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: return;.*path: \"\\[0\\][.]Name\""
+}
+
+func SequentialFieldFillOmitted() []struct{ Name ID } {
+	rows := make([]struct{ Name ID }, 2)
+	return rows // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;.*path: \"\\[0\\][.]Name\""
+}
+
+func CopyPointerSliceField(input *sliceInput) []ID {
+	ids := make([]ID, len(input.ids))
+	copy(ids, input.ids)
+	return ids
+}
+
+func CopyPointerSliceFieldAfterRebinding(input *sliceInput, valid ID) []ID {
+	input.ids = []ID{valid}
+	ids := make([]ID, len(input.ids))
+	input.ids = nil
+	copy(ids, input.ids)
+	return ids // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;.*path: \"\\[0\\]\""
+}
+
+func SaveSliceFieldBeforeRebinding(input *sliceInput) []ID {
+	old := input.ids
+	if len(old) == 0 {
+		return nil
+	}
+	input.ids = make([]ID, 1) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: assignment;.*path: \"\\[0\\]\""
+	return old[:1]
+}
+
+func WriteSavedSliceAfterRebinding(input *sliceInput, valid ID) []ID {
+	old := input.ids
+	if len(old) == 0 {
+		return nil
+	}
+	input.ids = []ID{valid}
+	clear(old[:1]) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: clear"
+	return old[:1] // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;.*path: \"\\[0\\]\""
+}
+
+func WriteSliceFieldBeforeRebinding(input *sliceInput, valid ID) []ID {
+	old := input.ids
+	if len(old) == 0 {
+		return nil
+	}
+	clear(input.ids[:1]) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: clear"
+	input.ids = []ID{valid}
+	return old[:1] // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: return;.*path: \"\\[0\\]\""
+}

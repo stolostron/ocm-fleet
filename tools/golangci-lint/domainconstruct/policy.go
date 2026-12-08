@@ -211,7 +211,11 @@ func (c *checker) constructor(name string) types.Object {
 	if !ok {
 		return nil
 	}
-	object, _, _ = types.LookupFieldOrMethod(types.NewPointer(typeName.Type()), true, c.pass.Pkg, method)
+	t := types.Unalias(typeName.Type())
+	if _, pointer := t.(*types.Pointer); !pointer {
+		t = types.NewPointer(t)
+	}
+	object, _, _ = types.LookupFieldOrMethod(t, true, c.pass.Pkg, method)
 	return object
 }
 

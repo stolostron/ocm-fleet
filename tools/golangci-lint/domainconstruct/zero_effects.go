@@ -603,6 +603,7 @@ func (c *zeroChecker) collectionMayReferenceAt(view collectionView, storage muta
 	// Dynamic indexes leave possible writes in the backing range. A fixed slot
 	// still keeps its latest visible write, even when the view has a dynamic start.
 	written := make(map[string]bool)
+	var cleared []elementRange
 	for index := point.index - 1; index >= 0; index-- {
 		if !c.work.take() {
 			return true
@@ -610,15 +611,39 @@ func (c *zeroChecker) collectionMayReferenceAt(view collectionView, storage muta
 		instruction := point.block.Instrs[index]
 		if call, ok := instruction.(*ssa.Call); ok {
 			common := call.Common()
-			if builtin, ok := common.Value.(*ssa.Builtin); ok && (builtin.Name() == "copy" || builtin.Name() == "append") {
-				if call == view.storage.root && builtin.Name() == "append" {
-					if effect, known := c.appendEffect(common, flowContext{}); known && effect.backing == appendAllocates {
-						return c.allocatedAppendMayReference(effect, view, storage, flowPoint{point.block, index}, use, values, seen)
+			if builtin, ok := common.Value.(*ssa.Builtin); ok {
+				switch builtin.Name() {
+				case "clear":
+					if destination, known := c.collectionOf(common.Args[0]); known && !destination.dynamicStart &&
+						sameStorage(destination.storage, view.storage) {
+						if end := destination.guaranteedEnd(); end > destination.start && rangesOverlap(view.start, view.end, destination.start, end) {
+							if !c.work.charge(len(cleared)) {
+								return true
+							}
+							cleared = coverRange(cleared, destination.start, end)
+							if rangeCovered(cleared, view.start, view.end) {
+								return false
+							}
+						}
 					}
-				}
-				if source, known := c.writtenReferenceSource(common, view); known &&
-					c.collectionMayReferenceAt(source, storage, flowPoint{point.block, index}, use, values, seen) {
-					return true
+				case "copy", "append":
+					before := flowPoint{point.block, index}
+					if call == view.storage.root && builtin.Name() == "append" {
+						if effect, known := c.appendEffect(common, flowContext{}); known && effect.backing == appendAllocates {
+							for _, remaining := range uncoveredViews(view, cleared) {
+								if c.allocatedAppendMayReference(effect, remaining, storage, before, use, values, seen) {
+									return true
+								}
+							}
+							return false
+						}
+					}
+					for _, remaining := range uncoveredViews(view, cleared) {
+						if source, known := c.writtenReferenceSource(common, remaining); known &&
+							c.collectionMayReferenceAt(source, storage, before, use, values, seen) {
+							return true
+						}
+					}
 				}
 			}
 		}
@@ -632,7 +657,7 @@ func (c *zeroChecker) collectionMayReferenceAt(view collectionView, storage muta
 		}
 		if len(destination.path) > len(view.storage.path) {
 			offset := int64(destination.path[len(view.storage.path)])
-			if offset >= 0 && (offset < view.start || view.end >= 0 && offset >= view.end) {
+			if offset >= 0 && (offset < view.start || view.end >= 0 && offset >= view.end || rangeCovered(cleared, offset, offset+1)) {
 				continue
 			}
 		}
@@ -648,8 +673,10 @@ func (c *zeroChecker) collectionMayReferenceAt(view collectionView, storage muta
 		}
 	}
 	for _, predecessor := range point.block.Preds {
-		if c.collectionMayReferenceAt(view, storage, flowPoint{predecessor, len(predecessor.Instrs)}, use, values, seen) {
-			return true
+		for _, remaining := range uncoveredViews(view, cleared) {
+			if c.collectionMayReferenceAt(remaining, storage, flowPoint{predecessor, len(predecessor.Instrs)}, use, values, seen) {
+				return true
+			}
 		}
 	}
 	return false
@@ -753,9 +780,13 @@ func (storage mutationTarget) covers(target address) bool {
 }
 
 func borrowedRoot(value ssa.Value) bool {
-	switch value.(type) {
+	switch value := value.(type) {
 	case *ssa.Global, *ssa.Parameter, *ssa.FreeVar:
 		return true
+	case *ssa.UnOp:
+		// Incoming slice field snapshots use their load as the backing root.
+		_, slice := value.Type().Underlying().(*types.Slice)
+		return value.Op == token.MUL && slice
 	}
 	return false
 }

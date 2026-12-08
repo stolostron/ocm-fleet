@@ -3,6 +3,7 @@ package domainconstruct
 import (
 	"go/types"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/ssa"
@@ -110,4 +111,34 @@ func checkAppendExecutions(t *testing.T, base, source collectionView) {
 			}
 		}
 	}
+}
+
+func TestCopyCoverageFromRepeatedFieldReads(t *testing.T) {
+	function := buildFlowFunction(t, `package flow
+type Record struct{ Values []string }
+func run(record Record) []string {
+  values := make([]string, len(record.Values))
+  copy(values, record.Values)
+  return values
+}`)
+	c := newFlowChecker(function)
+	for _, instruction := range function.Blocks[0].Instrs {
+		call, ok := instruction.(*ssa.Call)
+		if !ok {
+			continue
+		}
+		if builtin, ok := call.Call.Value.(*ssa.Builtin); !ok || builtin.Name() != "copy" {
+			continue
+		}
+		destination, dstKnown := c.collectionOf(call.Call.Args[0])
+		source, srcKnown := c.collectionOf(call.Call.Args[1])
+		if !dstKnown || !srcKnown || !copyCoversView(destination, source, destination) {
+			var instructions strings.Builder
+			_, _ = function.WriteTo(&instructions)
+			t.Fatalf("copy did not cover its destination: destination=%+v (%v), source=%+v (%v)\n%s",
+				destination, dstKnown, source, srcKnown, instructions.String())
+		}
+		return
+	}
+	t.Fatal("fixture lost its copy")
 }

@@ -559,7 +559,7 @@ func WriteAfterConditionalCaseFieldReplacement(record boxedRecord, detach bool) 
 		if detach {
 			view.Items = []int{1}
 		}
-		view.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write; certainty: known;.*operation: assignment; value: \"view[.]Items\\[0\\]\""
+		view.Items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write; certainty: possible;.*operation: assignment; value: \"view[.]Items\\[0\\]\""
 		if detach {
 			view.Other = []int{1}
 		} else {
@@ -831,7 +831,16 @@ func WriteAfterSelectWithDefault(record Record, replacements <-chan []int) {
 	items[0] = 7 // want "(?s)rule: domainconstruct[.]field-write;.*operation: assignment; value: \"items\\[0\\]\""
 }
 
-func WriteAfterSelectWithOnlyDetachingArm(record Record, replacements <-chan []int) {
+func WriteAfterSelectWithOnlyDetachingArm(record Record, ready <-chan struct{}) {
+	items := record.items
+	select {
+	case <-ready:
+		items = []int{1}
+	}
+	items[0] = 7
+}
+
+func WriteAfterSelectWithUnknownOrigin(record Record, replacements <-chan []int) {
 	items := record.items
 	select {
 	case items = <-replacements:
@@ -1294,8 +1303,8 @@ func AppendProtectedPointer(record LinkedRecord, independent *int) []*int {
 }
 
 func AppendProtectedLiteralMember(record Record, independent []int) []itemViewResult {
-	items := append([]itemViewResult(nil), itemViewResult{Items: record.items}) // want "do not expose mutable contents of protection.Record"
-	return append(items, itemViewResult{Items: independent})
+	items := append([]itemViewResult(nil), itemViewResult{Items: record.items})
+	return append(items, itemViewResult{Items: independent}) // want "(?s)rule: domainconstruct[.]mutable-exposure; certainty: known;.*operation: return"
 }
 
 func ReturnOwnedIndexedPointer(record LinkedRecord) *int {
@@ -1520,7 +1529,10 @@ func ReturnInaccessibleConstrainedSliceView[S ~[]int](record Record) S {
 
 func ConvertConstrainedSliceToArray[S ~[]int](record Record) (*[1]int, [1]int, *[0]int) {
 	var items S = record.items
-	return (*[1]int)(items), [1]int(items), (*[0]int)(items) // want "do not expose mutable representation of protection.Record"
+	sharing := (*[1]int)(items) // want "do not expose mutable representation of protection.Record"
+	copied := [1]int(items)
+	empty := (*[0]int)(items)
+	return sharing, copied, empty
 }
 
 func UnrelatedClosure(record Record) {

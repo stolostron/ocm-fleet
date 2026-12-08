@@ -10,11 +10,14 @@ import (
 
 func (c *zeroChecker) checkResults(results []ssa.Value, point flowPoint, context flowContext, pos token.Pos) {
 	success := context.clone()
+	var possibleFailure bool
 	for _, result := range results {
 		if c.errorStatus(result.Type()) {
-			if !c.assume(&success, result, isZero) {
+			prior, reachable := c.assumeWithPrior(&success, result, isZero)
+			if !reachable {
 				return
 			}
+			possibleFailure = possibleFailure || prior == unknown
 			success.statusMayChange = success.statusMayChange || c.deferChangesStatus(result)
 		}
 	}
@@ -23,9 +26,11 @@ func (c *zeroChecker) checkResults(results []ssa.Value, point flowPoint, context
 		function = function.Parent()
 	}
 	if object, _ := function.Object().(*types.Func); c.contracts.hasPresence(object) && len(results) >= function.Signature.Results().Len() {
-		if !c.assume(&success, results[1], notZero) {
+		prior, reachable := c.assumeWithPrior(&success, results[1], notZero)
+		if !reachable {
 			return
 		}
+		possibleFailure = possibleFailure || prior == unknown
 		success.statusMayChange = success.statusMayChange || c.deferChangesStatus(results[1])
 	}
 	// Status proofs can exhaust their budget before the payload is checked.
@@ -34,6 +39,9 @@ func (c *zeroChecker) checkResults(results []ssa.Value, point flowPoint, context
 	for index, result := range results {
 		if !c.errorStatus(result.Type()) {
 			if problem := c.operandProblemWithReserve(result, point, success, &lateWork); problem != nil {
+				if possibleFailure {
+					problem = problem.uncertain()
+				}
 				c.report(zeroUse{pos: pos, argument: index}, problem, "return", result)
 			}
 		}

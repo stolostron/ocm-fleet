@@ -25,15 +25,18 @@ var Analyzer = &analysis.Analyzer{
 }
 
 type checker struct {
-	pass           *analysis.Pass
-	policies       policySet
-	contracts      *contractSet
-	storageAliases map[*types.Var]storageBinding
-	loopEdges      *loopStorageEdges
-	choiceEdges    *choiceStorageEdges
-	closureDefs    map[*types.Var]*ast.FuncLit
-	functionUses   map[*types.Var]int
-	directCalls    map[*types.Var]*ast.CallExpr
+	pass                 *analysis.Pass
+	policies             policySet
+	contracts            *contractSet
+	storageAliases       map[*types.Var]storageBinding
+	resolvingDescriptors map[*descriptorTargets]bool
+	loopEdges            *loopStorageEdges
+	choiceEdges          *choiceStorageEdges
+	closureDefs          map[*types.Var]*ast.FuncLit
+	functionUses         map[*types.Var]int
+	directCalls          map[*types.Var]*ast.CallExpr
+	readOnlyRangeMaps    map[*types.Var]bool
+	appendResults        map[*ast.CallExpr]*repackedSlice
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -58,10 +61,18 @@ func run(pass *analysis.Pass) (any, error) {
 func (c *checker) walk(root ast.Node, ancestors []ast.Node) {
 	ast.Inspect(root, func(node ast.Node) bool {
 		if node == nil {
+			finished := ancestors[len(ancestors)-1]
 			ancestors = ancestors[:len(ancestors)-1]
+			if call, ok := finished.(*ast.CallExpr); ok {
+				c.finishSliceCall(call, ancestors)
+			}
 			return true
 		}
 		if !c.check(node, ancestors) {
+			return false
+		}
+		if comparison, ok := node.(*ast.BinaryExpr); ok && (comparison.Op == token.LAND || comparison.Op == token.LOR) {
+			c.walkShortCircuit(comparison, append(ancestors, comparison))
 			return false
 		}
 		ancestors = append(ancestors, node)
@@ -85,6 +96,9 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 	case *ast.CallExpr:
 		if c.pass.TypesInfo.Types[node.Fun].IsType() {
 			return c.checkConversion(node, ancestors)
+		}
+		if c.sliceWriteBuiltin(node) != "" {
+			return true // Check the write after evaluating the operands.
 		}
 		c.checkCallTransfers(node, ancestors)
 		c.checkGenericConstruction(node, ancestors)
@@ -130,7 +144,7 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 			return c.pass.TypesInfo.TypeOf(node.Lhs[index])
 		}, ancestors)
 	case *ast.IncDecStmt:
-		if !c.checkWrite(node.X, ancestors, false) {
+		if !c.checkWrite(node.X, ancestors, directWrite) {
 			return false
 		}
 		if p := c.policy(c.pass.TypesInfo.TypeOf(node.X)); p != nil && !c.approved(p, ancestors) {
@@ -153,12 +167,12 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 			t = pointer.Elem()
 		}
 		if array, ok := t.Underlying().(*types.Array); ok && !c.emptyCapacity(node) && !c.observedSlice(node, array.Elem(), ancestors) {
-			p := c.policy(t)
-			if p == nil || c.approved(p, ancestors) {
+			p := ownership{policy: c.policy(t)}
+			if p.policy == nil || c.approved(p.policy, ancestors) {
 				p = c.storageAccessOwner(node.X, node.X, ancestors)
 			}
-			if p != nil {
-				c.reportProtected(node, p, "domainconstruct.mutable-exposure", "slice", "mutable-contents",
+			if p.policy != nil {
+				c.reportOwnership(node, p, "domainconstruct.mutable-exposure", "slice", "mutable-contents",
 					fmt.Sprintf("do not expose mutable contents of %s", p.name))
 				return false
 			}
@@ -216,26 +230,28 @@ func (c *checker) checkConversion(call *ast.CallExpr, ancestors []ast.Node) bool
 		c.reportConstruction(call, p)
 		return false
 	}
-	var owner *policy
+	var owner ownership
 	// A shallow struct conversion can drop the source's domain identity and
 	// retain its mutable fields. Checking that case requires following those
 	// fields through the conversion.
 	if _, pointer := types.Unalias(source).(*types.Pointer); pointer && !interfaceValueType(target) {
 		if p := c.policy(source); p != nil && !c.approved(p, ancestors) {
-			owner = p
+			owner = ownership{policy: p}
 		}
 	}
-	array, copiesElements := target.Underlying().(*types.Array)
-	if nonemptyArrayPointer(target) || copiesElements && array.Len() != 0 {
-		if _, slice := operandUnderlying(source).(*types.Slice); slice {
-			if candidate := c.unapprovedOwner(call.Args[0], ancestors); candidate != nil &&
-				(!copiesElements || containsMutableStorage(array.Elem(), make(map[types.Type]bool))) {
+	if _, slice := operandUnderlying(source).(*types.Slice); slice {
+		prefix := arrayPointerLength(target)
+		if array, ok := target.Underlying().(*types.Array); ok && ownershipBearingValue(array.Elem()) {
+			prefix = array.Len()
+		}
+		if prefix > 0 {
+			if candidate := c.sliceElementsOwner(call.Args[0], prefix, ancestors); candidate.policy != nil {
 				owner = candidate
 			}
 		}
 	}
-	if owner != nil {
-		c.reportProtected(call, owner, "domainconstruct.mutable-exposure", "conversion", "mutable-representation",
+	if owner.policy != nil {
+		c.reportOwnership(call, owner, "domainconstruct.mutable-exposure", "conversion", "mutable-representation",
 			fmt.Sprintf("do not expose mutable representation of %s", owner.name))
 		return false
 	}
@@ -248,16 +264,36 @@ func (c *checker) checkAssignment(target ast.Expr, ancestors []ast.Node) bool {
 		return true
 	case *ast.StarExpr:
 		if binding := c.descriptorBinding(target.X); binding.descriptors != nil &&
-			(binding.owner == nil || c.approved(binding.owner, ancestors)) {
+			(binding.owner.policy == nil || c.approved(binding.owner.policy, ancestors)) {
 			return true // This rebinds the local descriptor.
 		}
 	}
-	return c.checkWrite(target, ancestors, false)
+	return c.checkWrite(target, ancestors, directWrite)
 }
 
-func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node, referenceOperand bool) bool {
+type writeAccess uint8
+
+const (
+	directWrite writeAccess = iota
+	referenceWrite
+	possibleReferenceWrite
+)
+
+func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node, access writeAccess) bool {
 	addressTarget := target
-	if referenceOperand {
+	if access != directWrite {
+		// A repacked slice's slots are local even when its elements point
+		// into protected storage.
+		for base := target; ; {
+			if slice, owner := c.repackedSource(base, ancestors); slice != nil && (owner.policy == nil || c.approved(owner.policy, ancestors)) {
+				return true
+			}
+			view, ok := c.withoutStorageWrappers(base).(*ast.SliceExpr)
+			if !ok {
+				break
+			}
+			base = view.X
+		}
 		// A builtin follows the destination reference. A view over an array
 		// copy still writes the copy's local slots.
 		addressTarget = nil
@@ -265,8 +301,9 @@ func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node, referenceOpe
 			addressTarget = view
 		}
 	}
-	if p := c.storageAccessOwner(target, addressTarget, ancestors); p != nil {
-		c.reportProtected(target, p, "domainconstruct.field-write", "assignment", "protected-field",
+	if p := c.storageAccessOwner(target, addressTarget, ancestors); p.policy != nil {
+		p.possible = p.possible || access == possibleReferenceWrite
+		c.reportOwnership(target, p, "domainconstruct.field-write", "assignment", "protected-field",
 			fmt.Sprintf("modify %s through %s", p.name, strings.Join(p.fact.Constructors, " or ")))
 		return false
 	}
@@ -286,25 +323,25 @@ func (c *checker) checkAddressExposure(expression, target ast.Expr, ancestors []
 		return true
 	}
 	p := c.storageAccessOwner(target, target, ancestors)
-	if p == nil {
+	if p.policy == nil {
 		return true
 	}
-	c.reportProtected(expression, p, "domainconstruct.mutable-exposure", "address", "mutable-contents",
+	c.reportOwnership(expression, p, "domainconstruct.mutable-exposure", "address", "mutable-contents",
 		fmt.Sprintf("do not expose mutable contents of %s", p.name))
 	return false
 }
 
-func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) *policy {
+func (c *checker) unapprovedOwner(expr ast.Expr, ancestors []ast.Node) ownership {
 	return c.storageAccessOwner(expr, nil, ancestors)
 }
 
 // An address operation reaches the copy's owner only across a reference from
 // that copy. Reading or handing off the reference itself also retains its owner.
-func (c *checker) storageAccessOwner(expr, addressTarget ast.Expr, ancestors []ast.Node) *policy {
+func (c *checker) storageAccessOwner(expr, addressTarget ast.Expr, ancestors []ast.Node) ownership {
 	return c.expressionStorageOwner(expr, addressTarget, nil, ancestors)
 }
 
-func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, ancestors []ast.Node) *policy {
+func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, ancestors []ast.Node) ownership {
 	switch expr := ast.Unparen(expr).(type) {
 	case *ast.Ident:
 		if len(c.storageAliases) != 0 {
@@ -314,24 +351,44 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 				return c.bindingOwner(binding, ancestors)
 			}
 			if addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget) {
-				index := c.copiedMember(binding.copied, member)
-				return c.copiedStorageOwner(binding.copied, index, ancestors)
+				switch member := member.(type) {
+				case *ast.SelectorExpr:
+					index := c.pass.TypesInfo.Selections[member].Index()[0]
+					return c.bindingOwner(binding.copied.member(int64(index)), ancestors)
+				case *ast.IndexExpr:
+					if index, fixed := c.fixedStorageIndex(member); fixed {
+						return c.bindingOwner(binding.copied.member(index), ancestors)
+					}
+					owner := c.copiedStorageOwner(binding.copied, ancestors)
+					owner.possible = owner.policy != nil
+					return owner
+				default:
+					return c.copiedStorageOwner(binding.copied, ancestors)
+				}
 			}
 		}
 	case *ast.CallExpr:
 		if source := c.storageConversionSource(expr); source != nil {
 			if _, shallow := c.pass.TypesInfo.TypeOf(expr).Underlying().(*types.Struct); shallow {
 				if owner := c.policy(c.pass.TypesInfo.TypeOf(source)); owner != nil && !c.approved(owner, ancestors) {
-					return owner
+					return ownership{policy: owner}
 				}
 			}
 			return c.expressionStorageOwner(source, addressTarget, member, ancestors)
 		}
-		if source := c.emptySpreadAppendSource(expr); source != nil {
+		if source := c.identityAppendSource(expr); source != nil {
 			return c.expressionStorageOwner(c.mutableStorageBase(source), addressTarget, member, ancestors)
 		}
+		if slice := c.repackedAllocation(expr, ancestors); slice != nil {
+			return c.repackedAccessOwner(slice, ancestors)
+		}
 	case *ast.TypeAssertExpr:
-		return c.expressionStorageOwner(c.assertedStorageBase(expr), addressTarget, member, ancestors)
+		base := c.assertedStorageBase(expr)
+		if base == nil && expr.Type != nil && containsMutableStorage(c.pass.TypesInfo.TypeOf(expr.Type), make(map[types.Type]bool)) &&
+			(addressTarget == nil || storeUsesReference(c.pass.TypesInfo, addressTarget)) {
+			base = c.boxedStorageBase(expr.X)
+		}
+		return c.expressionStorageOwner(base, addressTarget, member, ancestors)
 	case *ast.SelectorExpr:
 		if selection := c.pass.TypesInfo.Selections[expr]; selection != nil && selection.Kind() == types.FieldVal {
 			owner := selection.Recv()
@@ -340,23 +397,42 @@ func (c *checker) expressionStorageOwner(expr, addressTarget, member ast.Expr, a
 					owner = pointer.Elem()
 				}
 				if p := c.policy(owner); p != nil && !c.approved(p, ancestors) {
-					return p
+					return ownership{policy: p}
 				}
 				owner = owner.Underlying().(*types.Struct).Field(index).Type()
+			}
+			if owner, found := c.copiedAccessOwner(expr, addressTarget, ancestors); found {
+				return owner
 			}
 			return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 		}
 	case *ast.IndexExpr:
-		if p := c.policy(c.pass.TypesInfo.TypeOf(expr.X)); p != nil && !c.approved(p, ancestors) {
-			return p
+		t := c.pass.TypesInfo.TypeOf(expr.X)
+		if pointer, ok := operandUnderlying(t).(*types.Pointer); ok {
+			t = pointer.Elem() // Indexing a pointer to an array implicitly dereferences it.
+		}
+		if p := c.policy(t); p != nil && !c.approved(p, ancestors) {
+			return ownership{policy: p}
+		}
+		if owner, found := c.copiedAccessOwner(expr, addressTarget, ancestors); found {
+			return owner
 		}
 		return c.expressionStorageOwner(expr.X, addressTarget, expr, ancestors)
 	case *ast.StarExpr:
+		if owner, found := c.copiedAccessOwner(expr, addressTarget, ancestors); found {
+			return owner
+		}
 		return c.expressionStorageOwner(expr.X, addressTarget, member, ancestors)
 	case *ast.SliceExpr:
+		if slice, owner := c.repackedSource(expr, ancestors); slice != nil {
+			if owner.policy != nil && !c.approved(owner.policy, ancestors) {
+				return owner
+			}
+			return c.repackedAccessOwner(slice, ancestors)
+		}
 		return c.expressionStorageOwner(expr.X, addressTarget, nil, ancestors)
 	}
-	return nil
+	return ownership{}
 }
 
 func (c *checker) approved(p *policy, ancestors []ast.Node) bool {

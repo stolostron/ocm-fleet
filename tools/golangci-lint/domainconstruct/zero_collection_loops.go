@@ -2,11 +2,18 @@ package domainconstruct
 
 import (
 	"go/token"
+	"go/types"
 	"iter"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
+
+type collectionLoopFill struct {
+	complete    bool
+	fieldStores bool
+	handoff     ssa.Instruction
+}
 
 // filledByLoop recognizes one complete sequential fill. The loop must have no
 // break into its exit and must write every element on every back edge. Error
@@ -14,17 +21,18 @@ import (
 // on parse failure do not invalidate a successful fill. References in each
 // element are observed at use. A handoff on a fill with shared backing storage
 // can expose an intervening write.
-func (c *zeroChecker) filledByLoop(view collectionView, header, exit *ssa.BasicBlock, use flowPoint, mode valueUse, seen map[valueVisit]bool) (complete bool, sharedHandoff ssa.Instruction) {
+func (c *zeroChecker) filledByLoop(view collectionView, projection []int, t types.Type,
+	header, exit *ssa.BasicBlock, use flowPoint, mode valueUse, seen map[valueVisit]bool) collectionLoopFill {
 	if view.dynamicStart || len(exit.Preds) != 1 || len(header.Instrs) == 0 || !c.work.take() {
-		return false, nil
+		return collectionLoopFill{}
 	}
 	branch, ok := header.Instrs[len(header.Instrs)-1].(*ssa.If)
 	if !ok || header.Succs[1] != exit {
-		return false, nil
+		return collectionLoopFill{}
 	}
 	condition, ok := branch.Cond.(*ssa.BinOp)
 	if !ok || condition.Op != token.LSS || !sequentialIndex(condition.X, header) || !c.lengthCoversView(condition.Y, view) {
-		return false, nil
+		return collectionLoopFill{}
 	}
 	var backEdges []*ssa.BasicBlock
 	for _, predecessor := range header.Preds {
@@ -33,9 +41,12 @@ func (c *zeroChecker) filledByLoop(view collectionView, header, exit *ssa.BasicB
 		}
 	}
 	if len(backEdges) == 0 {
-		return false, nil
+		return collectionLoopFill{}
 	}
-	assignments := make(map[*ssa.Store]bool)
+	assignments := make(map[*ssa.Store][]int)
+	selected := append(slices.Clone(view.storage.path), -1)
+	selected = append(selected, projection...)
+	fieldStores := false
 	var handoffs []flowPoint
 	for _, block := range header.Parent().Blocks {
 		if !header.Dominates(block) || exit.Dominates(block) {
@@ -43,7 +54,7 @@ func (c *zeroChecker) filledByLoop(view collectionView, header, exit *ssa.BasicB
 		}
 		for index, instruction := range block.Instrs {
 			if !c.work.take() {
-				return false, nil
+				return collectionLoopFill{}
 			}
 			if _, scheduled := instruction.(*ssa.Defer); scheduled {
 				continue
@@ -56,40 +67,48 @@ func (c *zeroChecker) filledByLoop(view collectionView, header, exit *ssa.BasicB
 				if builtin, builtinCall := call.Common().Value.(*ssa.Builtin); builtinCall {
 					if builtin.Name() == "copy" || builtin.Name() == "append" || builtin.Name() == "clear" {
 						if c.mayReferenceStorage(call.Common().Args[0], mutationTarget{view.storage, &elementRange{view.start, view.end}}, point, make(map[ssa.Value]bool)) {
-							return false, nil
+							return collectionLoopFill{}
 						}
 					}
 				} else if c.collectionMutation(call.Common(), view, point) != mutationReadOnly {
-					return false, nil
+					return collectionLoopFill{}
 				}
 			}
 			if store, ok := instruction.(*ssa.Store); ok {
 				if location, ok := c.collectionAddress(store.Addr); ok && location.root == view.storage.root && pathPrefix(location.path, view.storage.path) {
-					indexed, ok := store.Addr.(*ssa.IndexAddr)
+					if !storagePathsOverlap(location.path, selected) {
+						continue // A write to a sibling cannot affect the selected field.
+					}
+					targetAddress := store.Addr
+					for {
+						field, ok := targetAddress.(*ssa.FieldAddr)
+						if !ok {
+							break
+						}
+						targetAddress = field.X
+					}
+					indexed, ok := targetAddress.(*ssa.IndexAddr)
 					if !ok || indexed.Index != condition.X {
-						return false, nil
+						return collectionLoopFill{}
 					}
 					target, ok := c.collectionOf(indexed.X)
 					if !ok || target.dynamicStart || target.start != 0 || !sameStorage(target.storage, view.storage) {
-						return false, nil
+						return collectionLoopFill{}
 					}
-					assignments[store] = true
+					path := location.path[len(view.storage.path)+1:]
+					assignments[store] = path
+					fieldStores = fieldStores || len(path) != 0
 				} else if c.mayReferenceStorage(store.Addr, mutationTarget{view.storage, &elementRange{view.start, view.end}}, flowPoint{block, index}, make(map[ssa.Value]bool)) {
-					return false, nil
+					return collectionLoopFill{}
 				}
 			}
 		}
 	}
 	if len(assignments) == 0 {
-		return false, nil
+		return collectionLoopFill{}
 	}
-	for _, backEdge := range backEdges {
-		context := c.contextAt(backEdge).clone()
-		context.use = mode
-		c.assumeEdge(&context, backEdge, header)
-		if !c.filledOnPaths(view, header, backEdge, assignments, use, context, seen, make(map[*ssa.BasicBlock]bool)) {
-			return false, nil
-		}
+	if !c.filledLoopValue(t, projection, header, backEdges, assignments, use, mode, seen, fieldStores) {
+		return collectionLoopFill{fieldStores: len(projection) == 0 && fieldStores && c.structuralLoopRow(t)}
 	}
 	// A handoff on a path that leaves the function cannot affect this fill's
 	// normal exit. Sharing must also reach the handoff itself.
@@ -98,12 +117,52 @@ func (c *zeroChecker) filledByLoop(view collectionView, header, exit *ssa.BasicB
 		if c.blockReachedFromPredecessors(handoff.block, backEdges) == notZero &&
 			c.storageAffectedByHandoff(storage, flowPoint{handoff.block, handoff.index + 1}) {
 			if !c.work.exhausted() && !borrowedRoot(view.storage.root) {
-				return false, handoff.block.Instrs[handoff.index]
+				return collectionLoopFill{handoff: handoff.block.Instrs[handoff.index]}
 			}
-			return false, nil
+			return collectionLoopFill{}
 		}
 	}
-	return !c.work.exhausted(), nil
+	return collectionLoopFill{complete: !c.work.exhausted()}
+}
+
+// A whole row can be filled by one store or by stores to every observed field.
+func (c *zeroChecker) filledLoopValue(t types.Type, projection []int, header *ssa.BasicBlock, backEdges []*ssa.BasicBlock,
+	assignments map[*ssa.Store][]int, use flowPoint, mode valueUse, values map[valueVisit]bool, fieldStores bool) bool {
+	complete := true
+	mode = c.useForType(t, mode)
+	for _, backEdge := range backEdges {
+		context := c.contextAt(backEdge).clone()
+		context.use = mode
+		c.assumeEdge(&context, backEdge, header)
+		if !c.filledOnPaths(t, projection, header, backEdge, assignments, use, context, values, make(map[*ssa.BasicBlock]bool)) {
+			complete = false
+			break
+		}
+	}
+	if complete || !fieldStores || c.work.exhausted() || !c.structuralLoopRow(t) {
+		return complete
+	}
+	if mode.json() && !c.jsonShape.selection(t).complete {
+		return false
+	}
+	for field := range c.jsonShape.fields(t, mode.json()) {
+		if !c.work.take() {
+			return false
+		}
+		fieldType := field.field.Type()
+		if c.interestingType(fieldType) {
+			path := append(slices.Clone(projection), field.indices...)
+			if field.indirect || !c.filledLoopValue(fieldType, path, header, backEdges, assignments, use, mode.forField(field), values, true) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (c *zeroChecker) structuralLoopRow(t types.Type) bool {
+	_, structure := t.Underlying().(*types.Struct)
+	return structure && optionalPayload(t) == nil && c.policies.lookup(t) == nil
 }
 
 func (c *zeroChecker) storageSharedBefore(storage mutationTarget, point flowPoint) bool {
@@ -203,7 +262,15 @@ func (c *zeroChecker) channelHasExternalUse(channel ssa.Value) bool {
 			return true
 		}
 		switch use := reference.(type) {
-		case *ssa.Send, *ssa.Select, *ssa.DebugRef:
+		case *ssa.Send:
+			if use.X != channel {
+				continue
+			}
+		case *ssa.Select:
+			if !slices.ContainsFunc(use.States, func(state *ssa.SelectState) bool { return state.Send == channel }) {
+				continue
+			}
+		case *ssa.DebugRef:
 			continue
 		case *ssa.UnOp:
 			if use.Op == token.ARROW {
@@ -325,19 +392,23 @@ func (c *zeroChecker) borrowedReferenceOrigin(value ssa.Value, seen map[*ssa.Phi
 	return borrowedRoot(value)
 }
 
-func (c *zeroChecker) filledOnPaths(view collectionView, header, block *ssa.BasicBlock, assignments map[*ssa.Store]bool, use flowPoint, context flowContext, values map[valueVisit]bool, seen map[*ssa.BasicBlock]bool) bool {
+func (c *zeroChecker) filledOnPaths(t types.Type, projection []int, header, block *ssa.BasicBlock, assignments map[*ssa.Store][]int, use flowPoint, context flowContext, values map[valueVisit]bool, seen map[*ssa.BasicBlock]bool) bool {
 	if block == header || seen[block] || !c.work.take() {
 		return false
 	}
 	seen[block] = true
 	defer delete(seen, block)
 	for _, instruction := range slices.Backward(block.Instrs) {
-		if store, ok := instruction.(*ssa.Store); ok && assignments[store] {
+		store, _ := instruction.(*ssa.Store)
+		if written, found := assignments[store]; found && storagePathsOverlap(written, projection) {
+			if !pathPrefix(projection, written) {
+				return false // A descendant store cannot establish the whole selected value.
+			}
 			// One SSA allocation site can create a different pointee on each
 			// iteration. A later iteration can clear an older pointee through
 			// a carried alias. Detecting that write needs iteration-specific
 			// history. A deferred consumer also needs its cleanup position.
-			return c.problem(store.Val, nil, view.element, use, context, values) == nil && !c.work.exhausted()
+			return c.problem(store.Val, projection[len(written):], t, use, context, values) == nil && !c.work.exhausted()
 		}
 	}
 	found := false
@@ -347,7 +418,7 @@ func (c *zeroChecker) filledOnPaths(view collectionView, header, block *ssa.Basi
 			continue
 		}
 		found = true
-		if !c.filledOnPaths(view, header, predecessor, assignments, use, edge, values, seen) {
+		if !c.filledOnPaths(t, projection, header, predecessor, assignments, use, edge, values, seen) {
 			return false
 		}
 	}

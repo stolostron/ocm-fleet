@@ -233,6 +233,17 @@ func (e *nilnessEvaluator) convertedResult(call *ast.CallExpr, index int, actual
 }
 
 func (e *nilnessEvaluator) conversionTruth(actual, target types.Type, value truth) truth {
+	if value == notZero && actual != nil && target != nil {
+		from, fromInteger := collectionOperandShape(actual).(*types.Basic)
+		to, toInteger := collectionOperandShape(target).(*types.Basic)
+		if fromInteger && toInteger && from.Info()&types.IsInteger != 0 && to.Info()&types.IsInteger != 0 &&
+			from.Info()&types.IsUntyped == 0 && to.Info()&types.IsUntyped == 0 {
+			sizes := e.builder.pass.TypesSizes
+			if sizes == nil || sizes.Sizeof(to) < sizes.Sizeof(from) {
+				return unknown
+			}
+		}
+	}
 	_, generic := types.Unalias(actual).(*types.TypeParam)
 	if !generic || !interfaceValueType(target) || value == notZero {
 		return value
@@ -399,20 +410,35 @@ func (e *nilnessEvaluator) condition(expression ast.Expr, state nilnessEnv) trut
 		}
 		return isZero
 	}
-	if unary, ok := ast.Unparen(expression).(*ast.UnaryExpr); ok && unary.Op == token.NOT {
-		if result := e.condition(unary.X, state); result == isZero || result == notZero {
-			return opposite(result)
+	switch expression := ast.Unparen(expression).(type) {
+	case *ast.UnaryExpr:
+		if expression.Op == token.NOT {
+			if result := e.condition(expression.X, state); result == isZero || result == notZero {
+				return opposite(result)
+			}
 		}
-	}
-	if binary, ok := ast.Unparen(expression).(*ast.BinaryExpr); ok && (binary.Op == token.EQL || binary.Op == token.NEQ) {
-		for _, pair := range [][2]ast.Expr{{binary.X, binary.Y}, {binary.Y, binary.X}} {
-			if e.builder.pass.TypesInfo.Types[pair[1]].IsNil() {
-				if result := e.expression(pair[0], state); result == isZero || result == notZero {
-					if binary.Op == token.EQL {
-						result = opposite(result)
-					}
-					return result
+	case *ast.BinaryExpr:
+		if operand, equal := e.comparedStatus(expression); operand != nil {
+			result := e.expression(operand, state)
+			if result == isZero || result == notZero {
+				if result == equal {
+					return notZero
 				}
+				return isZero
+			}
+		}
+		if expression.Op == token.LAND || expression.Op == token.LOR {
+			shortCircuit := isZero
+			if expression.Op == token.LOR {
+				shortCircuit = notZero
+			}
+			left := e.condition(expression.X, state)
+			if left == shortCircuit {
+				return left
+			}
+			right := e.condition(expression.Y, state)
+			if right == shortCircuit || left == opposite(shortCircuit) {
+				return right
 			}
 		}
 	}
@@ -420,30 +446,58 @@ func (e *nilnessEvaluator) condition(expression ast.Expr, state nilnessEnv) trut
 }
 
 func (e *nilnessEvaluator) refine(expression ast.Expr, value truth, state nilnessEnv) {
-	if variable, ok := expressionObject(e.builder.pass.TypesInfo, expression).(*types.Var); ok {
-		if basic, ok := variable.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsBoolean != 0 &&
-			!variable.IsField() && (variable.Pkg() == nil || variable.Parent() != variable.Pkg().Scope()) {
-			state[variable] = value
-		}
-	}
-	if unary, ok := ast.Unparen(expression).(*ast.UnaryExpr); ok && unary.Op == token.NOT {
-		e.refine(unary.X, opposite(value), state)
-	}
-	if binary, ok := ast.Unparen(expression).(*ast.BinaryExpr); ok && (binary.Op == token.EQL || binary.Op == token.NEQ) {
-		for _, pair := range [][2]ast.Expr{{binary.X, binary.Y}, {binary.Y, binary.X}} {
-			if e.builder.pass.TypesInfo.Types[pair[1]].IsNil() {
-				identifier, direct := ast.Unparen(pair[0]).(*ast.Ident)
-				if !direct {
-					continue
-				}
-				variable, ok := expressionObject(e.builder.pass.TypesInfo, identifier).(*types.Var)
-				if ok && (variable.Pkg() == nil || variable.Parent() != variable.Pkg().Scope()) {
-					if binary.Op == token.EQL {
-						value = opposite(value)
-					}
-					state[variable] = value
-				}
+	switch expression := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		if variable, ok := e.builder.pass.TypesInfo.ObjectOf(expression).(*types.Var); ok && !packageVariable(variable) {
+			if basic, ok := variable.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsBoolean != 0 {
+				state[variable] = value
 			}
 		}
+	case *ast.UnaryExpr:
+		if expression.Op == token.NOT {
+			e.refine(expression.X, opposite(value), state)
+		}
+	case *ast.BinaryExpr:
+		if operand, equal := e.comparedStatus(expression); operand != nil {
+			if value == isZero {
+				equal = opposite(equal)
+			}
+			if id, ok := ast.Unparen(operand).(*ast.Ident); ok {
+				if variable, ok := e.builder.pass.TypesInfo.ObjectOf(id).(*types.Var); ok && !packageVariable(variable) {
+					state[variable] = equal
+				}
+			}
+		} else if expression.Op == token.LAND && value == notZero || expression.Op == token.LOR && value == isZero {
+			e.refine(expression.X, value, state)
+			e.refine(expression.Y, value, state)
+		}
 	}
+}
+
+// For true comparisons, return the status operand and the truth it must have.
+func (e *nilnessEvaluator) comparedStatus(binary *ast.BinaryExpr) (ast.Expr, truth) {
+	if binary.Op != token.EQL && binary.Op != token.NEQ {
+		return nil, unknown
+	}
+	info := e.builder.pass.TypesInfo
+	for _, pair := range [][2]ast.Expr{{binary.X, binary.Y}, {binary.Y, binary.X}} {
+		literal := info.Types[pair[1]]
+		state := isZero
+		if !literal.IsNil() {
+			if literal.Value == nil || literal.Value.Kind() != constant.Bool {
+				continue
+			}
+			if basic, ok := info.TypeOf(pair[0]).Underlying().(*types.Basic); !ok || basic.Info()&types.IsBoolean == 0 {
+				continue
+			}
+			if constant.BoolVal(literal.Value) {
+				state = notZero
+			}
+		}
+		if binary.Op == token.NEQ {
+			state = opposite(state)
+		}
+		return pair[0], state
+	}
+	return nil, unknown
 }

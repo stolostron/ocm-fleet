@@ -40,8 +40,15 @@ func run(flag bool) []string {
 		t.Fatalf("complete search lost the exact length: %+v (known %t)", view, known)
 	}
 	work = 48
-	if view, known := checker.collectionOf(result); !work.exhausted() || known && view.guaranteedSize() >= 0 {
-		t.Errorf("bounded search retained a length proof: %+v (known %t, work remaining %d)", view, known, work)
+	view, known := checker.collectionOf(result)
+	if !work.exhausted() {
+		t.Fatalf("fixture did not exhaust the work budget (remaining %d)", work)
+	}
+	if known {
+		upper, lower := view.size(), view.guaranteedSize()
+		if upper >= 0 && upper < 3 || lower > 3 {
+			t.Errorf("bounded search gave range [%d, %d] for a three-element slice", lower, upper)
+		}
 	}
 }
 
@@ -70,8 +77,8 @@ func run(n int) {
 				t.Fatalf("expected the same length expression at different bases, got %+v and %+v", first, second)
 			}
 			view, known := checker.sliceSourceView(choice, call, call, slice, flowContext{})
-			if !known || view.end >= 0 || view.length != nil {
-				t.Errorf("merged view claims an exact length bound: %+v", view)
+			if !known || view.size() != 2 || view.guaranteedSize() != 0 || view.length != nil {
+				t.Errorf("merged view = %+v, want capacity-derived bounds [0, 2] without an exact length", view)
 			}
 			return
 		}

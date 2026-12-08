@@ -32,6 +32,7 @@ type zeroChecker struct {
 	errorMerges          map[*ssa.Function][]*ssa.Phi
 	mutations            map[mutationQuery]mutationKind
 	reads                map[ssa.Value]storageRead
+	incomingSlices       map[incomingSliceField]ssa.Value
 	stores               map[ssa.Value][]storageWrite
 	publications         map[ssa.Value][]slotPublication
 	globalIndirectWrites map[*ssa.Function][]globalIndirectWrite
@@ -357,9 +358,11 @@ func (c *zeroChecker) checkCall(instruction ssa.CallInstruction, point flowPoint
 
 func (c *zeroChecker) checkDroppedGuards(call *ssa.Call, point flowPoint) {
 	if fact := c.callContract(&call.Call); fact != nil {
-		var reported []int
+		var reported []resultGuard
 		for _, guard := range fact.DroppedGuards {
-			if slices.Contains(reported, guard.Result) {
+			if slices.ContainsFunc(reported, func(prior resultGuard) bool {
+				return prior.Result == guard.Result && slices.Equal(prior.Path, guard.Path)
+			}) {
 				continue
 			}
 			result := call.Call.Signature().Results().At(guard.Result).Type()
@@ -371,7 +374,7 @@ func (c *zeroChecker) checkDroppedGuards(call *ssa.Call, point flowPoint) {
 				problem.path = fieldPath(path, problem.path)
 				use := zeroUse{pos: instructionPosition(call, point), argument: guard.Result}
 				c.report(use, problem, "call", call)
-				reported = append(reported, guard.Result)
+				reported = append(reported, guard)
 			}
 		}
 	}

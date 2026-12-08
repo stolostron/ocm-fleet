@@ -64,7 +64,7 @@ func PartialFromMixedLengths(size int, shorten bool, valid ID) []ID {
 	for index := range flowhelpers.MixedLengths(size, shorten) {
 		ids[index] = valid
 	}
-	return ids // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+	return ids // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*type: \"zeroflow[.]ID\""
 }
 
 func PartialFromEscapedHeader(size int, valid ID) []ID {
@@ -319,7 +319,7 @@ func ResetAfterCallback(invoke func(*callbackSpec)) {
 	spec := &callbackSpec{start: func(request Request) { captured = request }}
 	invoke(spec)
 	captured = Request{}
-	Accept(captured.ID) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+	Accept(captured.ID) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*type: \"zeroflow[.]ID\""
 }
 
 func CopyBeforeCallback(invoke func(*callbackSpec)) {
@@ -327,7 +327,7 @@ func CopyBeforeCallback(invoke func(*callbackSpec)) {
 	copy := captured
 	spec := &callbackSpec{start: func(request Request) { captured = request }}
 	invoke(spec)
-	Accept(copy.ID) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+	Accept(copy.ID) // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*type: \"zeroflow[.]ID\""
 }
 
 func CapturedErrorAssignedBeforeReturn() (id ID, err error) {

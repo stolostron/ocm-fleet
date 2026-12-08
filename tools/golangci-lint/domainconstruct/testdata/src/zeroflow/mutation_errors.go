@@ -17,7 +17,7 @@ func JoinAfterDisjointFieldStore() (ID, error) {
 func JoinAfterWholeValueStore(state joinState) (ID, error) {
 	state.errs[0] = errors.New("failure")
 	state = joinState{}
-	return "", errors.Join(state.errs[:]...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(state.errs[:]...) // want "return may produce an empty zeroflow.ID"
 }
 
 func makePossiblyEmpty[T any](empty bool) []T {
@@ -30,7 +30,7 @@ func makePossiblyEmpty[T any](empty bool) []T {
 func JoinWithPossiblyAbsentWitness(empty bool) (ID, error) {
 	errs := makePossiblyEmpty[error](empty)
 	errs[:1][0] = errors.New("failure")
-	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs...) // want "return may produce an empty zeroflow.ID"
 }
 
 func JoinWithGuaranteedWitness(empty bool) (ID, error) {
@@ -49,7 +49,7 @@ func JoinAfterDirectStore(length int) (ID, error) {
 func JoinAfterStoreInLongerView(length int) (ID, error) {
 	errs := make([]error, length, 1)
 	errs[:1][0] = errors.New("failure")
-	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs...) // want "return may produce an empty zeroflow.ID"
 }
 
 func JoinWithPossiblyClearedWitness(empty bool) (ID, error) {
@@ -57,7 +57,7 @@ func JoinWithPossiblyClearedWitness(empty bool) (ID, error) {
 	all := errs[:1]
 	all[0] = errors.New("failure")
 	clear(errs)
-	return "", errors.Join(all...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(all...) // want "return may produce an empty zeroflow.ID"
 }
 
 func JoinedErrorUnaffectedByOtherRange(mutate func([]error)) (ID, error) {
@@ -69,7 +69,7 @@ func JoinedErrorUnaffectedByOtherRange(mutate func([]error)) (ID, error) {
 func JoinedErrorMayChangeThroughCapacity(mutate func([]error)) (ID, error) {
 	errs := []error{nil, errors.New("failure")}
 	mutate(errs[:1])
-	return "", errors.Join(errs[1:]...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs[1:]...) // want "return may produce an empty zeroflow.ID"
 }
 
 func inspectErrors(errs []error) int { return len(errs) }
@@ -107,7 +107,7 @@ func JoinedErrorAfterMutationThroughMapField() (ID, error) {
 	box := &errorBox{entries: map[int][]error{0: errs}}
 	errs[0] = errors.New("failure")
 	clearBoxedErrors(box)
-	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs...) // want "return may produce an empty zeroflow.ID"
 }
 
 func JoinedErrorAfterDisjointMapFieldMutation() (ID, error) {
@@ -127,7 +127,7 @@ func JoinedErrorAfterMutationThroughQueuedReference() (ID, error) {
 	queue <- &errs[0]
 	errs[0] = errors.New("failure")
 	clearQueuedError(queue)
-	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs...) // want "return may produce an empty zeroflow.ID"
 }
 
 func JoinedErrorAfterDisjointQueuedReference() (ID, error) {
@@ -151,7 +151,7 @@ func JoinedErrorAfterQueuedReferenceInField() (ID, error) {
 	receiver := &errorQueue{pending: queue}
 	errs[0] = errors.New("failure")
 	clearQueuedErrorInField(receiver)
-	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs...) // want "return may produce an empty zeroflow.ID"
 }
 
 func JoinedErrorAfterDisjointQueuedReferenceInField() (ID, error) {
@@ -175,7 +175,7 @@ func JoinedErrorAfterMutationThroughAppendedPointer() (ID, error) {
 	_ = append(refs, &errs[0])
 	errs[0] = errors.New("failure")
 	clearReferencedError(refs[1:2])
-	return "", errors.Join(errs...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(errs...) // want "return may produce an empty zeroflow.ID"
 }
 
 func JoinedErrorAfterMutationOfDisjointAppendRange() (ID, error) {

@@ -105,6 +105,23 @@ func ReadInitializedPointerFromField(valid ID) ID {
 
 type refRow struct{ Ref Ref }
 
+func ReturnFieldFromCompleteFill(ref Ref) Ref {
+	rows := make([]refRow, 2)
+	for i := range rows {
+		rows[i].Ref = ref
+	}
+	return rows[0].Ref
+}
+
+func ReturnResetFieldAfterCompleteFill(ref Ref) Ref {
+	rows := make([]refRow, 2)
+	for i := range rows {
+		rows[i].Ref = ref
+	}
+	rows[0].Ref.key = ""
+	return rows[0].Ref // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible; reason: input-may-be-zero.*operation: return"
+}
+
 func NewCopiedRef(valid Ref) Ref {
 	values := make([]refRow, 1)
 	copy(values, []refRow{{Ref: valid}})
@@ -215,7 +232,7 @@ func PreviousIterationError(read func() error, stop func() bool) (ID, error) {
 	for {
 		next := read()
 		if next != nil && stop() {
-			return "", previous // want "return produces an empty zeroflow.ID"
+			return "", previous // want "return may produce an empty zeroflow.ID"
 		}
 		previous = next
 	}
@@ -350,7 +367,7 @@ func PublishEmptyViewThenCaptureView(write func(func())) ID {
 
 func PublishCappedViewThenWrite() ID {
 	var values [2]ID
-	published = values[1:2:2] // want "assignment stores an empty zeroflow.ID at path \\[1\\]"
+	published = values[1:2:2] // want "assignment stores an empty zeroflow.ID at path \\[0\\]"
 	writePublishedFirst()
 	return values[0] // want "(?s)certainty: known; reason: zero-initialized-storage.*operation: return"
 }
@@ -481,7 +498,7 @@ func SharedJoinAfterHandoff() (ID, error) {
 	statuses[0] = errors.New("failure")
 	close(start)
 	<-done
-	return "", errors.Join(statuses...) // want "return produces an empty zeroflow.ID"
+	return "", errors.Join(statuses...) // want "return may produce an empty zeroflow.ID"
 }
 
 func PrivateJoinAfterHandoff(start chan<- struct{}, done <-chan struct{}) (ID, error) {

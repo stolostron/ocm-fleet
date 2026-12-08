@@ -77,7 +77,7 @@ func ValidMethodValue(ref Ref) string {
 func SelectReceive(ch <-chan ID) {
 	select {
 	case id := <-ch:
-		Accept(id) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+		Accept(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument;.*type: \"zeroflow[.]ID\""
 	default:
 	}
 }
@@ -101,7 +101,7 @@ func FailedSelectReceive(ch <-chan ID) {
 	select {
 	case id, ok := <-ch:
 		if !ok {
-			Accept(id) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+			Accept(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument;.*type: \"zeroflow[.]ID\""
 		}
 	default:
 	}
@@ -110,7 +110,7 @@ func FailedSelectReceive(ch <-chan ID) {
 func SelectSend(ch chan<- ID) {
 	var id ID
 	select {
-	case ch <- id: // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+	case ch <- id: // want "(?s)rule: domainzero[.]invalid-zero; certainty: known;.*operation: send;.*type: \"zeroflow[.]ID\""
 	default:
 	}
 }
@@ -189,7 +189,7 @@ func PointerFailure() (*ID, error) { return new(ID), errors.New("failure") }
 
 func UncheckedPointerResult() {
 	id, _ := PointerFailure()
-	AcceptPointer(id) // want "(?s)rule: domainzero[.]invalid-zero.*type: \"zeroflow[.]ID\""
+	AcceptPointer(id) // want "(?s)rule: domainzero[.]invalid-zero; certainty: possible;.*operation: argument;.*type: \"zeroflow[.]ID\""
 }
 
 func CheckedPointerResult() error {

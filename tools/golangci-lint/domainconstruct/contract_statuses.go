@@ -96,7 +96,7 @@ func (e *sourceEvaluator) guardedPayloads(value ast.Expr, state sourceState, dep
 		}
 		return payloads
 	}
-	if len(state.guards) == 0 {
+	if _, literal := value.(*ast.CompositeLit); !literal && len(state.guards) == 0 {
 		return nil
 	}
 	if !e.work.take() {
