@@ -2,6 +2,7 @@ package domainconstruct
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"slices"
 )
@@ -19,6 +20,25 @@ type sliceSlotAddress struct {
 type sliceSlotChoice struct {
 	selection *sliceSlotAddress
 	target    storageSliceSpan
+}
+
+// An addressed struct literal allocates one row. Use the same address as for
+// a fixed slice slot so aliases see replacements of the row's reference fields.
+func (c *checker) pointerStorage(value ast.Expr, ancestors []ast.Node) storageBinding {
+	if address, ok := c.withoutStorageWrappers(value).(*ast.UnaryExpr); ok && address.Op == token.AND {
+		if literal, ok := ast.Unparen(address.X).(*ast.CompositeLit); ok {
+			row := c.pass.TypesInfo.TypeOf(literal)
+			if shape, ok := operandUnderlying(row).(*types.Struct); ok && ownershipBearingValue(row) {
+				element := storageBinding{copied: c.copiedStorageSource(literal, shape, ancestors)}
+				view := storageSliceView{
+					storageSliceSpan: storageSliceSpan{origin: literal, end: 1, limit: 1},
+					slots:            appendSliceSlots(nil, 0, 1, element),
+				}
+				return storageBinding{slotAddress: &sliceSlotAddress{slice: &repackedSlice{views: []storageSliceView{view}}, row: row}}
+			}
+		}
+	}
+	return c.descriptorBinding(value)
 }
 
 // Express a fixed address as a one-slot view. A branch can then join two

@@ -343,6 +343,39 @@ ${strategies.map(({ name, shared }) => `		{"${name}", (*InlineManifestStrategy).
   }
 });
 
+test("enrolled handoffs match caller-observable Go mutations", async (t) => {
+  const { root, server, config } = await temporaryEnrollment(t);
+  const fixtures = join(
+    repo,
+    "tools/golangci-lint/testdata/enrollment/handoffs",
+  );
+  const dir = join(server, "internal/domain");
+  for (const file of ["handoffs.go", "handoffs_test.go"]) {
+    await cp(join(fixtures, file), join(dir, file));
+  }
+  await promisify(execFile)(
+    "go",
+    ["test", "-count=1", "-run=^TestEnrolledHandoffs$", "./internal/domain"],
+    { cwd: server, env: { ...process.env, GOWORK: "off" } },
+  );
+  const issues = await lintEnrollment(root, server, config, "handoffs", [
+    "./internal/domain",
+  ]);
+  const source = await readFile(join(dir, "handoffs.go"), "utf8");
+  const expected = source.split("\n").flatMap((line, i) => {
+    const want = line.match(/\/\/ want (.+)$/);
+    return want ? [`${i + 1} ${want[1]}`] : [];
+  });
+  const actual = issues
+    .filter(({ Pos }) => Pos.Filename.endsWith("/internal/domain/handoffs.go"))
+    .map((issue) => {
+      const { Rule, Certainty, Operation, Type } = domainFinding(issue);
+      assert.equal(Type, domainPackage + ".Delivery");
+      return `${issue.Pos.Line} ${Rule} ${Certainty} ${Operation}`;
+    });
+  assert.deepEqual(actual.sort(), expected.sort());
+});
+
 test("enrolled snapshots can copy timestamps by value", async (t) => {
   const { root, server, config } = await temporaryEnrollment(t);
   const issues = await lintEnrollment(root, server, config, "snapshots", [

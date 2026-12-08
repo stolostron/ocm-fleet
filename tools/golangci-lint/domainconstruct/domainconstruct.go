@@ -144,7 +144,7 @@ func (c *checker) check(node ast.Node, ancestors []ast.Node) bool {
 			return c.pass.TypesInfo.TypeOf(node.Lhs[index])
 		}, ancestors)
 	case *ast.IncDecStmt:
-		if !c.checkWrite(node.X, ancestors, false) {
+		if !c.checkWrite(node.X, ancestors, directWrite) {
 			return false
 		}
 		if p := c.policy(c.pass.TypesInfo.TypeOf(node.X)); p != nil && !c.approved(p, ancestors) {
@@ -268,12 +268,20 @@ func (c *checker) checkAssignment(target ast.Expr, ancestors []ast.Node) bool {
 			return true // This rebinds the local descriptor.
 		}
 	}
-	return c.checkWrite(target, ancestors, false)
+	return c.checkWrite(target, ancestors, directWrite)
 }
 
-func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node, referenceOperand bool) bool {
+type writeAccess uint8
+
+const (
+	directWrite writeAccess = iota
+	referenceWrite
+	possibleReferenceWrite
+)
+
+func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node, access writeAccess) bool {
 	addressTarget := target
-	if referenceOperand {
+	if access != directWrite {
 		// A repacked slice's slots are local even when its elements point
 		// into protected storage.
 		for base := target; ; {
@@ -294,6 +302,7 @@ func (c *checker) checkWrite(target ast.Expr, ancestors []ast.Node, referenceOpe
 		}
 	}
 	if p := c.storageAccessOwner(target, addressTarget, ancestors); p.policy != nil {
+		p.possible = p.possible || access == possibleReferenceWrite
 		c.reportOwnership(target, p, "domainconstruct.field-write", "assignment", "protected-field",
 			fmt.Sprintf("modify %s through %s", p.name, strings.Join(p.fact.Constructors, " or ")))
 		return false

@@ -1,4 +1,17 @@
 reviews:
+  path_instructions:
+    - path: "tools/golangci-lint/**"
+      instructions: |
+        For domain-flow precision, apply "What defines done" in tools/golangci-lint/README.md.
+        Identify the agreed application case and failed expectation, or show an actual
+        application regression between base and candidate. Treat combinations
+        outside the agreed cases as advisory scope proposals. Continue reporting
+        ordinary tool failures.
+    - path: "tools/domain-enrollment.test.mjs"
+      instructions: |
+        Review this suite against the agreed application cases in the PR and the
+        domain flow analysis scope in tools/golangci-lint/README.md. Check that
+        each new case exercises its violation and clean control through the real tool.
   tools:
     golangci-lint:
       enabled: true

@@ -16,14 +16,14 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 		switch builtin.Name() {
 		case "clear":
 			if !c.emptyTransferOperand(call.Args[0]) {
-				c.checkWrite(call.Args[0], ancestors, true)
+				c.checkWrite(call.Args[0], ancestors, referenceWrite)
 			}
 			return
 		case "delete":
-			c.checkWrite(call.Args[0], ancestors, true)
+			c.checkWrite(call.Args[0], ancestors, referenceWrite)
 		case "copy":
 			if c.copyMayWrite(call) {
-				c.checkWrite(call.Args[0], ancestors, true)
+				c.checkWrite(call.Args[0], ancestors, referenceWrite)
 				if reach := c.borrowedStorage(call.Args[0]); reach != storageLocal {
 					bounds := c.sliceLengthForBinding(call.Args[0])
 					if bounds.length == unknownSliceBound || c.sliceLength(call.Args[1]) == unknownSliceBound {
@@ -37,9 +37,19 @@ func (c *checker) checkCallTransfers(call *ast.CallExpr, ancestors []ast.Node) {
 			if c.identityAppendSource(call) != nil && call.Ellipsis.IsValid() {
 				return
 			}
-			if c.appendMayWrite(call) {
-				c.checkWrite(call.Args[0], ancestors, true)
-				if reach := c.appendBorrowed(call); reach != storageLocal && c.appendLength(call) != 0 {
+			if c.appendMayWrite(call) && c.appendLength(call) != 0 {
+				reuse := c.appendBackingReach(call)
+				if reuse != storageLocal {
+					access := referenceWrite
+					if reuse == storagePossiblyBorrowed {
+						access = possibleReferenceWrite
+					}
+					c.checkWrite(call.Args[0], ancestors, access)
+				}
+				if reach := c.borrowedStorage(call.Args[0]); reach != storageLocal && reuse != storageLocal {
+					if reuse == storagePossiblyBorrowed {
+						reach = storagePossiblyBorrowed
+					}
 					if call.Ellipsis.IsValid() {
 						c.checkTransferredReferences(call.Args[1], unknownSliceBound, ancestors, "append", reach)
 					} else {

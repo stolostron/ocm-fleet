@@ -997,7 +997,7 @@ func (c *checker) bindLocalStorage(count int, target func(int) ast.Expr, sources
 		var value storageBinding
 		switch shape.(type) {
 		case *types.Pointer:
-			value = c.descriptorBinding(source)
+			value = c.pointerStorage(source, ancestors)
 		case *types.Struct, *types.Array:
 			value.copied = c.copiedStorageSource(source, shape, ancestors)
 		}
@@ -1065,7 +1065,7 @@ func (c *checker) memberStorageReplacement(source ast.Expr, ancestors []ast.Node
 		case *types.Struct, *types.Array:
 			return storageBinding{copied: c.copiedStorageSource(source, shape, ancestors)}
 		case *types.Pointer:
-			if binding := c.descriptorBinding(source); binding.descriptors != nil || binding.slotAddress != nil {
+			if binding := c.pointerStorage(source, ancestors); binding.descriptors != nil || binding.slotAddress != nil {
 				return binding
 			}
 		}

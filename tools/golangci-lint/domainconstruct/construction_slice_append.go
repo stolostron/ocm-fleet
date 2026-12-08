@@ -128,6 +128,11 @@ func appendBackings(view storageSliceView, added int64) (reuse, allocate bool) {
 	if added == 0 {
 		return true, false
 	}
+	// An empty spread can retain a zero-capacity prefix, but that path
+	// has no accessible slots. All elements of the result are fresh slots.
+	if !view.dynamicLow && view.limit == view.low {
+		return false, true
+	}
 	if added > 0 && view.endsAtBackingLimit {
 		return false, true
 	}
@@ -143,11 +148,23 @@ func appendBackings(view storageSliceView, added int64) (reuse, allocate bool) {
 }
 
 func (c *checker) appendBorrowed(call *ast.CallExpr) storageReach {
-	operand := call.Args[0]
-	borrowed := c.borrowedStorage(operand)
+	borrowed := c.borrowedStorage(call.Args[0])
 	if borrowed == storageLocal {
 		return storageLocal
 	}
+	switch c.appendBackingReach(call) {
+	case storageLocal:
+		return storageLocal
+	case storagePossiblyBorrowed:
+		return storagePossiblyBorrowed
+	default:
+		return borrowed
+	}
+}
+
+// Classify a result's reach into the original backing independently of who owns it.
+func (c *checker) appendBackingReach(call *ast.CallExpr) storageReach {
+	operand := call.Args[0]
 	added := c.appendLength(call)
 	prefix, _ := c.repackedSource(operand, nil)
 	if prefix == nil {
@@ -164,7 +181,7 @@ func (c *checker) appendBorrowed(call *ast.CallExpr) storageReach {
 	if allocate {
 		return storagePossiblyBorrowed
 	}
-	return borrowed
+	return storageBorrowed
 }
 
 func (c *checker) appendElements(call *ast.CallExpr, added int64, ancestors []ast.Node) sliceWrite {

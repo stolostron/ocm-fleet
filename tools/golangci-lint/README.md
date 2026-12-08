@@ -4,9 +4,11 @@ We build golangci-lint in this isolated Go module to host custom domain and
 architecture analyzers alongside the stock linters. The shared configuration
 enables Go modernization checks, including the `mapcopy` plugin, and runs
 `domainconstruct`, `domainzero`, and `domainserialization` in normal linting,
-verification, and editor diagnostics. Domain types join these checks through
-declarations as they are migrated. Broader domain field-access checks remain
-follow-up work in the contributor effectiveness epic.
+verification, and editor diagnostics. Domain packages declare the contracts
+that apply to their types and functions. See [enrolling domain types](#enrolling-domain-types)
+for application changes, [domain flow analysis scope](#domain-flow-analysis-scope)
+for the detection contract, and [working with the tool](#working-with-the-tool)
+for build and test commands.
 
 ## VS Code diagnostics
 
@@ -82,33 +84,94 @@ codec boundaries, including when `T` is a plain type.
 
 ### Domain flow analysis scope
 
-Use this section to decide what the domain analyzers must catch, which valid
-uses must stay clean, and where a proof may stop. Update it when an agreed
-boundary changes so maintainers and agents can review against the same standard.
-
-The audits check identifiable enrolled values at construction, codec calls,
-and uses in domain code, callers, adapters, and tests. Track ordinary typed
-operations while the relevant writes are locally visible. Use declared
-contracts and bounded summaries for simple calls. Domain-typed inputs and
-successful domain results can be used under their contracts. Constructors,
-aggregate methods, and codec tests establish the domain's business invariants.
-See [domain ownership](../../server/docs/domain.md#field-access-and-getters)
+Constructors, aggregate methods, and boundary tests establish the application's
+domain invariants. The analyzers check uses of identifiable domain values in
+models, callers, adapters, and tests. They follow ordinary typed Go operations
+where the relevant evidence is visible locally, in a declared contract, or in
+a bounded summary of a helper. See [domain ownership](../../server/docs/domain.md#field-access-and-getters)
 and [boundary representations](../../server/docs/serialization.md).
 
-| Area | Required checks | Best-effort analysis |
+| Domain task | Example covered by the tests | Where the proof can stop |
 | --- | --- | --- |
-| Ownership and transfer | Follow local assignment, shallow copies, fields, map lookups, fixed slice views, rebinding, slot replacement, and ordinary branches. Check the value at a visible argument, return, store, send, or handoff. Check deferred arguments as evaluated at registration. | Reconstructing queue history or producer scheduling, and replaying captured bindings at deferred closure exit. |
-| Zero initialization and collections | Check uses of invalid zeros, including receives where a closed channel supplies a zero. Follow complete sequential collection fills, including field-by-field row fills, and visible partial fills, copies, and clears. | Proving exact overlap for multiple dynamic slice offsets or following a changing alias across loop iterations. |
-| Error and presence | Follow ordinary error checks, wrapping and forwarding, declared presence results, `Optional.Get`, and a checked local value/flag pair such as the inventory resolver's. Check visible callback arguments and uses in callback bodies. | Tracing hidden callback effects, following arbitrary helper chains, and proving a repair through deferred recovery or separate fields of a mutable cache. |
-| Construction and codecs | Check direct construction, known type arguments, boxing, typed ports, and concrete envelopes. Check declared codec requirements and allow checked native decode to establish an identifiable destination. | Following arbitrary generic transformations, reflective writes, or runtime-selected destinations. |
+| [Construct a value](#construction-checks) | Converting a raw string to an enrolled ID bypasses its constructor. Forwarding an already valid ID preserves it. | Follow identifiable concrete types and declared construction permissions. Arbitrary generic transformations can hide the type. |
+| [Return or transfer mutable data](#construction-checks) | Copying a slice of manifests copies each row's byte-slice header. A caller can still change shared bytes. Cloning each row's bytes detaches them. | Follow the references visible at the return or store. Reconstructing map-entry history or correlating independently selected pointers is best effort. |
+| [Initialize a collection](#zero-value-flow) | Returning a partly filled slice of IDs can expose an invalid zero. A stable loop that fills every slot from valid IDs establishes the result. | A changing alias across iterations or multiple dynamic slice offsets can defeat a coverage proof. |
+| [Handle errors and absence](#zero-value-flow) | A lookup that returns a value, presence flag, and error requires the caller to handle absence even after checking the error. Returning a valid fallback on absence keeps the use clean. | Follow the matching statuses or the declared forwarding contract. Hidden callback effects and arbitrary helper chains are best effort. |
+| [Cross a codec boundary](#serialization-contracts) | JSON encoding accepts an envelope containing a domain ID with a valid JSON contract and flags an encoded member that lacks one. | Check identifiable payloads and decode destinations at recognized entry points. Reflective writes and runtime-selected destinations may be opaque. |
 
-Compare equivalent local forms at their corresponding operations. Naming a
-temporary or returning a comparison directly should preserve the finding.
-Use **known** when the evidence establishes the violation and **possible**
-when the evidence permits both a violation and a valid use. A copy that
-detaches storage on every reaching path stays clean.
+The [enrollment suite](../domain-enrollment.test.mjs) exercises real server
+types and methods. Its [typed client](testdata/enrollment/flows.go) shows
+violations beside valid uses. Its [manifest handoffs](testdata/enrollment/handoffs)
+check which storage a caller can mutate after a return or append. The
+[analyzer tests](domainconstruct) cover individual language forms, cutoffs,
+and expected diagnostics.
 
-For example, the [inventory resolver](../../server/internal/application/inventory_report_service.go)
+#### What defines done
+
+The detection contract consists of finite, named examples and their expected
+outcomes. Each example specifies the domain operation, the evidence needed to
+decide it, and a safe control. Renaming a local leaves the same proof in place.
+Combining two supported forms can require a new inference, such as determining
+whether two separately selected pointers denote the same storage.
+
+1. **Select cases before implementation.** Record the cases and their allowed
+   variations in the issue or PR. Ground each in application code, an observed
+   authoring mistake, or a concrete upcoming feature. Reuse a named test when
+   it already exercises the case. Specify the rule, operation, certainty, clean
+   control, and where analysis may stop. Fix the inputs of any generated cases
+   at the same time.
+2. **Check expectations against the domain behavior.** For ownership, mutate
+   the returned data or caller buffer in Go and observe which object changes.
+   For construction, absence, and codecs, use the type's declared contract.
+   Assert the finding at the operation and keep the safe control clean.
+   **Known** requires evidence that the violation occurs at that operation.
+   **Possible** requires evidence for both a violating path and a valid one.
+   An exhausted proof supplies no evidence by itself.
+3. **Classify review findings against the contract.** A failing agreed case, a
+   demonstrated regression on actual application code, or an ordinary tool
+   failure blocks the change. A small synthetic example is enough to disprove
+   an agreed case. For an application regression, show the lost detection or
+   new false warning on the same input with the base and proposed analyzers.
+   A variation that needs a new inference is a separate scope proposal.
+4. **Finish when the agreed examples and existing checks pass** and each
+   required audit difference is explained. If a case proves too costly, the
+   maintainer can keep the working baseline or explicitly narrow the guarantee
+   to an idiom that serves the same domain task. Record the forgone detection
+   and the revised unsafe and safe examples before changing the expectations.
+
+Run `npx nx run ocm-fleet:test:golangci-lint-module` for the analyzer tests
+and `npx nx run go-lint-tool:test-enrollment` for application behavior. Both
+are part of `npx nx run go-lint-tool:test`. For a proposed reduction in
+precision, also compare `server:lint:domain` on the same enrolled server tree
+with each analyzer. Compare the full `Domain` records for production and test
+code, preserving duplicates and the order of each finding's provenance. Report
+order can vary. Account for each difference, exercise the inference being
+removed, and apply the [latency criteria](#analysis-performance).
+
+#### When to spend time on another review
+
+Set a budget for discretionary investigation when selecting the cases. Repairing
+and verifying an agreed case uses the existing scope. Reopen the search when
+there is an application decision that another review could change. Compare its
+cost with using the tool on the application and addressing the defect there.
+
+For a proposed investigation, let `p` be its chance of yielding a useful new
+fix and `q` the chance, conditional on that fix, that the application would
+otherwise incur avoidable cost `H`. Let `F` be the incremental cost of making
+and maintaining the fix early and `C` the cost of the review, including delay
+to application work. In common units, the investigation pays for itself when
+`p × (q × H − F) > C`. Stop when even an optimistic estimate falls below
+break-even. Use application evidence to estimate exposure. Count the cost of
+an entire proposed series of reviews up front.
+
+#### Local flow behavior and limits
+
+The following examples describe what the analysis can infer when the relevant
+facts are visible. Existing fixtures protect the cases they exercise. At a
+cutoff, operations that can be decided independently still receive their usual
+checks.
+
+The [inventory resolver](../../server/internal/application/inventory_report_service.go)
 ranges over aliases, assigns `target, found = name, true` on a successful
 lookup, and checks `found` before returning `target`. The loop may run zero
 times. The local guard establishes exactly the fact the return needs.
@@ -140,8 +203,11 @@ Copying into fresh outer storage with `copy`, `slices.Clone`, or an assignment
 in a loop retains the references carried by the source elements. An append
 retains references in both its existing prefix and its added elements.
 For identifiable local backing, check the references that survive at the
-handoff. For caller-reachable backing, check the write at the append. If reuse
-is possible and allocation is also possible, the write reports **possible**.
+handoff, including references initialized in a freshly allocated row.
+A spread into an empty, zero-capacity destination puts every added reference
+in fresh backing. A range over the full result can detach each reference.
+For caller-reachable or protected backing, check the write at the append.
+If reuse and allocation are both possible, the write reports **possible**.
 Clearing the result covers the added slots. Clearing a shorter alias can
 leave those slots reachable through its capacity.
 When either operand of `copy` can be empty, a transfer
@@ -153,12 +219,15 @@ also populate spare capacity. A fixed upper bound limits a transfer even
 when the lower bound varies. A reslice also inherits a known parent capacity
 as an upper bound.
 
-A named view retains its known length and capacity. A type assertion or type switch on a
-caller interface retains the backing of the recovered slice. Calls that copy
-or clear slots apply their effects as the expression is evaluated, including
+A named view retains its known length and capacity. A type assertion or type
+switch on a caller interface retains the backing of the recovered slice. Calls
+that copy or clear slots apply their effects as the expression is evaluated, including
 in comparisons and before the next call on the right side of a parallel
-assignment. Exact overlap for dynamic offsets, compound `select` and `switch`
-operand effects, and `unsafe` operations are outside this proof.
+assignment. The proof can stop when a transfer depends on both a dynamic
+source offset and the destination's spare capacity, or when one expression
+mutates the same backing several times. Exact overlap for dynamic offsets,
+compound `select` and `switch` operand effects, and `unsafe` operations are
+also outside this proof.
 
 A sequential loop can establish a whole row with either a row assignment or
 individual writes to its required fields. Straight-line per-index replacements
@@ -211,29 +280,6 @@ as opaque. The analyzer can miss reads and writes through pointer arithmetic
 or pointer round trips through `uintptr`. Ordinary typed operations still
 receive zero-value checks.
 
-For a review finding, identify the domain operation, its contract, and the
-evidence visible at the use. Treat a missed in-scope violation, a warning on
-a visibly valid use, or unsupported certainty as a correctness bug. Pair a
-regression case with a nearby control that changes the answer. For example,
-report a dropped presence flag when it lets an invalid zero escape. Keep the
-forwarding wrapper clean when it declares `//domain:presence` and returns the
-payload with its matching statuses.
-
-The detailed cases below include existing best-effort recognizers. Expand
-the required scope when a representative domain or adapter use justifies the
-extra inference.
-
-Run `npx nx run go-lint-tool:test-enrollment` when changing these boundaries.
-The tooling project's normal tests include this target. It enrolls a sample of
-actual server types in a temporary module copy and checks a typed client's
-expected findings and clean uses. For a proposed reduction in precision, also
-run `server:lint:domain` on the same enrolled server tree with each analyzer.
-Compare the full `Domain` records for production and test code, preserving
-duplicate findings and the order of each finding's provenance. Repeated runs
-on the same inputs should agree even if the report order changes. Account for
-each difference and include a case that exercises the inference being removed.
-Apply the [latency criteria](#analysis-performance) to each proposed cut.
-
 ### Enrolling domain types
 
 Keep the linters enabled in normal verification. Declare applicable contracts
@@ -279,8 +325,8 @@ type when checking callers, but cannot declare a separate policy. Put directives
 on individual types in grouped declarations. Missing functions, unsupported
 declarations, and misspelled directives are diagnostics, rather than silent
 exemptions. Imported callers receive policies through Go analysis facts.
-Generic containers propagate their concrete members' policies; generic type
-declarations do not yet accept domain directives of their own.
+Generic containers propagate the policies of their concrete members. Only
+non-generic type declarations can carry their own domain policy.
 The shared `server/pkg/optional.Optional[T]` has the explicit container contract
 described under [shared optional storage](#shared-optional-storage).
 
@@ -1245,9 +1291,10 @@ locally. Public module downloads use Go's checksum database by default. Checksum
 establish consistent source identity; they do not certify that code is safe or
 provide signed build provenance.
 
-The tooling currently uses Go 1.26.6, matching the application and CodeQL builds.
-Custom analyzers do not require a Go upgrade. Keep compiler upgrades separate
-from linter changes and check compatibility with CodeQL when raising the minimum.
+The [tooling module](go.mod) pins its build compiler independently of the
+[server module](../../server/go.mod). Keep compiler upgrades separate from
+analyzer changes and check compatibility with the [CodeQL build](../../.github/workflows/codeql.yml)
+when raising the minimum.
 
 At startup, the custom executable sets `GOTOOLCHAIN` to its build compiler's
 version for its own Go subprocesses. This also covers config checks outside a
@@ -1341,9 +1388,8 @@ comments.
 `goimports` owns import layout and adds missing imports or removes unused ones;
 repository imports form a local group after other dependencies. OCM imports use
 the normal third-party group. We retain `gofmt` for its standard simplifications.
-We dropped `gci` because it removes spacing before some import comments that
-`goimports` requires, leaving formatted code that still fails lint. Reordering
-the formatters cannot reconcile their independent checks.
+`gci` can remove spacing that `goimports` requires before import comments.
+Both formatting and lint use `goimports` for import layout.
 
 Both `fmt` and `lint` use `bin/tools/format-go` and the formatter policy in
 [`.golangci-format.yaml`](../../.golangci-format.yaml). The command reuses
@@ -1371,8 +1417,9 @@ Source-rewriting tasks are uncached. They finish editing before starting a fresh
 Nx invocation for lint and tests, ensuring checks hash the resulting source.
 The tool build and successful checks are cached against their actual inputs.
 
-A paired local run of `npx nx run server:lint` on the same server sources
-(`70486be`) used golangci-lint 2.15.0, the pinned Go 1.26.6 compiler, and an Apple
+The formatter benchmark for commit `1184d99` compared the baseline and batched
+implementations of `npx nx run server:lint` on identical server sources
+(`70486be`) with golangci-lint 2.15.0, Go 1.26.6, and an Apple
 M4 Pro with 14 logical CPUs. Each variant started with a fresh analysis cache
 and a warm compiler cache. It then ran with unchanged sources and the populated
 analysis cache, using `--skip-nx-cache` to run lint again.
@@ -1387,9 +1434,9 @@ Nx run durations include tool setup and configuration verification. The staged
 hook reuses the same Nx lint target and also runs workspace tests and
 TypeScript checks.
 
-Nx 23.3.1 rehashes files from the previous scan's modification-time window.
-This lets checks after a rewrite reuse the task cache even when both invocations
-see the same whole-second file timestamp.
+Checks after a rewrite depend on Nx rehashing files from the previous scan's
+modification-time window. Two invocations can see the same whole-second
+timestamp even when the file contents have changed.
 
 The common task stages live in `nx.json`'s `targetDefaults`, scoped to projects
 tagged `type:go-module`. Each module opts in with empty `fmt`, `verify`, `fix`,
