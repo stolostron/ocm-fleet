@@ -124,6 +124,7 @@ jobs:
           retention-days: 7
 
   # Separate runner: the dev edge and the standard E2E sandbox both own port 8085.
+  # The hosted runner discards the AIO stack when the job ends.
   dev-edge-smoke:
     name: Dev edge smoke
     needs: [aio-image]
@@ -184,13 +185,6 @@ jobs:
           for name in $(podman ps -a --filter name=ocm-fleet --format '{{.Names}}'); do
             podman logs --tail 400 "$name" >"${RUNNER_TEMP}/ci-logs/${name}.log" 2>&1 || true
           done
-
-      # Dev leaves AIO running. Cleanup is best effort on the hosted runner:
-      # rootless Podman can fail to tear down its network namespace.
-      - name: Stop the dev AIO stack
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: npx nx run deploy:podman:down
 
       - name: Upload test results
         if: ${{ !cancelled() }}

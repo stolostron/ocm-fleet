@@ -227,14 +227,7 @@ test("the dev edge smoke runs the real dev flow on the checkout AIO image", () =
   assert.equal(
     run["continue-on-error"],
     undefined,
-    "the smoke itself must stay strict; only cleanup is best-effort",
-  );
-  const stop = smoke.steps.find((step) => step.run?.includes("podman:down"));
-  assert.ok(stop, "e2e.yml needs the teardown step that bounds the job");
-  assert.equal(
-    stop["continue-on-error"],
-    true,
-    "teardown is cleanup on an ephemeral hosted runner; a rootless netns flake must not fail the required smoke check",
+    "the required smoke step must stay strict",
   );
 });
 
