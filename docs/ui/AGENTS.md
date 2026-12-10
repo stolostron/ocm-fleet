@@ -136,12 +136,16 @@ npm workspaces are declared at the repo root. Run `npm install` from the repo ro
 npx nx run common:build    # shared types/helpers
 npx nx run plugins:build   # MF remote plugins
 npx nx run web:build       # SPA shell
-npx nx run web:dev         # rebuild SPA into repo-root web/ (serve via AIO + LOCAL_WEB)
-npx nx run web:dev:watch   # watch-rebuild only (skip initial build)
+npx nx run ocm-fleet:dev --projects web,plugins,@ocm-fleet/kind-plugin  # recommended: dev edge + HMR dev servers
+npx nx run web:dev                 # Rspack dev server for the shell with HMR
+npx nx run plugins:dev             # core plugin dev server with HMR
+npx nx run @ocm-fleet/kind-plugin:dev  # kind plugin dev server with HMR
 npx nx run web:lint                 # eslint
 npx nx run web:lint:css             # stylelint
 npx nx run common:test              # vitest
 ```
+
+See [Local UI development](local-development.md) for the edge flow, package selection, and troubleshooting.
 
 ## Diagrams
 

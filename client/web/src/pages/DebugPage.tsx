@@ -67,7 +67,6 @@ export const DebugPage = () => {
                       name: e.name,
                       key: e.key,
                       label: e.label,
-                      persona: e.persona,
                       hasManifest: !!e.pluginManifest,
                     }))}
                   />

@@ -160,26 +160,75 @@ test("the E2E merge gate fails for failed, cancelled, or skipped dependencies", 
   );
   assert.ok(gate, "branch protection needs a stable E2E check");
   assert.equal(gate.if, "${{ always() }}");
-  assert.deepEqual(gate.needs, ["aio-image", "e2e-playwright"]);
+  assert.deepEqual(gate.needs, [
+    "aio-image",
+    "e2e-playwright",
+    "dev-edge-smoke",
+  ]);
   const step = gate.steps.find((step) => step.run);
   assert.equal(step.shell, "bash", "the gate must work without a checkout");
   assert.deepEqual(step.env, {
     IMAGE_RESULT: "${{ needs.aio-image.result }}",
     TEST_RESULT: "${{ needs.e2e-playwright.result }}",
+    SMOKE_RESULT: "${{ needs.dev-edge-smoke.result }}",
   });
-  for (const image of ["success", "failure", "cancelled", "skipped"]) {
-    for (const suite of ["success", "failure", "cancelled", "skipped"]) {
-      const result = spawnSync("bash", ["-e", "-c", step.run], {
-        encoding: "utf8",
-        env: { ...process.env, IMAGE_RESULT: image, TEST_RESULT: suite },
-      });
-      assert.equal(
-        result.status === 0,
-        image === "success" && suite === "success",
-        `${image}/${suite}: ${result.stderr}`,
-      );
+  const results = ["success", "failure", "cancelled", "skipped"];
+  for (const image of results) {
+    for (const suite of results) {
+      for (const smoke of results) {
+        const result = spawnSync("bash", ["-e", "-c", step.run], {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            IMAGE_RESULT: image,
+            TEST_RESULT: suite,
+            SMOKE_RESULT: smoke,
+          },
+        });
+        assert.equal(
+          result.status === 0,
+          image === "success" && suite === "success" && smoke === "success",
+          `${image}/${suite}/${smoke}: ${result.stderr}`,
+        );
+      }
     }
   }
+});
+
+test("the dev edge smoke runs the real dev flow on the checkout AIO image", () => {
+  const smoke = workflow("e2e").jobs["dev-edge-smoke"];
+  assert.ok(smoke, "e2e.yml needs the dev-edge smoke job");
+  assert.deepEqual(smoke.needs, ["aio-image"]);
+  const setup = smoke.steps.find((step) => step.uses?.includes("setup-e2e"));
+  assert.equal(setup.with.role, "e2e", "the smoke reuses the AIO image loader");
+  const go = smoke.steps.find((step) => step.uses?.includes("setup-go"));
+  assert.equal(
+    go.with["go-version-file"],
+    "deploy/aio/go.mod",
+    "ocm-fleet:dev builds the Go dev-edge binary; setup-e2e installs no Go",
+  );
+  const envFile = smoke.steps.find(
+    (step) =>
+      step.run?.includes("-f .env") || step.name?.includes("compose .env"),
+  );
+  assert.ok(
+    envFile,
+    "the dev flow goes through Compose, which requires the repository .env",
+  );
+  const run = smoke.steps.find((step) =>
+    step.run?.includes("nx test:dev-edge"),
+  );
+  assert.equal(run.run, "npx nx test:dev-edge e2e-web");
+  assert.equal(
+    run.env?.OCM_FLEET_E2E_AIO_PREBUILT,
+    undefined,
+    "the smoke runs the dev flow directly, never the baked-AIO sandbox harness",
+  );
+  assert.equal(
+    run["continue-on-error"],
+    undefined,
+    "the required smoke step must stay strict",
+  );
 });
 
 test("published-image sanity runs nightly or on demand, outside PR validation", () => {

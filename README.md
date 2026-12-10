@@ -267,21 +267,31 @@ only; the Podman stack continues to serve its own API and console.
 
 ### UI development
 
-`web:dev` is **not** a standalone TLS origin — it rebuilds the SPA shell and
-MF plugins on change into the repo-root `web/` dir.
-
-#### Podman
-
-With the Podman AIO stack, run it in a second terminal alongside the stack:
+Local UI development serves the shell and selected plugin packages from Rspack
+dev servers with HMR, behind a local TLS edge that keeps the AIO origin
+(`https://ocm-fleet.localhost:8085`). The AIO container runs on the alternate
+port `8444` and keeps serving the API, identity provider, and unselected plugins. See
+[docs/ui/local-development.md](docs/ui/local-development.md) for routing,
+package selection, and troubleshooting.
 
 ```bash
-npx nx run deploy:podman:dev LOCAL_WEB=true   # terminal 1: stack serves UI from host web/
-npx nx run web:dev                 # terminal 2: full build, then watch-rebuild
-npx nx run web:dev:watch           # terminal 2 alt: watch only (skip initial build)
+# starts the AIO stack on host port 8444 if needed, then the dev edge and dev servers
+npx nx run ocm-fleet:dev --projects plugins
 ```
 
-Then open **https://ocm-fleet.localhost:8085** (redirects to `/app`)
-and accept the browser certificate warning. Dex is same-origin under `/idp`.
+If the stack is not running, the orchestrator starts it with the prebuilt image.
+The container is republished on `8444` because the dev edge owns `8085`; its
+internal port and all resource manager, Dex, and OIDC configuration are
+unchanged. An already-running stack on `8085` is reported, never stopped
+automatically.
+
+The stack starts with `LOCAL_WEB=true`: repo-root `web/` supplies the
+container's WebDir. The orchestrator extracts the baked assets and publishes a
+registry pointing selected plugins at their dev servers. The `web` dev server
+starts automatically.
+
+Open **https://ocm-fleet.localhost:8085** (redirects to `/app`) and accept the
+browser certificate warning. Dex is same-origin under `/idp`.
 
 #### Component tests
 
@@ -337,7 +347,8 @@ npx nx run proto:generate   # regenerate protobuf and gRPC stubs
 The Podman harness (`deploy:podman:*` Nx targets) runs the all-in-one image via
 compose and is documented in [deploy/podman/README.md](deploy/podman/README.md).
 Copy `.env.template` to `.env` first. Commands are also available through Nx;
-env vars (`LOCAL_WEB`, `DEV`, `BUILD`, `NX_CACHE`) pass through to deployment scripts.
+env vars (`LOCAL_WEB`, `DEV`, `BUILD`, `NX_CACHE`, `OCM_RM_SERVER_HTTP_PORT`)
+pass through to deployment scripts.
 
 Open https://ocm-fleet.localhost:8085 after `deploy:podman:up` / `deploy:podman:dev`. If a
 persisted volume still has the old `https://127.0.0.1:5556/dex` issuer, run
@@ -345,7 +356,7 @@ persisted volume still has the old `https://127.0.0.1:5556/dex` issuer, run
 
 ```bash
 npx nx run deploy:podman:dev                                    # build AIO from source, start stack
-npx nx run deploy:podman:dev LOCAL_WEB=true                     # + serve UI from host web/ (watch mode)
+npx nx run deploy:podman:dev LOCAL_WEB=true                     # mount repo-root web/ over baked UI
 npx nx run deploy:podman:up                                     # start stack (prebuilt image)
 npx nx run deploy:podman:down                                   # stop stack
 npx nx run deploy:podman:clean                                  # stop + remove volumes

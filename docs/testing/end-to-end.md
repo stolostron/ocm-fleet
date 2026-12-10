@@ -389,9 +389,10 @@ Unit/component CI (`.github/workflows/test.yml`) runs
 run these suites.
 
 ```
-aio-image          # role: cache — build or restore this-checkout AIO tar
- └── e2e-playwright # role: e2e — UI and CLI matrix, one runner each
-      └── E2E      # required result for the image and both suites
+aio-image           # role: cache — build or restore this-checkout AIO tar
+ ├── e2e-playwright # role: e2e — UI and CLI matrix, one runner each
+ └── dev-edge-smoke # role: e2e — HTTP/2 and remote Fast Refresh in Chromium
+E2E                 # required result for the image and all three suites
 
 e2e-published      # role: published — pull quay:latest, UI sanity only
 ```
@@ -405,14 +406,15 @@ e2e-published      # role: published — pull quay:latest, UI sanity only
 first scheduled republish, and through `workflow_dispatch`. Its result is about
 Quay `:latest`. Fix or republish that image when it fails.
 
-The Playwright matrix entries restore the same tree-keyed tar and run in
-parallel. They do not share a running container.
+The Playwright matrix entries and dev-edge smoke job restore the same
+tree-keyed tar and run in parallel. Each job owns its own container.
 
 `setup-e2e` is the only place that should install Node or Playwright,
 load or pull the image, start user `podman.socket`, ensure the `kind`
 network, and configure the inotify and keyring quotas for rootless Kind.
-The `cache` role never starts OCM Fleet. The `e2e` role never
-rebuilds the image because every test job sets `OCM_FLEET_E2E_AIO_PREBUILT=1`.
+The `cache` role never starts OCM Fleet. For the `e2e` role, the UI and CLI
+jobs use `OCM_FLEET_E2E_AIO_PREBUILT=1` and the smoke job starts the loaded
+image through `ocm-fleet:dev`.
 The `published` role never restores the checkout tar; it pulls the published
 tag. The test job sets `OCM_FLEET_E2E_AIO_PULL=1` and runs Playwright
 `chromium-sanity` only (not the full UI project). Both e2e jobs set
@@ -422,8 +424,9 @@ published image.
 
 The shared runner starts unique UI and CLI sandboxes and uploads Playwright
 artifacts through their jobs. Do not add `podman run`, log dump, or
-`podman rm` workflow steps: a second AIO fights over ports and the `kind`
-network alias, and prefix-wide Kind cleanup can delete the other job's nodes.
+`podman rm` steps to the standard E2E matrix: a second AIO fights over ports
+and the `kind` network alias. The separate dev-edge smoke job owns its Compose
+stack and takes it down after the test.
 
 The image cache is a **multi-image** archive. Saving without that makes the
 AIO tag an alias of the server image; `setup-e2e` refuses to load that tar.

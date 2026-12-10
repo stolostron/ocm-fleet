@@ -44,6 +44,14 @@
       "outputs": ["{projectRoot}/dist"],
       "dependsOn": ["common:build"]
     },
+    "dev": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node tools/dev-target.mjs plugins",
+        "forwardAllArgs": false
+      },
+      "cache": false
+    },
     "test:ct": {
       "executor": "nx:run-commands",
       "options": {

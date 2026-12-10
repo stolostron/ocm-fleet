@@ -35,6 +35,20 @@
         "{workspaceRoot}/bin/kind-loopback-forward"
       ]
     },
+    "build:dev-edge": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": ["go build -o ../../bin/dev-edge ./cmd/dev-edge"],
+        "parallel": false,
+        "cwd": "deploy/aio"
+      },
+      "inputs": [
+        "{projectRoot}/**/*.go",
+        "{projectRoot}/go.mod",
+        "{projectRoot}/go.sum"
+      ],
+      "outputs": ["{workspaceRoot}/bin/dev-edge"]
+    },
     "test": {
       "executor": "nx:run-commands",
       "options": {

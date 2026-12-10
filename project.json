@@ -454,6 +454,18 @@
       },
       "cache": false
     },
+    "dev": {
+      "metadata": {
+        "description": "Run the AIO stack behind the TLS dev edge with Rspack dev servers for selected UI packages."
+      },
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node tools/dev-edge.mjs",
+        "forwardAllArgs": true
+      },
+      "dependsOn": ["common:build"],
+      "cache": false
+    },
     "image:build": {
       "executor": "nx:run-commands",
       "options": {
