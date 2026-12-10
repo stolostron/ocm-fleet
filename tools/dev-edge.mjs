@@ -1,5 +1,6 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -7,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import http from "node:http";
@@ -205,14 +207,34 @@ function composeImage() {
   return (process.env.OCM_FLEET_IMAGE ?? env.OCM_FLEET_IMAGE) || defaultImage;
 }
 
+function runningAioImage() {
+  const container = composeContainerName();
+  if (!container) return null;
+  try {
+    const image = execFileSync(
+      "podman",
+      ["inspect", "-f", "{{.Image}}", container],
+      { encoding: "utf8" },
+    ).trim();
+    return image || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Populates web/ with the console and plugin assets baked into the AIO
  * image, so container-served routes behave exactly like a normal AIO while
  * the edge redirects selected package prefixes to the dev servers. The
  * registry is published separately, in place, for the running container.
+ * Runs after the stack is up and prefers the image the running container
+ * was created from: with BUILD=true or DEV=true the compose target rebuilds
+ * the image, and extracting the configured tag first would seed web/ with
+ * the previous image's assets. Falls back to the configured image when no
+ * container is running (e.g. an offline --edge-only run).
  */
 function ensureBakedAssets() {
-  const image = composeImage();
+  const image = runningAioImage() ?? composeImage();
   if (spawnSync("podman", ["image", "exists", image]).status !== 0) {
     execFileSync("podman", ["pull", image], { stdio: "inherit" });
   }
@@ -296,6 +318,12 @@ function syncWebAssets(source, destination) {
 
 function prepareWebDir() {
   mkdirSync(webDir, { recursive: true });
+  // The container's AIO proxy reads the bind mount as an unprivileged user.
+  // Runs that extracted assets before --no-perms may have left the mount
+  // with the private staging mode (0700); keep the public traversal bits
+  // without touching the owner bits or the directory inode.
+  const mode = statSync(webDir).mode & 0o777;
+  if ((mode & 0o055) !== 0o055) chmodSync(webDir, mode | 0o055);
   if (!existsSync(webRegistryFile)) {
     writeFileSync(webRegistryFile, placeholderRegistry, { flag: "wx" });
   }
@@ -304,6 +332,24 @@ function prepareWebDir() {
 function publishWebRegistry() {
   mkdirSync(webDir, { recursive: true });
   writeFileSync(webRegistryFile, readFileSync(registryFile, "utf8"));
+}
+
+/**
+ * Edge-only runs never generate a dev registry and extraction skips the
+ * bundled plugin-registry.json, so a fresh checkout would otherwise serve
+ * the empty placeholder from /api/ui/config. Seed the container registry
+ * from the cached baked registry once the assets are in place. A registry
+ * published by an earlier run is left untouched and in place: the bind
+ * mount follows the file by inode, and edge-only sessions reuse it.
+ */
+function seedBakedRegistry() {
+  if (!existsSync(bakedRegistryFile)) return;
+  const existing = existsSync(webRegistryFile)
+    ? readFileSync(webRegistryFile, "utf8")
+    : null;
+  if (existing !== null && existing !== placeholderRegistry) return;
+  writeFileSync(webRegistryFile, readFileSync(bakedRegistryFile, "utf8"));
+  console.log(`Seeded ${webRegistryFile} from the baked image registry`);
 }
 
 async function ensureAio(edgeOnly) {
@@ -681,7 +727,10 @@ async function main() {
 
   // The container serves the console from web/ for every package the edge
   // does not redirect to a dev server; the registry is published in place.
-  ensureBakedAssets();
+  // Prepare the mount directory before the stack starts so the bind lands
+  // on a host-owned directory, then extract the assets from the image the
+  // running container actually uses and seed the registry for the runs
+  // that never generate one.
   prepareWebDir();
   const aioReady = await ensureAio(options.edgeOnly);
   if (!aioReady) {
@@ -691,6 +740,9 @@ async function main() {
         "API, identity, and fallback asset requests will fail until the stack is up.\n",
     );
   }
+
+  ensureBakedAssets();
+  seedBakedRegistry();
 
   if (!ensurePki(options.refreshPki, aioReady ? 1 : exitCodes.noUpstream))
     return;

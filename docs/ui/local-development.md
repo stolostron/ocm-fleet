@@ -63,7 +63,7 @@ The shell dev server also reads the dev plugin registry written to `.nx/dev/plug
 
 The dev stack runs with `LOCAL_WEB=true`, which bind-mounts repo-root `web/` over the container's `/srv/web` WebDir. On first run (or when the AIO image changes) the orchestrator extracts the console and plugin assets baked into the AIO image into `web/`, so the container serves an identical copy of the packaged console for everything the edge does not redirect. The generated registry — dev manifests for selected packages, baked manifests for the rest — is then published into `web/plugin-registry.json` in place: the resource manager reads it per request, so `/api/ui/config` and plugin navigation track the selection without restarting the container.
 
-If the stack is already running, refreshed assets can take one container restart to appear (bind-mount caching of replaced files); the registry itself is updated in place, so it always tracks the run.
+Running `ocm-fleet:web:merge` replaces the extracted assets with a local build. The next dev run restores the assets baked into the running AIO image. If the stack is already running, refreshed assets can take one container restart to appear (bind-mount caching of replaced files); the registry itself is updated in place.
 
 ## Selecting packages
 
@@ -80,7 +80,7 @@ npx nx run ocm-fleet:dev --edge-only
 npx nx run plugins:dev
 ```
 
-Edge-only mode reuses the existing plugin registry. Standalone targets publish routes without regenerating it.
+Edge-only mode reuses the existing plugin registry or seeds it from AIO on a fresh checkout. Standalone targets publish routes without regenerating the registry.
 
 Each per-project `dev` target writes its claims on startup and removes them on exit. It builds `@ocm-fleet/common` first only when its dist output is missing — rebuilding unconditionally would churn that output under the file watchers of already-running sibling dev servers and invalidate their compilations. The root dev flow always builds common before starting any dev server; when editing `sdk/common` sources, restart the root dev flow (or run `npx nx run common:build`). The AIO stack is still started automatically when needed; if it remains unreachable after that attempt, edge-only mode warns and continues only when cached TLS material exists, because the edge cannot serve TLS without it.
 

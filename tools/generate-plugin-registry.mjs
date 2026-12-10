@@ -2,6 +2,8 @@ import { readdirSync, readFileSync, writeFileSync, mkdirSync } from "fs";
 import { resolve, dirname, relative, sep } from "path";
 import { fileURLToPath } from "url";
 
+import { DEV_PROJECTS } from "./dev-projects.mjs";
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const distDirs = [
   resolve(root, "extensions/core/client/dist"),
@@ -9,6 +11,33 @@ const distDirs = [
 ];
 
 const APP_BASENAME = "/app";
+
+// The dev topology maps each harvested server to the package that claims
+// its plugin prefixes; ownership lives in dev-projects.mjs, not here.
+const SERVER_PROJECTS = {
+  "--core": DEV_PROJECTS.plugins,
+  "--kind": DEV_PROJECTS["@ocm-fleet/kind-plugin"],
+};
+
+/**
+ * Removes baked entries owned by packages running on a selected dev server,
+ * before the live manifests are merged. Left alone, a baked entry for a
+ * plugin the checkout no longer emits would advertise assets the edge
+ * routes to a dev server that never serves them. Baked entries of
+ * unselected packages are preserved.
+ */
+function cullBakedEntries(registry, projects) {
+  const prefixes = projects.flatMap((project) => project.prefixes);
+  for (const [pluginName, entry] of Object.entries(registry.plugins ?? {})) {
+    if (
+      prefixes.includes(`/app/plugins/${entry.key}/`) ||
+      (typeof entry.manifestPath === "string" &&
+        prefixes.some((prefix) => entry.manifestPath.startsWith(prefix)))
+    ) {
+      delete registry.plugins[pluginName];
+    }
+  }
+}
 
 function prefixPluginManifest(manifest) {
   const out = { ...manifest };
@@ -162,9 +191,11 @@ async function fetchManifestHrefs(serverBase) {
  * FleetPlugin).
  */
 async function runDev(args) {
-  const servers = [flagValue(args, "--core"), flagValue(args, "--kind")].filter(
-    (base) => base !== undefined,
+  const flags = Object.keys(SERVER_PROJECTS).filter(
+    (flag) => flagValue(args, flag) !== undefined,
   );
+  const servers = flags.map((flag) => flagValue(args, flag));
+  const selectedProjects = flags.map((flag) => SERVER_PROJECTS[flag]);
   const outPath = flagValue(args, "--out");
   const bakedRegistry = flagValue(args, "--baked");
 
@@ -182,6 +213,7 @@ async function runDev(args) {
   const registry = bakedRegistry
     ? JSON.parse(readFileSync(bakedRegistry, "utf8"))
     : { assetsHost: "/app", plugins: {} };
+  cullBakedEntries(registry, selectedProjects);
   const failures = [];
 
   const manifestsByServer = await Promise.all(
