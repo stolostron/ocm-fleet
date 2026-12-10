@@ -211,6 +211,10 @@ func (e *Edge) ListenAndServe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// ServeTLS closes the listener only through Serve; when it fails
+	// before serving starts, for example on an unreadable certificate
+	// pair, the listener is closed here instead.
+	defer ln.Close()
 	srvCtx, stop := context.WithCancel(ctx)
 	var loops sync.WaitGroup
 	// Loops are cancelled before they are joined: an immediately failed

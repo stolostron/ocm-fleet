@@ -635,8 +635,16 @@ func TestEdge_ListenAndServe_TLSH2AndGracefulShutdown(t *testing.T) {
 }
 
 func TestEdge_ListenAndServeMissingCertReturns(t *testing.T) {
+	// A fixed address lets the test observe whether the listener stays
+	// bound after ListenAndServe returns.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
 	e, err := New(Config{
-		ListenAddr:   "127.0.0.1:0",
+		ListenAddr:   addr,
 		CertFile:     filepath.Join(t.TempDir(), "missing.crt"),
 		KeyFile:      "missing.key",
 		PublicOrigin: testOrigin,
@@ -658,6 +666,14 @@ func TestEdge_ListenAndServeMissingCertReturns(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("ListenAndServe did not return after ServeTLS failed")
 	}
+	// ServeTLS cannot close the listener when the certificate pair fails
+	// to load, so ListenAndServe has to close it itself: the address
+	// must be bindable again once it has returned.
+	ln, err = net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("listener stayed bound after failed ServeTLS: %v", err)
+	}
+	_ = ln.Close()
 }
 
 func TestEdge_HTTPSUpstreamVerification(t *testing.T) {

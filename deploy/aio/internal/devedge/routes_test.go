@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -302,7 +303,12 @@ func TestEdge_HealthProbeStaleAfterClaimReadd(t *testing.T) {
 		aio := recordingServer(t, "aio")
 		entered := make(chan struct{}, 1)
 		release := make(chan struct{})
+		// An abort while the probe is parked in dev-old must still
+		// release it before cleanup closes that server, whose Close
+		// waits for the parked request to complete.
+		releaseOnce := sync.OnceFunc(func() { close(release) })
 		devOld := blockingUpstream(t, "dev-old", entered, release)
+		t.Cleanup(releaseOnce)
 		dir := t.TempDir()
 		e := newTestEdge(t, aio.URL, dir)
 		writeClaimFile(t, dir, "app.json", "/app/", devOld.URL)
@@ -331,7 +337,7 @@ func TestEdge_HealthProbeStaleAfterClaimReadd(t *testing.T) {
 			t.Fatal("removal and re-addition must produce a distinct claim revision")
 		}
 
-		close(release)
+		releaseOnce()
 		<-probeDone
 		if e.active["/app/"] {
 			t.Fatal("stale probe success activated the re-added claim")
