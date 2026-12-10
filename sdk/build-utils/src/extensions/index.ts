@@ -14,7 +14,7 @@ export {
   createClusterDetailTab,
   validateClusterDetailTabProperties,
 } from "./clusterDetailTab";
-export type { FleetPluginOptions } from "./FleetPlugin";
+export type { FleetPluginMetadata, FleetPluginOptions } from "./FleetPlugin";
 export { FleetPlugin } from "./FleetPlugin";
 export type {
   SearchResultRendererExtras,

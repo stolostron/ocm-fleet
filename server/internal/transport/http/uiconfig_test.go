@@ -449,7 +449,6 @@ func TestHandleConfig_IncludesPluginFields(t *testing.T) {
 				"name": "core-plugin",
 				"key": "core",
 				"label": "Core",
-				"persona": "ops",
 				"manifestPath": "/plugins/core/plugin-manifest.json",
 				"pluginManifest": {
 					"name": "core-plugin",

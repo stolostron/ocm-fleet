@@ -92,19 +92,29 @@ Commands for this Podman stack use Nx `deploy:podman:*` targets.
 starts it. After changing Go or UI sources that are baked into the image, run
 `npx nx run deploy:podman:rebuild`.
 
-### Local Web Watch Mode
+### Local UI Development
 
-For faster frontend iteration, bind-mount host `web/` over the baked UI:
+Local UI development uses the dev edge described in
+[docs/ui/local-development.md](../../docs/ui/local-development.md). One command
+starts everything, including this stack on host port `8444` when it is not
+already running:
 
 ```bash
-# Terminal 1 — start the stack with local web assets
-npx nx run deploy:podman:dev LOCAL_WEB=true
-
-# Terminal 2 — watch & rebuild merged UI assets into monorepo-root web/
-npx nx run web:dev
+npx nx run ocm-fleet:dev --projects plugins
 ```
 
-Open https://ocm-fleet.localhost:8085 and refresh after rebuilds.
+The edge owns the public origin port `8085`, so the container is republished to
+`8444`; its internal port and configuration do not change. The dev flow starts
+the stack with `LOCAL_WEB=true`, so repo-root `web/` becomes the container
+WebDir and the orchestrator publishes the dev plugin registry into it. An
+already-running stack on `8085` is reported, never stopped automatically. To run
+this stack manually on the alternate port for dev, set
+`OCM_RM_SERVER_HTTP_PORT=8444` and `LOCAL_WEB=true`, for example
+`OCM_RM_SERVER_HTTP_PORT=8444 LOCAL_WEB=true npx nx run deploy:podman:up`.
+
+The dev flow copies baked assets and generates a registry in `web/`. The local
+`web` dev server always serves the shell, and the container serves unselected
+plugins from that mount.
 
 ## Configuration
 

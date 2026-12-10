@@ -275,6 +275,7 @@ the AIO log-level wrapper, which `exec`s `/init` so s6 remains PID 1.
 | `cmd/aio-init`              | Init helper: Dex-on/off branch, PKI, Dex config, serve argv, hosts alias, public.env                            |
 | `cmd/aio-proxy`             | TLS edge: terminates the gateway cert and reverse-proxies Dex and the resource manager server                   |
 | `cmd/kind-loopback-forward` | TCP proxy copied onto kind control-planes for the public origin                                                 |
+| `cmd/dev-edge`              | TLS dev edge routing selected prefixes to host dev servers, everything else to the AIO upstream                 |
 | `internal/aioinit`          | Packaging helpers (same package, separate files: `endpoints`, `pki`, `dexconfig`, `serveargv`, `kind`, `hosts`) |
 | `internal/aioproxy`         | Reverse-proxy implementation used by `aio-proxy`                                                                |
 | `internal/loopbackforward`  | Proxy implementation used by `kind-loopback-forward`                                                            |
