@@ -2,8 +2,6 @@ import { readdirSync, readFileSync, writeFileSync, mkdirSync } from "fs";
 import { resolve, dirname, relative, sep } from "path";
 import { fileURLToPath } from "url";
 
-import { DEV_PROJECTS } from "./dev-projects.mjs";
-
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const distDirs = [
   resolve(root, "extensions/core/client/dist"),
@@ -11,13 +9,6 @@ const distDirs = [
 ];
 
 const APP_BASENAME = "/app";
-
-// The dev topology maps each harvested server to the package that claims
-// its plugin prefixes; ownership lives in dev-projects.mjs, not here.
-const SERVER_PROJECTS = {
-  "--core": DEV_PROJECTS.plugins,
-  "--kind": DEV_PROJECTS["@ocm-fleet/kind-plugin"],
-};
 
 /**
  * Removes baked entries owned by packages running on a selected dev server,
@@ -191,11 +182,17 @@ async function fetchManifestHrefs(serverBase) {
  * FleetPlugin).
  */
 async function runDev(args) {
-  const flags = Object.keys(SERVER_PROJECTS).filter(
+  // The production image builds the packaged registry without dev tooling.
+  const { DEV_PROJECTS } = await import("./dev-projects.mjs");
+  const serverProjects = {
+    "--core": DEV_PROJECTS.plugins,
+    "--kind": DEV_PROJECTS["@ocm-fleet/kind-plugin"],
+  };
+  const flags = Object.keys(serverProjects).filter(
     (flag) => flagValue(args, flag) !== undefined,
   );
   const servers = flags.map((flag) => flagValue(args, flag));
-  const selectedProjects = flags.map((flag) => SERVER_PROJECTS[flag]);
+  const selectedProjects = flags.map((flag) => serverProjects[flag]);
   const outPath = flagValue(args, "--out");
   const bakedRegistry = flagValue(args, "--baked");
 
