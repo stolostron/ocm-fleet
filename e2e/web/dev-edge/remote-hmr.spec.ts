@@ -32,22 +32,20 @@ const checklistSource = path.join(
 const sourceTitle = "<SplitItem isFilled>Getting started</SplitItem>";
 const hotTitleText = "Getting started (dev-edge smoke)";
 
-// The edge starts once every dev server port answers, but a cold Web/Rspack
-// compile can still be in flight (and probes activating the /app/ route can
-// be pending): during that window /app/ falls through to the AIO upstream,
-// which serves the LOCAL_WEB bind (no baked console) and answers with a bare
-// Go 404 page. A single navigation that lands there is stuck forever — poll
-// until the edge serves the dev console document itself.
-async function gotoConsoleDocument(page: Page): Promise<boolean> {
+// Until the shell claim is active, AIO may return the packaged console with
+// status 200. Wait for Rspack's no-store response before loading the page.
+async function devConsoleIsReady(page: Page): Promise<boolean> {
   try {
-    const response = await page.goto("/app/", {
-      waitUntil: "domcontentloaded",
-      timeout: 30_000,
-    });
-    return response !== null && response.status() === 200;
+    const response = await page.request.get("/app/", { timeout: 30_000 });
+    try {
+      return (
+        response.ok() && response.headers()["cache-control"] === "no-store"
+      );
+    } finally {
+      await response.dispose();
+    }
   } catch {
-    // Compilation can hold requests for minutes on a cold runner; the next
-    // poll attempt retries the navigation until it resolves.
+    // Cold compilation can hold the request until the next poll attempt.
     return false;
   }
 }
@@ -55,7 +53,10 @@ async function gotoConsoleDocument(page: Page): Promise<boolean> {
 test("remote HMR updates the overview checklist without reloading the document", async ({
   page,
 }) => {
-  test.setTimeout(420_000);
+  // Leave room for the console poll, login, Overview and refresh checks,
+  // plus navigation and asset requests.
+  test.setTimeout(600_000);
+  page.setDefaultTimeout(60_000);
 
   const pluginAssetFailures: string[] = [];
   page.on("response", (response) => {
@@ -66,13 +67,18 @@ test("remote HMR updates the overview checklist without reloading the document",
   });
 
   await expect
-    .poll(() => gotoConsoleDocument(page), {
-      timeout: 300_000,
+    .poll(() => devConsoleIsReady(page), {
+      timeout: 120_000,
       message:
         "the dev edge never served the console document at /app/ — check [ocm-fleet:dev] output for dev server compile failures or an inactive /app/ route",
     })
     .toBe(true);
 
+  await expect(
+    await page.request.get("/api/ui/config", { timeout: 30_000 }),
+    "AIO must serve UI config before the browser starts Dex login",
+  ).toBeOK();
+  await page.goto("/app/", { waitUntil: "domcontentloaded", timeout: 30_000 });
   await fillDexLogin(page, OPERATOR);
   await expect(
     page.getByRole("button", { name: OPERATOR.usernameLabel }),

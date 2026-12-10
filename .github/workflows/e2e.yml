@@ -174,6 +174,7 @@ jobs:
       - name: Run dev edge smoke
         env:
           NX_DAEMON: "false"
+          CI_STREAM_OUTPUT: "true"
         run: npx nx test:dev-edge e2e-web
 
       - name: Collect dev stack logs

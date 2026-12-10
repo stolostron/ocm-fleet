@@ -264,6 +264,7 @@ function ensureBakedAssets() {
 }
 
 function syncWebAssets(source, destination) {
+  mkdirSync(destination, { recursive: true });
   // Prefer rsync; fall back to a plain copy pass when it is unavailable.
   const hasRsync =
     spawnSync("rsync", ["--version"], { stdio: "ignore" }).status === 0;
@@ -272,6 +273,9 @@ function syncWebAssets(source, destination) {
       "rsync",
       [
         "--archive",
+        // The staging directory is private (0700); the AIO process needs
+        // to traverse the existing bind mount as a different user.
+        "--no-perms",
         "--exclude",
         "plugin-registry.json",
         `${source}/`,
@@ -281,7 +285,6 @@ function syncWebAssets(source, destination) {
     );
     return;
   }
-  mkdirSync(destination, { recursive: true });
   for (const entry of readdirSync(source, { withFileTypes: true })) {
     if (entry.name === "plugin-registry.json") continue;
     cpSync(join(source, entry.name), join(destination, entry.name), {
