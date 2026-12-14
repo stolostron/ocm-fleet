@@ -20,6 +20,7 @@ const pluginDistDirs = [
 const guiDist = resolve(root, "client/web/dist");
 const incremental = process.argv.includes("--incremental");
 const lockDir = resolve(root, ".nx/merge-web.lock");
+const webAssetsImageId = resolve(root, ".nx/dev-web-assets-image-id");
 
 function acquireLock() {
   mkdirSync(resolve(root, ".nx"), { recursive: true });
@@ -51,6 +52,13 @@ if (!existsSync(resolve(guiDist, "shell"))) {
     `GUI shell is missing at ${resolve(guiDist, "shell")}; keeping existing web/ assets`,
   );
 }
+
+// web/ stops being the baked AIO copy once this merge overwrites it with
+// local build output. Drop the dev-edge asset cache marker before any
+// write — full or incremental — so the next dev run re-extracts the baked
+// assets instead of publishing a registry that references files this
+// merge replaced.
+rmSync(webAssetsImageId, { force: true });
 
 mkdirSync(webDir, { recursive: true });
 if (!incremental) {

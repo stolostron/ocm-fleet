@@ -22,6 +22,15 @@
       },
       "cache": false
     },
+    "test:dev-edge": {
+      "executor": "nx:run-commands",
+      "parallelism": false,
+      "options": {
+        "command": "npx playwright test -c playwright.dev-edge.config.mts",
+        "cwd": "e2e/web"
+      },
+      "cache": false
+    },
     "lint": {
       "executor": "nx:run-commands",
       "options": {

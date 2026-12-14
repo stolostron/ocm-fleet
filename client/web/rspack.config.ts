@@ -17,6 +17,7 @@ import * as buildUtils from "@ocm-fleet/build-utils";
 import { APP_BASENAME } from "./src/appBase";
 
 const {
+  createDevConfig,
   createPfModuleReplacementPlugin,
   createPfTransformImport,
   getDynamicModules,
@@ -27,19 +28,40 @@ const uiRoot = path.resolve(configDir, "..");
 const pfSharedModules = getDynamicModules(configDir, uiRoot);
 const pfTransformImport = createPfTransformImport();
 
+const devMode = process.env.FLEET_DEV === "1";
+const dev = devMode
+  ? createDevConfig({
+      publicPath: `${APP_BASENAME}/`,
+      wsPath: `${APP_BASENAME}/__hmr`,
+      defaultPort: 9300,
+      serveRegistry: true,
+      spaFallback: true,
+    })
+  : undefined;
+
 const config: Configuration = {
   cache: {
     type: "persistent",
     buildDependencies: [fileURLToPath(import.meta.url)],
   },
-  entry: "./src/index.ts",
+  entry: devMode ? "./src/dev.ts" : "./src/index.ts",
   output: {
     publicPath: `${APP_BASENAME}/`,
     path: path.resolve(configDir, "dist"),
-    chunkFilename: "shell/[name].js",
+    filename: devMode ? "[name].js" : "[name].[contenthash].js",
+    chunkFilename: devMode
+      ? "shell/[name].js"
+      : "shell/[name].[contenthash].js",
     clean: true,
   },
   mode: process.env.NODE_ENV === "development" ? "development" : "production",
+  ...(devMode
+    ? {
+        devtool: dev?.devtool,
+        devServer: dev?.devServer,
+        lazyCompilation: dev?.lazyCompilation,
+      }
+    : {}),
   stats: {
     preset: "normal",
     colors: true,
@@ -60,24 +82,30 @@ const config: Configuration = {
           jsc: {
             parser: { syntax: "typescript", tsx: true },
             // TODO: enable reactCompiler: true when rspack >= 2.1.0
-            transform: { react: { runtime: "automatic" } },
+            transform: {
+              react: { runtime: "automatic", refresh: devMode },
+            },
           },
           transformImport: pfTransformImport,
         },
         type: "javascript/auto",
       },
-      {
-        test: /\.css$/,
-        use: [rspack.CssExtractRspackPlugin.loader, "css-loader"],
-      },
-      {
-        test: /\.s[ac]ss$/,
-        use: [
-          rspack.CssExtractRspackPlugin.loader,
-          "css-loader",
-          "sass-loader",
-        ],
-      },
+      ...(devMode
+        ? (dev?.cssRules ?? [])
+        : [
+            {
+              test: /\.css$/,
+              use: [rspack.CssExtractRspackPlugin.loader, "css-loader"],
+            },
+            {
+              test: /\.s[ac]ss$/,
+              use: [
+                rspack.CssExtractRspackPlugin.loader,
+                "css-loader",
+                "sass-loader",
+              ],
+            },
+          ]),
       {
         test: /\.(png|jpe?g|gif|svg|ico)$/,
         type: "asset/resource",
@@ -103,7 +131,13 @@ const config: Configuration = {
         ...pfSharedModules,
       },
     }),
-    new rspack.CssExtractRspackPlugin({ chunkFilename: "shell/[name].css" }),
+    ...(devMode
+      ? []
+      : [
+          new rspack.CssExtractRspackPlugin({
+            chunkFilename: "shell/[name].css",
+          }),
+        ]),
     new rspack.HtmlRspackPlugin({
       template: "./src/index.html",
       favicon: "./src/assets/masthead.ico",
@@ -117,6 +151,7 @@ const config: Configuration = {
       "process.env.DRAGGABLE_DEBUG": "false",
     }),
     createPfModuleReplacementPlugin(uiRoot),
+    ...(devMode ? (dev?.plugins ?? []) : []),
   ],
 };
 

@@ -55,7 +55,6 @@ type pluginEntry struct {
 	Name           string         `json:"name"`
 	Key            string         `json:"key"`
 	Label          string         `json:"label"`
-	Persona        string         `json:"persona"`
 	ManifestPath   string         `json:"manifestPath"`
 	PluginManifest pluginManifest `json:"pluginManifest"`
 }

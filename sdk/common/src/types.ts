@@ -8,7 +8,6 @@ export interface PluginEntry {
   name: string;
   key: string;
   label: string;
-  persona: "ops" | "dev";
 }
 
 export interface PluginRegistry {

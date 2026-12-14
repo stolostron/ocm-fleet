@@ -2,13 +2,12 @@ import { getExtensionStore } from "@ocm-fleet/common";
 import { ScalprumProvider } from "@scalprum/react-core";
 import { PropsWithChildren, useMemo, useRef } from "react";
 
-import { APP_BASENAME } from "../../appBase";
 import { useAppConfig } from "../../contexts/AppConfigContext";
 import PluginLoader from "./PluginLoader";
 import { scopeListenersRef, scopeRef } from "./ScopeBridge";
 
 const ScalprumShell = ({ children }: PropsWithChildren) => {
-  const { scalprumConfig, assetsHost, pluginPages, navLayout } = useAppConfig();
+  const { scalprumConfig, pluginPages, navLayout } = useAppConfig();
 
   const pluginPagesRef = useRef(pluginPages);
   pluginPagesRef.current = pluginPages;
@@ -73,38 +72,7 @@ const ScalprumShell = ({ children }: PropsWithChildren) => {
   );
 
   return (
-    <ScalprumProvider
-      config={scalprumConfig}
-      api={api}
-      pluginSDKOptions={{
-        pluginLoaderOptions: {
-          transformPluginManifest: (manifest) => {
-            const newManifest = { ...manifest };
-            if (
-              manifest.name === "routing-plugin" &&
-              "loadScripts" in newManifest &&
-              Array.isArray(newManifest.loadScripts)
-            ) {
-              newManifest.loadScripts = newManifest.loadScripts.map(
-                (script: string) => {
-                  if (script.startsWith("http")) {
-                    return script;
-                  }
-                  const host = assetsHost || APP_BASENAME;
-                  if (script.startsWith("/")) {
-                    return script === host || script.startsWith(host + "/")
-                      ? script
-                      : `${host}${script}`;
-                  }
-                  return `${host.replace(/\/$/, "")}/${script}`;
-                },
-              );
-            }
-            return newManifest;
-          },
-        },
-      }}
-    >
+    <ScalprumProvider config={scalprumConfig} api={api}>
       <PluginLoader>{children}</PluginLoader>
     </ScalprumProvider>
   );

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
-function runStep(t, source, prepare = () => {}) {
+function runStep(t, source, { prepare = () => {}, stream = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ci-output-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const script = join(root, "step.sh");
@@ -29,6 +29,7 @@ function runStep(t, source, prepare = () => {}) {
       RUNNER_TEMP: root,
       GITHUB_STEP_SUMMARY: summary,
       GITHUB_OUTPUT: output,
+      CI_STREAM_OUTPUT: String(stream),
     },
   });
   return { ...result, root, summary, output };
@@ -63,6 +64,25 @@ test("shell failures stop immediately, including failed pipelines", (t) => {
   const result = runStep(t, "false | cat\necho should-not-run");
   assert.equal(result.status, 1);
   assert.doesNotMatch(result.stdout, /should-not-run/);
+});
+
+test("streamed steps log progress once, preserve failures, and suppress workflow commands", (t) => {
+  const result = runStep(
+    t,
+    'echo "$NX_DEFAULT_OUTPUT_STYLE"; echo "::warning::progress"; exit 23',
+    { stream: true },
+  );
+  assert.equal(result.status, 23);
+  assert.match(
+    result.stdout,
+    /::stop-commands::([^\n]+)\nstream-without-prefixes\n::warning::progress\n\n::\1::\n::error::Command failed \(exit 23\)/,
+  );
+  assert.equal(result.stdout.match(/::warning::progress/g).length, 1);
+  const [log] = readdirSync(join(result.root, "ci-logs"));
+  assert.equal(
+    readFileSync(join(result.root, "ci-logs", log), "utf8"),
+    "stream-without-prefixes\n::warning::progress\n",
+  );
 });
 
 test("large failure output is complete and workflow commands are treated as log text", (t) => {
@@ -116,39 +136,41 @@ test("nested Nx failures include diagnostics without successful dependency outpu
   const result = runStep(
     t,
     'cd "$RUNNER_TEMP"\nnode node_modules/nx/dist/bin/nx.js run-many --targets=outer --projects=fixture',
-    (root) => {
-      symlinkSync(resolve("node_modules"), join(root, "node_modules"), "dir");
-      writeFileSync(join(root, "nx.json"), '{"plugins": []}');
-      writeFileSync(
-        join(root, "package.json"),
-        '{"name": "ci-output-fixture", "private": true}',
-      );
-      writeFileSync(
-        join(root, "project.json"),
-        JSON.stringify({
-          name: "fixture",
-          targets: {
-            pass: {
-              executor: "nx:run-commands",
-              options: { command: "echo noisy-passing-dependency" },
-            },
-            inner: {
-              executor: "nx:run-commands",
-              options: {
-                command: "echo specific-nested-diagnosis >&2; exit 7",
+    {
+      prepare(root) {
+        symlinkSync(resolve("node_modules"), join(root, "node_modules"), "dir");
+        writeFileSync(join(root, "nx.json"), '{"plugins": []}');
+        writeFileSync(
+          join(root, "package.json"),
+          '{"name": "ci-output-fixture", "private": true}',
+        );
+        writeFileSync(
+          join(root, "project.json"),
+          JSON.stringify({
+            name: "fixture",
+            targets: {
+              pass: {
+                executor: "nx:run-commands",
+                options: { command: "echo noisy-passing-dependency" },
+              },
+              inner: {
+                executor: "nx:run-commands",
+                options: {
+                  command: "echo specific-nested-diagnosis >&2; exit 7",
+                },
+              },
+              outer: {
+                executor: "nx:run-commands",
+                dependsOn: ["pass"],
+                options: {
+                  command:
+                    "node node_modules/nx/dist/bin/nx.js run fixture:inner",
+                },
               },
             },
-            outer: {
-              executor: "nx:run-commands",
-              dependsOn: ["pass"],
-              options: {
-                command:
-                  "node node_modules/nx/dist/bin/nx.js run fixture:inner",
-              },
-            },
-          },
-        }),
-      );
+          }),
+        );
+      },
     },
   );
   assert.equal(result.status, 1, result.stderr);

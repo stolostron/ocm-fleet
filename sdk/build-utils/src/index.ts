@@ -2,6 +2,8 @@ export {
   createCommonModuleReplacementPlugin,
   createCommonTransformImport,
 } from "./createCommonImportConfig";
+export type { DevConfig, DevConfigOptions } from "./createDevConfig";
+export { createDevConfig } from "./createDevConfig";
 export {
   createPfModuleReplacementPlugin,
   createPfTransformImport,
@@ -13,6 +15,7 @@ export type {
   ClusterProviderProperties,
   EncodedCodeRef,
   FleetExtension,
+  FleetPluginMetadata,
   FleetPluginOptions,
   OnboardingActionProperties,
   RouteGroupProperties,

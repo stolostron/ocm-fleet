@@ -3,6 +3,7 @@ import {
   createClusterProvider,
   createCommonModuleReplacementPlugin,
   createCommonTransformImport,
+  createDevConfig,
   createPfModuleReplacementPlugin,
   createPfTransformImport,
   createSearchResultRenderer,
@@ -12,6 +13,7 @@ import {
 } from "@ocm-fleet/build-utils";
 import type { Configuration } from "@rspack/core";
 import rspack from "@rspack/core";
+import { ReactRefreshRspackPlugin } from "@rspack/plugin-react-refresh";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -22,6 +24,15 @@ const commonSharedModules = getCommonDynamicModules();
 const pfTransformImport = createPfTransformImport();
 const commonTransformImport = createCommonTransformImport();
 
+const devMode = process.env.FLEET_DEV === "1";
+const dev = devMode
+  ? createDevConfig({
+      publicPath: "/app/plugins/kind/",
+      wsPath: "/app/plugins/kind/__hmr",
+      defaultPort: 9302,
+    })
+  : undefined;
+
 const swcLoaderRule = {
   test: /\.tsx?$/,
   exclude: [/node_modules/, /packages\/common\/dist/],
@@ -30,7 +41,12 @@ const swcLoaderRule = {
     jsc: {
       parser: { syntax: "typescript" as const, tsx: true },
       // TODO: enable reactCompiler: true when rspack >= 2.1.0
-      transform: { react: { runtime: "automatic" as const } },
+      transform: {
+        react: {
+          runtime: "automatic" as const,
+          refresh: devMode,
+        },
+      },
     },
     transformImport: [...pfTransformImport, commonTransformImport],
   },
@@ -96,6 +112,8 @@ const KindPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "kind-plugin",
+    key: "kind",
+    label: "Kind",
     version: "1.0.0",
     exposedModules: {
       KindProviderCard: p("./src/KindProviderCard.tsx"),
@@ -108,81 +126,93 @@ const KindPlugin = new FleetPlugin({
 
 const pluginConfigs = [{ plugin: KindPlugin, key: "kind" }] as const;
 
-const configs: Configuration[] = pluginConfigs.map(({ plugin, key }) => ({
-  name: key,
-  cache: {
-    type: "persistent" as const,
-    version: key,
-    buildDependencies: [fileURLToPath(import.meta.url)],
-  },
-  entry: {
-    mock: path.resolve(configDir, "./src/index.ts"),
-  },
-  output: {
-    publicPath: "auto",
-    chunkFilename: `plugins/${key}/[name].js`,
-    assetModuleFilename: `plugins/${key}/assets/[hash][ext]`,
-    uniqueName: key,
-  },
-  mode: (process.env.NODE_ENV === "development"
-    ? "development"
-    : "production") as Configuration["mode"],
-  ignoreWarnings: [/Plugin base URL/, /Plugin has no extensions/],
-  stats: {
-    preset: "normal",
-    colors: true,
-    timings: true,
-    modules: false,
-  },
-  plugins: [
-    plugin,
-    new rspack.DefinePlugin({
-      "process.env.DRAGGABLE_DEBUG": "false",
-    }),
-    createPfModuleReplacementPlugin(uiRoot),
-    createCommonModuleReplacementPlugin(),
-    new rspack.NormalModuleReplacementPlugin(
-      /^@patternfly\/react-core\/dist\/esm\/(components|helpers|layouts)(\/|$)/,
-      (resource) => {
-        const compMatch = resource.request.match(
-          /^(@patternfly\/react-core\/)dist\/esm\/((?:components|layouts)\/[^/]+)/,
-        );
-        if (compMatch) {
-          resource.request = `${compMatch[1]}dist/dynamic/${compMatch[2]}`;
-          return;
-        }
-        resource.request = resource.request.replace(
-          "/dist/esm/",
-          "/dist/dynamic/",
-        );
-        resource.request = resource.request.replace(/\.(js|mjs)$/, "");
-      },
-    ),
-  ],
-  resolve: {
-    extensions: [".ts", ".tsx", ".js", ".jsx"],
-    fallback: {
-      cookie: false,
-      "set-cookie-parser": false,
+const configs: Configuration[] = pluginConfigs.map(
+  ({ plugin, key }): Configuration => ({
+    name: key,
+    cache: {
+      type: "persistent" as const,
+      version: key,
+      buildDependencies: [fileURLToPath(import.meta.url)],
     },
-  },
-  module: {
-    rules: [
-      swcLoaderRule,
-      {
-        test: /\.css$/,
-        use: ["style-loader", "css-loader"],
-      },
-      {
-        test: /\.scss$/,
-        use: ["style-loader", "css-loader", "sass-loader"],
-      },
-      {
-        test: /\.(png|jpe?g|gif|svg|webp)$/i,
-        type: "asset/resource",
-      },
+    entry: {
+      mock: path.resolve(configDir, "./src/index.ts"),
+    },
+    output: {
+      // Same dev/prod split as the core plugins: the fixed path matches the
+      // dev edge routing, asset names stay identical to production.
+      publicPath: devMode ? "/app/plugins/kind/" : ("auto" as const),
+      chunkFilename: `plugins/${key}/[name].js`,
+      assetModuleFilename: `plugins/${key}/assets/[hash][ext]`,
+      uniqueName: key,
+    },
+    mode: (process.env.NODE_ENV === "development"
+      ? "development"
+      : "production") as Configuration["mode"],
+    ...(devMode
+      ? {
+          devtool: dev?.devtool,
+          devServer: dev?.devServer,
+          lazyCompilation: dev?.lazyCompilation,
+        }
+      : {}),
+    ignoreWarnings: [/Plugin base URL/, /Plugin has no extensions/],
+    stats: {
+      preset: "normal",
+      colors: true,
+      timings: true,
+      modules: false,
+    },
+    plugins: [
+      plugin,
+      new rspack.DefinePlugin({
+        "process.env.DRAGGABLE_DEBUG": "false",
+      }),
+      createPfModuleReplacementPlugin(uiRoot),
+      createCommonModuleReplacementPlugin(),
+      ...(devMode ? [new ReactRefreshRspackPlugin()] : []),
+      new rspack.NormalModuleReplacementPlugin(
+        /^@patternfly\/react-core\/dist\/esm\/(components|helpers|layouts)(\/|$)/,
+        (resource) => {
+          const compMatch = resource.request.match(
+            /^(@patternfly\/react-core\/)dist\/esm\/((?:components|layouts)\/[^/]+)/,
+          );
+          if (compMatch) {
+            resource.request = `${compMatch[1]}dist/dynamic/${compMatch[2]}`;
+            return;
+          }
+          resource.request = resource.request.replace(
+            "/dist/esm/",
+            "/dist/dynamic/",
+          );
+          resource.request = resource.request.replace(/\.(js|mjs)$/, "");
+        },
+      ),
     ],
-  },
-}));
+    resolve: {
+      extensions: [".ts", ".tsx", ".js", ".jsx"],
+      fallback: {
+        cookie: false,
+        "set-cookie-parser": false,
+      },
+    },
+    module: {
+      rules: [
+        swcLoaderRule,
+        {
+          test: /\.css$/,
+          use: ["style-loader", "css-loader"],
+        },
+        {
+          test: /\.scss$/,
+          use: ["style-loader", "css-loader", "sass-loader"],
+        },
+        {
+          test: /\.(png|jpe?g|gif|svg|webp)$/i,
+          type: "asset/resource",
+        },
+      ],
+    },
+  }),
+);
 
 export default configs;

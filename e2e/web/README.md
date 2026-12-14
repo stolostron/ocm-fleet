@@ -30,3 +30,21 @@ OCM_FLEET_E2E_AIO_PULL=1 npx nx test:e2e e2e-web -- --project=chromium-sanity
 The runner sets `BASE_URL` to the branded HTTPS origin. Playwright uses
 `ignoreHTTPSErrors` for the sandbox private CA; do not `update-ca-trust` on
 the host. CI asserts Dex port 5556 is not published.
+
+## Dev edge smoke
+
+`npx nx test:dev-edge e2e-web` runs one Chromium spec against the real
+developer flow: Playwright starts `npx nx run ocm-fleet:dev` as its web
+server (docs/ui/local-development.md covers the topology), logs in through
+the bundled Dex, and proves an Overview source edit hot-applies into the live
+page over the edge without a document reload — the exact reader-facing
+regression this flow exists to prevent. It is not part of `test:e2e`: the
+specs in `e2e/web/dev-edge/` edit UI source files, and the sandbox runner's
+AIO container would collide with the dev edge on host port 8085.
+
+Requirements mirror the dev flow: Go for the dev-edge binary and a stopped
+dev edge before running (`reuseExistingServer: false` — the run must own
+port 8085). CI runs it as its own job in `e2e.yml` (`dev-edge-smoke`) after
+`setup-e2e` loads the checkout-built AIO image, plus `actions/setup-go` from
+`deploy/aio/go.mod` and an empty `.env` for the Compose start the dev flow
+uses.

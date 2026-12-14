@@ -20,6 +20,8 @@ vi.mock("@openshift/dynamic-plugin-sdk-webpack", () => ({
 const baseOptions = {
   pluginMetadata: {
     name: "test-plugin",
+    key: "test",
+    label: "Test",
     version: "1.0.0",
     exposedModules: {
       TestPage: "./src/TestPage.tsx",

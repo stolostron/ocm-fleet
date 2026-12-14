@@ -4,6 +4,7 @@ import {
   createClusterProvider,
   createCommonModuleReplacementPlugin,
   createCommonTransformImport,
+  createDevConfig,
   createOnboardingAction,
   createPfModuleReplacementPlugin,
   createPfTransformImport,
@@ -17,6 +18,7 @@ import {
 } from "@ocm-fleet/build-utils";
 import type { Configuration } from "@rspack/core";
 import rspack from "@rspack/core";
+import { ReactRefreshRspackPlugin } from "@rspack/plugin-react-refresh";
 import path from "path";
 import { fileURLToPath } from "url";
 
@@ -27,6 +29,15 @@ const commonSharedModules = getCommonDynamicModules();
 const pfTransformImport = createPfTransformImport();
 const commonTransformImport = createCommonTransformImport();
 
+const devMode = process.env.FLEET_DEV === "1";
+const dev = devMode
+  ? createDevConfig({
+      publicPath: "/app/plugins/",
+      wsPath: "/app/plugins/__hmr",
+      defaultPort: 9301,
+    })
+  : undefined;
+
 const swcLoaderRule = {
   test: /\.tsx?$/,
   exclude: [/node_modules/, /packages\/common\/dist/],
@@ -35,7 +46,12 @@ const swcLoaderRule = {
     jsc: {
       parser: { syntax: "typescript" as const, tsx: true },
       // TODO: enable reactCompiler: true when rspack >= 2.1.0
-      transform: { react: { runtime: "automatic" as const } },
+      transform: {
+        react: {
+          runtime: "automatic" as const,
+          refresh: devMode,
+        },
+      },
     },
     transformImport: [...pfTransformImport, commonTransformImport],
   },
@@ -93,6 +109,8 @@ const ManagementPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "management-plugin",
+    key: "management",
+    label: "Management",
     version: "1.0.0",
     exposedModules: {
       TargetsPage: p("./src/plugins/management-plugin/TargetsPage.tsx"),
@@ -183,6 +201,8 @@ const CorePlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "core-plugin",
+    key: "core",
+    label: "Core Plugin",
     version: "1.0.0",
     exposedModules: {
       ClustersModule: p("./src/plugins/core-plugin/ClustersModule.tsx"),
@@ -213,6 +233,8 @@ const RoutingPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "routing-plugin",
+    key: "routing",
+    label: "Routing",
     version: "1.0.0",
     exposedModules: {
       PluginLink: p("./src/plugins/routing-plugin/PluginLink.tsx"),
@@ -241,6 +263,8 @@ const OverviewPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "overview-plugin",
+    key: "overview",
+    label: "Overview",
     version: "1.0.0",
     exposedModules: {
       OverviewDashboard: p(
@@ -290,6 +314,8 @@ const SettingsPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "settings-plugin",
+    key: "settings",
+    label: "Settings",
     version: "1.0.0",
     exposedModules: {
       SettingsPage: p("./src/plugins/settings-plugin/SettingsPage.tsx"),
@@ -319,6 +345,8 @@ const SetupPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "setup-plugin",
+    key: "setup",
+    label: "Setup",
     version: "1.0.0",
     exposedModules: {
       WhatsNextPage: p("./src/plugins/setup-plugin/WhatsNextPage.tsx"),
@@ -347,6 +375,8 @@ const ConfigurationPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "configuration-plugin",
+    key: "configuration",
+    label: "Configuration",
     version: "1.0.0",
     exposedModules: {
       ConfigurationPage: p(
@@ -385,6 +415,8 @@ const VirtualizationPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "virtualization-plugin",
+    key: "virtualization",
+    label: "Virtualization",
     version: "1.0.0",
     exposedModules: {
       VirtualizationPage: p(
@@ -538,6 +570,8 @@ const AddonDemoPlugin = new FleetPlugin({
   moduleFederationSettings: mfOverride,
   pluginMetadata: {
     name: "addon-demo-plugin",
+    key: "addon-demo",
+    label: "Addon Demo",
     version: "1.0.0",
     exposedModules: {
       // Provider cards + wizards
@@ -616,81 +650,97 @@ const pluginConfigs = [
   { plugin: SettingsPlugin, key: "settings" },
 ] as const;
 
-const configs: Configuration[] = pluginConfigs.map(({ plugin, key }) => ({
-  name: key,
-  cache: {
-    type: "persistent" as const,
-    version: key,
-    buildDependencies: [fileURLToPath(import.meta.url)],
-  },
-  entry: {
-    mock: path.resolve(configDir, "./src/index.ts"),
-  },
-  output: {
-    publicPath: "auto",
-    chunkFilename: `plugins/${key}/[name].js`,
-    assetModuleFilename: `plugins/${key}/assets/[hash][ext]`,
-    uniqueName: key,
-  },
-  mode: (process.env.NODE_ENV === "development"
-    ? "development"
-    : "production") as Configuration["mode"],
-  ignoreWarnings: [/Plugin base URL/, /Plugin has no extensions/],
-  stats: {
-    preset: "normal",
-    colors: true,
-    timings: true,
-    modules: false,
-  },
-  plugins: [
-    plugin,
-    new rspack.DefinePlugin({
-      "process.env.DRAGGABLE_DEBUG": "false",
-    }),
-    createPfModuleReplacementPlugin(uiRoot),
-    createCommonModuleReplacementPlugin(),
-    new rspack.NormalModuleReplacementPlugin(
-      /^@patternfly\/react-core\/dist\/esm\/(components|helpers|layouts)(\/|$)/,
-      (resource) => {
-        const compMatch = resource.request.match(
-          /^(@patternfly\/react-core\/)dist\/esm\/((?:components|layouts)\/[^/]+)/,
-        );
-        if (compMatch) {
-          resource.request = `${compMatch[1]}dist/dynamic/${compMatch[2]}`;
-          return;
-        }
-        resource.request = resource.request.replace(
-          "/dist/esm/",
-          "/dist/dynamic/",
-        );
-        resource.request = resource.request.replace(/\.(js|mjs)$/, "");
-      },
-    ),
-  ],
-  resolve: {
-    extensions: [".ts", ".tsx", ".js", ".jsx"],
-    fallback: {
-      cookie: false,
-      "set-cookie-parser": false,
+const configs: Configuration[] = pluginConfigs.map(
+  ({ plugin, key }, index): Configuration => ({
+    name: key,
+    cache: {
+      type: "persistent" as const,
+      version: key,
+      buildDependencies: [fileURLToPath(import.meta.url)],
     },
-  },
-  module: {
-    rules: [
-      swcLoaderRule,
-      {
-        test: /\.css$/,
-        use: ["style-loader", "css-loader"],
-      },
-      {
-        test: /\.scss$/,
-        use: ["style-loader", "css-loader", "sass-loader"],
-      },
-      {
-        test: /\.(png|jpe?g|gif|svg|webp)$/i,
-        type: "asset/resource",
-      },
+    entry: {
+      mock: path.resolve(configDir, "./src/index.ts"),
+    },
+    output: {
+      // Dev serves each plugin at its own fixed path on the shared dev server;
+      // "auto" behind the path-preserving edge yields URLs the dev middleware
+      // cannot serve. Asset names stay identical to production so the shared
+      // dev-server memory output keeps per-plugin names unique.
+      publicPath: devMode ? `/app/plugins/${key}/` : ("auto" as const),
+      chunkFilename: `plugins/${key}/[name].js`,
+      assetModuleFilename: `plugins/${key}/assets/[hash][ext]`,
+      uniqueName: key,
+    },
+    mode: (process.env.NODE_ENV === "development"
+      ? "development"
+      : "production") as Configuration["mode"],
+    ...(devMode
+      ? {
+          // One dev server for the whole array; rspack dev attaches the
+          // devServer of the first config it finds.
+          devtool: dev?.devtool,
+          devServer: index === 0 ? dev?.devServer : undefined,
+          lazyCompilation: dev?.lazyCompilation,
+        }
+      : {}),
+    ignoreWarnings: [/Plugin base URL/, /Plugin has no extensions/],
+    stats: {
+      preset: "normal",
+      colors: true,
+      timings: true,
+      modules: false,
+    },
+    plugins: [
+      plugin,
+      new rspack.DefinePlugin({
+        "process.env.DRAGGABLE_DEBUG": "false",
+      }),
+      createPfModuleReplacementPlugin(uiRoot),
+      createCommonModuleReplacementPlugin(),
+      ...(devMode ? [new ReactRefreshRspackPlugin()] : []),
+      new rspack.NormalModuleReplacementPlugin(
+        /^@patternfly\/react-core\/dist\/esm\/(components|helpers|layouts)(\/|$)/,
+        (resource) => {
+          const compMatch = resource.request.match(
+            /^(@patternfly\/react-core\/)dist\/esm\/((?:components|layouts)\/[^/]+)/,
+          );
+          if (compMatch) {
+            resource.request = `${compMatch[1]}dist/dynamic/${compMatch[2]}`;
+            return;
+          }
+          resource.request = resource.request.replace(
+            "/dist/esm/",
+            "/dist/dynamic/",
+          );
+          resource.request = resource.request.replace(/\.(js|mjs)$/, "");
+        },
+      ),
     ],
-  },
-}));
+    resolve: {
+      extensions: [".ts", ".tsx", ".js", ".jsx"],
+      fallback: {
+        cookie: false,
+        "set-cookie-parser": false,
+      },
+    },
+    module: {
+      rules: [
+        swcLoaderRule,
+        {
+          test: /\.css$/,
+          use: ["style-loader", "css-loader"],
+        },
+        {
+          test: /\.scss$/,
+          use: ["style-loader", "css-loader", "sass-loader"],
+        },
+        {
+          test: /\.(png|jpe?g|gif|svg|webp)$/i,
+          type: "asset/resource",
+        },
+      ],
+    },
+  }),
+);
 
 export default configs;

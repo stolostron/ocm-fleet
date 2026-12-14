@@ -42,24 +42,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Stable merge requirement: skipped/cancelled matrix jobs must not pass.
+  # Stable merge requirement: skipped/cancelled jobs must not pass.
   e2e:
     name: E2E
     if: ${{ always() }}
-    needs: [aio-image, e2e-playwright]
+    needs: [aio-image, e2e-playwright, dev-edge-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions:
       contents: read
     steps:
-      - name: Require the image and both E2E suites
+      - name: Require the image and all E2E suites
         shell: bash
         env:
           IMAGE_RESULT: ${{ needs.aio-image.result }}
           TEST_RESULT: ${{ needs.e2e-playwright.result }}
+          SMOKE_RESULT: ${{ needs.dev-edge-smoke.result }}
         run: |
-          if [[ "$IMAGE_RESULT" != success || "$TEST_RESULT" != success ]]; then
-            echo "::error::E2E did not pass: image=$IMAGE_RESULT suites=$TEST_RESULT"
+          if [[ "$IMAGE_RESULT" != success || "$TEST_RESULT" != success || "$SMOKE_RESULT" != success ]]; then
+            echo "::error::E2E did not pass: image=$IMAGE_RESULT suites=$TEST_RESULT dev_edge_smoke=$SMOKE_RESULT"
             exit 1
           fi
 
@@ -118,6 +119,89 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-logs-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/ci-logs/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Separate runner: the dev edge and the standard E2E sandbox both own port 8085.
+  # The hosted runner discards the AIO stack when the job ends.
+  dev-edge-smoke:
+    name: Dev edge smoke
+    needs: [aio-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up E2E
+        uses: ./.github/actions/setup-e2e
+        with:
+          role: e2e
+
+      # ocm-fleet:dev builds the Go dev-edge binary from this checkout;
+      # setup-e2e installs Node and Playwright only.
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: deploy/aio/go.mod
+          cache: true
+          cache-dependency-path: deploy/aio/go.sum
+
+      # The dev flow starts the AIO stack through Compose, and the shared
+      # scripts always pass the repository .env to it. A fresh checkout has
+      # none; an empty file keeps the stock sandbox defaults.
+      - name: Provide compose .env
+        run: |
+          if [ ! -f .env ]; then
+            touch .env
+          fi
+
+      - name: Expose Docker Compose v2 to Podman
+        run: |
+          docker compose version
+          mkdir -p "$RUNNER_TEMP/dev-edge-bin"
+          cat >"$RUNNER_TEMP/dev-edge-bin/docker-compose" <<'SH'
+          #!/bin/sh
+          exec docker compose "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/dev-edge-bin/docker-compose"
+          echo "$RUNNER_TEMP/dev-edge-bin" >> "$GITHUB_PATH"
+          echo "PODMAN_COMPOSE_PROVIDER=$RUNNER_TEMP/dev-edge-bin/docker-compose" >> "$GITHUB_ENV"
+
+      - name: Run dev edge smoke
+        env:
+          NX_DAEMON: "false"
+          CI_STREAM_OUTPUT: "true"
+        run: npx nx test:dev-edge e2e-web
+
+      - name: Collect dev stack logs
+        if: ${{ failure() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          for name in $(podman ps -a --filter name=ocm-fleet --format '{{.Names}}'); do
+            podman logs --tail 400 "$name" >"${RUNNER_TEMP}/ci-logs/${name}.log" 2>&1 || true
+          done
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-dev-edge-test-results
+          path: |
+            e2e/web/test-results/
+            e2e/web/playwright-report/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload failure logs
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-logs-${{ github.job }}
           path: ${{ runner.temp }}/ci-logs/
           if-no-files-found: ignore
           retention-days: 7
