@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
+	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/rolloutsql"
 	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/sqltx"
+	"github.com/stolostron/ocm-fleet/server/internal/infrastructure/worksql"
 )
 
 // Store implements [domain.Store] backed by SQLite.
@@ -24,6 +27,9 @@ type Store struct {
 
 	// Observer receives transaction cleanup failures. Nil disables observation.
 	Observer domain.StoreObserver
+
+	// WorkClock overrides database time for deterministic scheduler tests.
+	WorkClock func() time.Time
 }
 
 func (s *Store) Begin(ctx context.Context) (domain.Tx, error) {
@@ -31,7 +37,7 @@ func (s *Store) Begin(ctx context.Context) (domain.Tx, error) {
 	if err != nil {
 		return nil, fmt.Errorf("begin tx: %w", err)
 	}
-	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider}, nil
+	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider, workClock: s.WorkClock}, nil
 }
 
 func (s *Store) BeginReadOnly(ctx context.Context) (domain.Tx, error) {
@@ -39,20 +45,27 @@ func (s *Store) BeginReadOnly(ctx context.Context) (domain.Tx, error) {
 	if err != nil {
 		return nil, fmt.Errorf("begin read-only tx: %w", err)
 	}
-	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider}, nil
+	return &storeTx{Transaction: sqltx.New(ctx, tx, s.Observer), tx: tx, schemaProvider: s.SchemaProvider, workClock: s.WorkClock}, nil
 }
 
 type storeTx struct {
 	*sqltx.Transaction
 	tx             *sql.Tx
 	schemaProvider domain.QuerySchemaProvider
+	workClock      func() time.Time
 }
 
 func (t *storeTx) Targets() domain.TargetRepository           { return &TargetRepo{DB: t.tx} }
 func (t *storeTx) Fulfillments() domain.FulfillmentRepository { return &FulfillmentRepo{DB: t.tx} }
-func (t *storeTx) Deployments() domain.DeploymentRepository   { return &DeploymentRepo{DB: t.tx} }
-func (t *storeTx) Deliveries() domain.DeliveryRepository      { return &DeliveryRepo{DB: t.tx} }
-func (t *storeTx) Inventory() domain.InventoryRepository      { return &InventoryRepo{DB: t.tx} }
+func (t *storeTx) Rollouts() domain.RolloutRepository {
+	return &rolloutsql.Repository{
+		Tx:       t.tx,
+		Schedule: worksql.Repository{Tx: t.tx, Clock: t.workClock, TimeSQL: "CAST(unixepoch('subsec') * 1000000 AS BIGINT)"},
+	}
+}
+func (t *storeTx) Deployments() domain.DeploymentRepository { return &DeploymentRepo{DB: t.tx} }
+func (t *storeTx) Deliveries() domain.DeliveryRepository    { return &DeliveryRepo{DB: t.tx} }
+func (t *storeTx) Inventory() domain.InventoryRepository    { return &InventoryRepo{DB: t.tx} }
 func (t *storeTx) ExtensionResources() domain.ExtensionResourceRepository {
 	return &ExtensionResourceRepo{DB: t.tx}
 }

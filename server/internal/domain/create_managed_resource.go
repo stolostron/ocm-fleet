@@ -20,6 +20,7 @@ type CreateManagedResourceInput struct {
 	TypeDef      ExtensionResourceType
 	Provenance   *Provenance
 	Auth         DeliveryAuth
+	Durable      bool `json:",omitempty"`
 }
 
 // CreateManagedResourceWorkflowSpec persists a managed resource
@@ -51,62 +52,79 @@ func (s *CreateManagedResourceWorkflowSpec) PersistManagedResource() Activity[Cr
 		}
 		defer tx.RollbackOnExit()
 
-		mgmt := in.TypeDef.Management()
-		if mgmt == nil {
-			return ExtensionResourceView{}, fmt.Errorf(
-				"%w: type %q has no management metadata",
-				ErrInvalidArgument, in.ResourceType)
-		}
-
-		now := s.now()
-		fID := FulfillmentID(uuid.New().String())
-
-		// No platform-identity claim is needed here: a platform
-		// resource has no UID of its own and no eager row to create --
-		// its representation is derived on read, by name, once the
-		// extension resource row below exists.
-
-		// Create the extension resource with managed state.
-		er := NewExtensionResource(NewExtensionResourceUID(), in.ResourceType, in.Name, now,
-			WithManagedState(fID),
-			WithExtensionLabels(in.Labels),
-		)
-		intent, err := er.RecordIntent(in.Spec, now)
+		view, err := PersistManagedResource(ctx, tx, in, s.now())
 		if err != nil {
-			return ExtensionResourceView{}, fmt.Errorf("record intent: %w", err)
+			return ExtensionResourceView{}, err
 		}
-
-		ms, ps, rs := mgmt.Relation().DeriveStrategies(intent)
-
-		var attestRef *AttestationRef
-		if in.Provenance != nil {
-			rt := in.ResourceType
-			attestRef = &AttestationRef{RelationRef: &rt}
-		}
-
-		f := NewFulfillment(fID, in.Auth, in.Provenance, attestRef, now)
-		f.AdvanceManifestStrategy(ms, now)
-		f.AdvancePlacementStrategy(ps, now)
-		f.AdvanceRolloutStrategy(rs, now)
-
-		if err := tx.Fulfillments().Create(ctx, f); err != nil {
-			return ExtensionResourceView{}, fmt.Errorf("create fulfillment: %w", err)
-		}
-
-		if err := tx.ExtensionResources().Create(ctx, er); err != nil {
-			return ExtensionResourceView{}, fmt.Errorf("create extension resource: %w", err)
-		}
-
 		if err := tx.Commit(); err != nil {
 			return ExtensionResourceView{}, fmt.Errorf("commit: %w", err)
 		}
-
-		return ExtensionResourceView{
-			Resource:    *er,
-			Intent:      &intent,
-			Fulfillment: f,
-		}, nil
+		return view, nil
 	})
+}
+
+// PersistManagedResource saves a resource, its first intent, and its derived
+// fulfillment and strategies in the caller's transaction.
+func PersistManagedResource(ctx context.Context, tx Tx, in CreateManagedResourceInput, now time.Time) (ExtensionResourceView, error) {
+	mgmt := in.TypeDef.Management()
+	if mgmt == nil {
+		return ExtensionResourceView{}, fmt.Errorf(
+			"%w: type %q has no management metadata",
+			ErrInvalidArgument, in.ResourceType)
+	}
+
+	fID := FulfillmentID(uuid.New().String())
+
+	// No platform-identity claim is needed here: a platform
+	// resource has no UID of its own and no eager row to create --
+	// its representation is derived on read, by name, once the
+	// extension resource row below exists.
+
+	// Create the extension resource with managed state.
+	er := NewExtensionResource(NewExtensionResourceUID(), in.ResourceType, in.Name, now,
+		WithManagedState(fID),
+		WithExtensionLabels(in.Labels),
+	)
+	intent, err := er.RecordIntent(in.Spec, now)
+	if err != nil {
+		return ExtensionResourceView{}, fmt.Errorf("record intent: %w", err)
+	}
+
+	ms, ps, rs := mgmt.Relation().DeriveStrategies(intent)
+
+	var attestRef *AttestationRef
+	if in.Provenance != nil {
+		rt := in.ResourceType
+		attestRef = &AttestationRef{RelationRef: &rt}
+	}
+
+	f := NewFulfillment(fID, in.Auth, in.Provenance, attestRef, now)
+	f.AdvanceManifestStrategy(ms, now)
+	f.AdvancePlacementStrategy(ps, now)
+	f.AdvanceRolloutStrategy(rs, now)
+	if err := tx.Fulfillments().Create(ctx, f); err != nil {
+		return ExtensionResourceView{}, fmt.Errorf("create fulfillment: %w", err)
+	}
+
+	if err := tx.ExtensionResources().Create(ctx, er); err != nil {
+		return ExtensionResourceView{}, fmt.Errorf("create extension resource: %w", err)
+	}
+
+	if in.Durable {
+		rollout, err := NewRollout(f)
+		if err != nil {
+			return ExtensionResourceView{}, err
+		}
+		if err := tx.Rollouts().Create(ctx, rollout); err != nil {
+			return ExtensionResourceView{}, fmt.Errorf("create rollout: %w", err)
+		}
+	}
+
+	return ExtensionResourceView{
+		Resource:    *er,
+		Intent:      &intent,
+		Fulfillment: f,
+	}, nil
 }
 
 // StartOrchestration starts the orchestration workflow for the derived

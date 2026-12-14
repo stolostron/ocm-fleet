@@ -59,6 +59,8 @@ WITH filtered_page AS MATERIALIZED (
 	   AND ri.version = erm.current_version
 	LEFT JOIN fulfillments f
 		ON f.id = erm.fulfillment_id
+	LEFT JOIN fulfillment_rollouts turn_rollout
+		ON turn_rollout.fulfillment_id = f.id
 	LEFT JOIN extension_resource_inventory inv
 		ON inv.extension_resource_uid = er.uid
 	WHERE (%s)

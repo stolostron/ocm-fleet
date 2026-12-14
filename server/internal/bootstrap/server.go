@@ -55,6 +55,7 @@ type Server struct {
 	dynamicHTTPConn   *grpc.ClientConn
 	kubeIndexing      *kubernetesInProcessIndexing
 	indexReplayDone   <-chan struct{}
+	durableDone       <-chan struct{}
 	addonCloseHooks   []func(context.Context) error // reverse-order add-on closers
 	shutdownGrace     time.Duration
 	serveErrCh        chan error
@@ -179,6 +180,20 @@ func Start(ctx context.Context, cfg Config, logger *slog.Logger, opts ...Option)
 	}
 
 	router := delivery.NewRoutingDeliveryService()
+	var durable *application.DurableExecutor
+	var reportWake func()
+	var extensionOpts []application.ExtensionResourceServiceOption
+	if o.durableType != "" {
+		worker := application.DurableRolloutWorker{
+			Store: p.store, Delivery: router, Lease: 5 * time.Second, RetryDelay: time.Second,
+		}
+		durable = application.NewDurableExecutor(worker, 4, 100*time.Millisecond, func(err error) {
+			logger.Warn("durable fulfillment turn failed", "error", err)
+		})
+		extensionOpts = append(extensionOpts, application.WithDurableManagedResource(o.durableType, durable))
+		reportWake = durable.Notify
+	}
+
 	enabledAddons := cfg.AddonSet()
 	logger.Info("enabled addons", "addons", slices.Sorted(maps.Keys(enabledAddons)))
 
@@ -187,6 +202,7 @@ func Start(ctx context.Context, cfg Config, logger *slog.Logger, opts ...Option)
 	deliveryReporter := application.NewDeliveryReportService(
 		p.store,
 		reg,
+		application.WithDurableReportWake(reportWake),
 		application.WithDeliveryObserver(observability.NewMultiDeliveryObserver(
 			observability.NewDeliveryObserver(logger),
 			eventHub,
@@ -251,7 +267,7 @@ func Start(ctx context.Context, cfg Config, logger *slog.Logger, opts ...Option)
 		Store: p.store, Verifier: oidcDeps.Verifier, AuthMethods: p.authMethodRepo,
 	}
 	extensionResourceSvc := application.NewExtensionResourceService(
-		p.store, wfs.createMRWf, wfs.deleteMRWf, wfs.resumeMRWf, wfs.provenanceSvc,
+		p.store, wfs.createMRWf, wfs.deleteMRWf, wfs.resumeMRWf, wfs.provenanceSvc, extensionOpts...,
 	)
 
 	// --- transport ---
@@ -425,6 +441,16 @@ func Start(ctx context.Context, cfg Config, logger *slog.Logger, opts ...Option)
 		}
 	}
 
+	if durable != nil {
+		done := make(chan struct{})
+		srv.durableDone = done
+		go func() {
+			defer close(done)
+			durable.Run(appCtx)
+		}()
+		cleanups = append(cleanups, func() { _ = srv.waitForDurableExecutor() })
+	}
+
 	go func() {
 		logger.Info("gRPC server listening", "addr", grpcEP.Bind, "dial", grpcEP.Dial)
 		err := grpcServer.Serve(grpcLis)
@@ -509,6 +535,18 @@ func isExpectedServeStop(err error) bool {
 	return false
 }
 
+func (s *Server) waitForDurableExecutor() error {
+	if s.durableDone == nil {
+		return nil
+	}
+	select {
+	case <-s.durableDone:
+		return nil
+	case <-time.After(s.shutdownGrace):
+		return fmt.Errorf("durable fulfillment executor join timed out")
+	}
+}
+
 // shutdown stops ingress, cancels app-owned work, joins index replay and
 // workflow runtime, and closes connections/DB. Invoked once from Close.
 func (s *Server) shutdown() error {
@@ -534,6 +572,7 @@ func (s *Server) shutdown() error {
 
 	// Cancel app-owned work and join producers.
 	s.appCancel()
+	join(s.waitForDurableExecutor())
 
 	// Close addon hooks in reverse registration order. Each hook should
 	// observe appCtx cancellation and join its in-flight work.

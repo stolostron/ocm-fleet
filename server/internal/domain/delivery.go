@@ -89,6 +89,7 @@ type Delivery struct {
 	generation    Generation // fulfillment generation at dispatch; used for stale-delivery fencing
 	state         DeliveryState
 	operation     DeliveryOperation
+	resultMessage string
 	createdAt     time.Time
 	updatedAt     time.Time
 }
@@ -141,6 +142,19 @@ func (d *Delivery) TransitionTo(state DeliveryState, now time.Time) error {
 	return nil
 }
 
+// RecordResult adopts the reported outcome. A repeated report preserves the
+// first result and the transition time.
+func (d *Delivery) RecordResult(result DeliveryResult, now time.Time) error {
+	previous := d.state
+	if err := d.TransitionTo(result.State, now); err != nil {
+		return err
+	}
+	if d.state != previous {
+		d.resultMessage = result.Message
+	}
+	return nil
+}
+
 // Redispatch resets the delivery for a new put cycle at an advanced
 // generation. The manifests are replaced and the lifecycle restarts
 // from [DeliveryStatePending]. This is the only legal way to move a
@@ -157,6 +171,7 @@ func (d *Delivery) Redispatch(manifests []Manifest, generation Generation, now t
 	d.generation = generation
 	d.state = DeliveryStatePending
 	d.operation = DeliveryOperationDeliver
+	d.resultMessage = ""
 	d.updatedAt = now
 	return nil
 }
@@ -197,6 +212,7 @@ func (d *Delivery) Withdraw(generation Generation, now time.Time) (bool, error) 
 	d.state = DeliveryStatePending
 	d.generation = generation
 	d.operation = DeliveryOperationRemove
+	d.resultMessage = ""
 	d.updatedAt = now
 	return true, nil
 }
@@ -217,6 +233,7 @@ func (d *Delivery) ResetForRetry(now time.Time) error {
 			ErrIllegalStateTransition, d.id, d.state)
 	}
 	d.state = DeliveryStatePending
+	d.resultMessage = ""
 	d.updatedAt = now
 	return nil
 }
@@ -246,6 +263,9 @@ func (d *Delivery) ID() DeliveryID { return d.id }
 // FulfillmentID returns the associated fulfillment's identifier.
 func (d *Delivery) FulfillmentID() FulfillmentID { return d.fulfillmentID }
 
+// RolloutID identifies the rollout an opt-in delivery can wake.
+func (d *Delivery) RolloutID() RolloutID { return RolloutID(d.fulfillmentID) }
+
 // TargetID returns the delivery target's identifier.
 func (d *Delivery) TargetID() TargetID { return d.targetID }
 
@@ -258,6 +278,9 @@ func (d *Delivery) Generation() Generation { return d.generation }
 // State returns the current delivery lifecycle state.
 func (d *Delivery) State() DeliveryState { return d.state }
 
+// ResultMessage returns the message recorded with the delivery outcome.
+func (d *Delivery) ResultMessage() string { return d.resultMessage }
+
 // CreatedAt returns the creation timestamp.
 func (d *Delivery) CreatedAt() time.Time { return d.createdAt }
 
@@ -266,6 +289,17 @@ func (d *Delivery) UpdatedAt() time.Time { return d.updatedAt }
 
 // Operation returns the current delivery operation (deliver or remove).
 func (d *Delivery) Operation() DeliveryOperation { return d.operation }
+
+// DeliveryOutcome is the evidence an immediate Rollout reads without loading
+// the immutable dispatch payload.
+type DeliveryOutcome struct {
+	ID            DeliveryID
+	TargetID      TargetID
+	Generation    Generation
+	Operation     DeliveryOperation
+	State         DeliveryState
+	ResultMessage string
+}
 
 // ActiveDelivery is the enriched view of a [Delivery] returned by
 // [DeliveryReporter.ListActiveDeliveries]. It bundles the delivery

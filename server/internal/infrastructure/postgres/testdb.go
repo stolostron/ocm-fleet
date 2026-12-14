@@ -135,6 +135,14 @@ var (
 
 func OpenTestDB(t *testing.T) *sql.DB {
 	t.Helper()
+	db, _ := OpenTestDBWithDSN(t)
+	return db
+}
+
+// OpenTestDBWithDSN also returns the connection URL for a second pool or
+// process using the test database.
+func OpenTestDBWithDSN(t *testing.T) (*sql.DB, string) {
+	t.Helper()
 	containerOnce.Do(func() {
 		containerCtr, containerConn, containerErr = startContainer()
 	})
@@ -171,7 +179,7 @@ func OpenTestDB(t *testing.T) *sql.DB {
 			cleanupDB.Close()
 		}
 	})
-	return db
+	return db, testConnStr
 }
 
 // OpenStressDB starts a dedicated Postgres container tuned for

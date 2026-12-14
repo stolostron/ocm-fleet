@@ -24,7 +24,7 @@ const (
 )
 
 // Fulfillment is the kernel aggregate that owns strategies, state,
-// generation, auth, provenance, and delivery. Orchestration operates
+// generation, auth, and provenance. The workflow engine operates
 // on this type directly. User-facing concepts (Deployment,
 // ManagedResource) hold a [FulfillmentID] reference and coordinate
 // mutations through a domain service.

@@ -19,15 +19,20 @@ import (
 // NewGoWorkflowRegistry builds the production go-workflows registry for database.
 // Lifecycle (Start/Wait/Close) is implemented on [goworkflows.Registry].
 func NewGoWorkflowRegistry(database Database, logger *slog.Logger) (*goworkflows.Registry, error) {
+	return newGoWorkflowRegistry(database, logger)
+}
+
+func newGoWorkflowRegistry(database Database, logger *slog.Logger, overrides ...wfbackend.BackendOption) (*goworkflows.Registry, error) {
+	backendOptions := append([]wfbackend.BackendOption{wfbackend.WithLogger(logger.With("component", "workflows"))}, overrides...)
 	var wfBackend wfbackend.Backend
 	switch db := database.(type) {
 	case Postgres:
 		wfBackend = wfpostgres.NewPostgresBackend(db.Host, db.Port, db.User, db.Password, db.Name,
-			wfpostgres.WithBackendOptions(wfbackend.WithLogger(logger.With("component", "workflows"))),
+			wfpostgres.WithBackendOptions(backendOptions...),
 		)
 	case SQLite:
 		wfBackend = wfsqlite.NewSqliteBackend(db.Path,
-			wfsqlite.WithBackendOptions(wfbackend.WithLogger(logger.With("component", "workflows"))),
+			wfsqlite.WithBackendOptions(backendOptions...),
 		)
 	default:
 		return nil, fmt.Errorf("unsupported database config %s", databaseKind(database))
