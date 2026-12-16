@@ -305,7 +305,7 @@ func Start(ctx context.Context, cfg Config, logger *slog.Logger, opts ...Option)
 	topMux.Handle("/v1alpha/", gwMux)
 	topMux.Handle("/apis/open-cluster-management.io/", gwMux)
 
-	if err := registerUIHTTP(topMux, uiHTTPDeps{
+	uiDeps := uiHTTPDeps{
 		cfg:           cfg,
 		logger:        logger,
 		authMethods:   wfs.authMethodSvc,
@@ -314,7 +314,8 @@ func Start(ctx context.Context, cfg Config, logger *slog.Logger, opts ...Option)
 		provenanceSvc: wfs.provenanceSvc,
 		setupHub:      setupHub,
 		eventHub:      eventHub,
-	}); err != nil {
+	}
+	if err := registerUIHTTP(topMux, uiDeps); err != nil {
 		return fail(err)
 	}
 
@@ -370,6 +371,16 @@ func Start(ctx context.Context, cfg Config, logger *slog.Logger, opts ...Option)
 		specs, err = assembleProductionAddons(addonDeps, keyResolver, oidcHTTPClient)
 	}
 	if err != nil {
+		return fail(err)
+	}
+	for _, additional := range o.additionalAssemblies {
+		extra, extraErr := additional(ctx, addonDeps)
+		if extraErr != nil {
+			return fail(extraErr)
+		}
+		specs = append(specs, extra...)
+	}
+	if err := mountAddonHTTP(topMux, uiDeps, specs); err != nil {
 		return fail(err)
 	}
 	addonCloseHooks, err := enableAndConnectAddons(ctx, addonMgr, specs, logger)

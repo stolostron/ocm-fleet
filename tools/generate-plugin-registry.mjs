@@ -1,11 +1,22 @@
 import { readdirSync, readFileSync, writeFileSync, mkdirSync } from "fs";
-import { resolve, dirname, relative, sep } from "path";
+import { delimiter, resolve, dirname, relative, sep } from "path";
 import { fileURLToPath } from "url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// Bundle builds merge plugin dists from extension repositories through
+// OCM_FLEET_EXTRA_PLUGIN_DISTS (path-separated). Missing directories are
+// skipped, so a stock build never depends on them.
+const extraPluginDistDirs = (process.env.OCM_FLEET_EXTRA_PLUGIN_DISTS || "")
+  .split(delimiter)
+  .map((entry) => entry.trim())
+  .filter(Boolean)
+  .map((entry) => resolve(root, entry));
+
 const distDirs = [
   resolve(root, "extensions/core/client/dist"),
   resolve(root, "extensions/kind/client/dist"),
+  ...extraPluginDistDirs,
 ];
 
 const APP_BASENAME = "/app";

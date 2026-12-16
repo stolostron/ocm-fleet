@@ -17,6 +17,9 @@ This document covers the platform's primary extension surface:
 - the `ManifestGenerator` contract
 - managed resources as a structural bridge
 - UI and API extensibility — plugin model and dynamic gRPC/HTTP
+- out-of-tree extension repositories — build-time bundling, public
+  composition contract, and deployment profiles
+  (see [extension-repositories.md](extension-repositories.md))
 
 ## When to read this
 

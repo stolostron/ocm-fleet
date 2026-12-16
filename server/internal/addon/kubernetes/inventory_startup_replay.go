@@ -31,9 +31,10 @@ type TargetLister interface {
 	ListTargets(ctx context.Context) ([]domain.TargetInfo, error)
 }
 
-// ReplayPersistedIndexers lists persisted targets once, resolves each
-// applicable Kubernetes target's indexing credential, and calls
-// EnsureIndexer. Per-target failures are logged and skipped. It does not
+// ReplayPersistedIndexers lists persisted targets once, then resolves the
+// indexing credential only for Kubernetes targets that are Ready (or have the
+// legacy empty state) and calls EnsureIndexer. Per-target failures are logged
+// and skipped. It does not
 // poll or re-list afterward; targets that appear only after the list
 // returns are not started by this call. Callers that must not block
 // listen should invoke it from a goroutine. logger must be non-nil.
@@ -59,6 +60,9 @@ func ReplayPersistedIndexers(
 
 	for _, target := range targets {
 		if target.Type() != TargetType {
+			continue
+		}
+		if target.State() != domain.TargetStateReady && target.State() != "" {
 			continue
 		}
 		input, ok, err := indexRuntimeInputFromTarget(ctx, vault, target)
@@ -149,6 +153,10 @@ func indexRuntimeInputFromTarget(
 		return IndexRuntimeInput{}, false, nil
 	}
 
+	indexConfig, err := IndexConfigFromTarget(target)
+	if err != nil {
+		return IndexRuntimeInput{}, false, err
+	}
 	input, err := NewIndexRuntimeInput(
 		target.ID(),
 		clusterResourceName,
@@ -157,7 +165,7 @@ func indexRuntimeInputFromTarget(
 		token,
 		secretRef,
 		StartupReplayGeneration,
-		DefaultIndexConfig(),
+		indexConfig,
 	)
 	if err != nil {
 		return IndexRuntimeInput{}, false, err

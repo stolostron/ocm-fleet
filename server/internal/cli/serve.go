@@ -41,15 +41,16 @@ type serveFlags struct {
 }
 
 // newServeCmd builds the serve Cobra command and passes explicit --db selection
-// into runServe.
-func newServeCmd() *cobra.Command {
+// into runServe. serveOpts are applied to bootstrap.Start so bundle binaries
+// can substitute add-on assembly.
+func newServeCmd(serveOpts ...bootstrap.Option) *cobra.Command {
 	f := &serveFlags{}
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Start the resource manager server (gRPC and HTTP)",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			sel := serveSelections{DBExplicit: cmd.Flags().Changed("db")}
-			return runServe(cmd.Context(), f, sel)
+			return runServe(cmd.Context(), f, sel, serveOpts...)
 		},
 	}
 	cmd.Flags().StringVar(&f.grpcAddr, "grpc-addr", ":50051", "gRPC listen address")
@@ -76,7 +77,7 @@ func newServeCmd() *cobra.Command {
 
 // runServe loads normalized config at the CLI edge, builds the logger, and
 // delegates construction, readiness, supervision, and cleanup to bootstrap.
-func runServe(ctx context.Context, f *serveFlags, sel serveSelections) error {
+func runServe(ctx context.Context, f *serveFlags, sel serveSelections, serveOpts ...bootstrap.Option) error {
 	signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -90,7 +91,7 @@ func runServe(ctx context.Context, f *serveFlags, sel serveSelections) error {
 		return err
 	}
 
-	srv, err := bootstrap.Start(signalCtx, cfg, logger)
+	srv, err := bootstrap.Start(signalCtx, cfg, logger, serveOpts...)
 	if err != nil {
 		return err
 	}

@@ -52,10 +52,12 @@ import { useSearchParams } from "react-router-dom";
 import ClusterSummaryCards from "./ClusterSummaryCards";
 import {
   buildAddonBasePath,
+  clusterCreatedAt,
   type ClusterRow,
   deriveClusterState,
   extractService,
   formatTime,
+  isSupportedService,
   isTransientState,
   serviceLabel,
   stateLabel,
@@ -115,11 +117,16 @@ export default function ClustersPage() {
   const fetchClusters = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const results = await clusterApi.searchAll({
-        filter: 'resourceType == "kind.open-cluster-management.io/Cluster"',
-      });
+      // Every provider that registers a */Cluster resource type contributes
+      // rows here; provider-specific actions stay in the owning plugin.
+      const results = await clusterApi.searchAll();
+      const visible = results.filter(
+        (r) =>
+          r.resourceType.endsWith("/Cluster") &&
+          deriveClusterState(r.resource) !== "DELETED",
+      );
       setRows(
-        results.map((r) => ({
+        visible.map((r) => ({
           result: r,
           id: extractClusterId(r.resource.name),
           service: extractService(r.name),
@@ -230,10 +237,10 @@ export default function ClustersPage() {
                 </Label>
               ),
             },
-            formatTime(r.result.resource.createTime),
+            formatTime(clusterCreatedAt(r.result.resource)),
             {
               cell:
-                state !== "DELETING" ? (
+                state !== "DELETING" && isSupportedService(r.service) ? (
                   <ActionsColumn
                     items={[
                       {

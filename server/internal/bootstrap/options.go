@@ -15,11 +15,11 @@ type Option func(*options)
 
 // options is the unexported Start option bag.
 type options struct {
-	workflowRegistry domain.Registry
-	oidcDeps         *OIDCDeps
-	addonAssembly    AddonAssemblyFunc
-
-	shutdownGrace time.Duration
+	workflowRegistry     domain.Registry
+	oidcDeps             *OIDCDeps
+	addonAssembly        AddonAssemblyFunc
+	additionalAssemblies []AddonAssemblyFunc
+	shutdownGrace        time.Duration
 }
 
 // defaultOptions returns production Start defaults.
@@ -52,6 +52,17 @@ func WithAddonAssembly(fn AddonAssemblyFunc) Option {
 	return func(o *options) { o.addonAssembly = fn }
 }
 
+// WithAdditionalAddonAssembly appends add-on specs after the production
+// assembly (or the substituted one). Bundle binaries use this to keep the
+// platform add-ons and add an extension's spec in one composition.
+func WithAdditionalAddonAssembly(fn AddonAssemblyFunc) Option {
+	return func(o *options) {
+		if fn != nil {
+			o.additionalAssemblies = append(o.additionalAssemblies, fn)
+		}
+	}
+}
+
 // AddonAssemblyFunc builds ordered add-on specs after persistence and shared
 // deps exist. It must not start background work that outlives Start.
 type AddonAssemblyFunc func(ctx context.Context, deps AddonDeps) ([]AddonSpec, error)
@@ -77,6 +88,9 @@ type AddonDeps struct {
 type AddonSpec struct {
 	Descriptor domain.AddonDescriptor
 	Connect    application.ConnectInput
+	// HTTPMounts are authenticated route prefixes the add-on contributes
+	// to the public HTTP surface; they are mounted before serving starts.
+	HTTPMounts []HTTPMount
 	// AfterConnect runs after a successful Connect. Failures fail Start.
 	// Use for work that must complete before readiness (not GCP recovery).
 	AfterConnect func(ctx context.Context) error
