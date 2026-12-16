@@ -33,7 +33,9 @@ Read this when you need to understand how addons, targets, and users communicate
 
 ## Fleetlet role
 
-All addon-platform communication goes through the fleetlet. Wherever an addon runs, it connects to a local fleetlet; the fleetlet connects to the platform's URL.
+In the fleetlet model, wherever an addon runs, it connects to a local fleetlet; the fleetlet connects out to the platform's URL. This allows an addon near a cluster to deliver and report inventory without an inbound route from the platform to the cluster API.
+
+Direct API access is a separate transport option, not a requirement of a target. The [embedded Kubernetes addon](../addons/kubernetes-inventory-and-delivery.md#deployment-models) currently uses it. The enrollment agent presents credentials and is not a fleetlet. Both transports must preserve the same [delivery and recovery contract](target_delivery_contract.md), including ownership checks on removal.
 
 The fleetlet provides transport and shared cross-cutting services for local
 addon processes and the targets they serve. It serves one or more targets and

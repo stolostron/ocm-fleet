@@ -452,10 +452,78 @@ func Test_DeliveryRemoval(t *testing.T) {
 	f.deliver(t, "removal-deploy", manifest)
 	f.awaitRunningPod(t, "e2e-removal-")
 
-	f.remove(t, manifest)
+	f.remove(t, "removal-deploy", domain.DeliveryStateDelivered, manifest)
 
 	f.awaitObjectGone(t, "Deployment", "e2e-removal")
 	f.awaitObjectGoneByPrefix(t, "Pod", "e2e-removal-")
+}
+
+func Test_DeliveryRemoval_NameOnlyNamespace(t *testing.T) {
+	f := setupE2E(t)
+	namespace := func(name string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"apiVersion":"v1","kind":"Namespace","metadata":{"name":%q}}`, name))
+	}
+	name := f.namespace + "-new"
+	created, existing := namespace(name), namespace(f.namespace)
+
+	// The fixture already owns one namespace. A retry must neither adopt
+	// that namespace nor lose ownership of the one the agent created.
+	f.deliver(t, "namespaces", created, existing)
+	f.deliver(t, "namespaces", created, existing)
+	f.awaitObjects(t, objectSpec{Kind: "Namespace", Name: name})
+	f.remove(t, "namespaces", domain.DeliveryStateDelivered, created)
+	f.awaitObjectGone(t, "Namespace", name)
+	f.remove(t, "namespaces", domain.DeliveryStatePartial, existing)
+	f.awaitObjects(t, objectSpec{Kind: "Namespace", Name: f.namespace})
+}
+
+func Test_DeliveryRemoval_RequiresThisDeliveryAndObjectIncarnation(t *testing.T) {
+	f := setupE2E(t)
+	cms := f.dynClient.Resource(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}).Namespace(f.namespace)
+	manifest := configMapManifest("shared", f.namespace, map[string]string{"key": "value"})
+	f.deliver(t, "creator", manifest)
+	first, err := cms.Get(t.Context(), "shared", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A failed delivery may be removed even if it never got to apply this manifest.
+	f.remove(t, "never-applied", domain.DeliveryStatePartial, manifest)
+	f.deliver(t, "second", manifest)
+	f.remove(t, "creator", domain.DeliveryStatePartial, manifest)
+	f.remove(t, "second", domain.DeliveryStatePartial, manifest)
+	live, err := cms.Get(t.Context(), "shared", metav1.GetOptions{})
+	if err != nil || live.GetUID() != first.GetUID() {
+		t.Fatalf("the original object did not survive the other removals: %v", err)
+	}
+
+	original := configMapManifest("reused", f.namespace, map[string]string{"key": "value"})
+	f.deliver(t, "original", original)
+	first, err = cms.Get(t.Context(), "reused", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cms.Delete(t.Context(), "reused", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the object outside Fleet, retaining even the same field
+	// manager. Nothing in the resource manager has observed the new UID.
+	var replacement unstructured.Unstructured
+	if err := replacement.UnmarshalJSON(original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cms.Create(t.Context(), &replacement, metav1.CreateOptions{FieldManager: "resource-manager"}); err != nil {
+		t.Fatal(err)
+	}
+	f.remove(t, "original", domain.DeliveryStatePartial, original)
+	live, err = cms.Get(t.Context(), "reused", metav1.GetOptions{})
+	if err != nil || live.GetUID() == first.GetUID() {
+		t.Fatalf("replacement missing or not a new object: %v", err)
+	}
+	if err := cms.Delete(t.Context(), "reused", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	f.deliver(t, "replacement", original)
+	f.remove(t, "replacement", domain.DeliveryStateDelivered, original)
 }
 
 // Test_CRDDeletion verifies CRD delete behavior while indexing is
@@ -944,7 +1012,7 @@ func (f *e2eFixture) deliver(t *testing.T, id string, manifests ...json.RawMessa
 	}
 
 	reporter := newChannelReporter()
-	agent := kubeaddon.NewDeliveryAgent(reporter)
+	agent := kubeaddon.NewDeliveryAgent(reporter, kubeaddon.WithOwnershipStore(f.store))
 	if err := agent.Deliver(ctx, f.target, domain.DeliveryID(id), kubeManifests, f.auth, nil, 1); err != nil {
 		t.Fatalf("deliver %s: %v", id, err)
 	}
@@ -958,7 +1026,7 @@ func (f *e2eFixture) deliver(t *testing.T, id string, manifests ...json.RawMessa
 	}
 }
 
-func (f *e2eFixture) remove(t *testing.T, manifests ...json.RawMessage) {
+func (f *e2eFixture) remove(t *testing.T, id domain.DeliveryID, want domain.DeliveryState, manifests ...json.RawMessage) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
@@ -968,14 +1036,14 @@ func (f *e2eFixture) remove(t *testing.T, manifests ...json.RawMessage) {
 		kubeManifests[i] = domain.Manifest{ManifestType: kubeaddon.ManifestManifestType, Raw: m}
 	}
 	reporter := newChannelReporter()
-	agent := kubeaddon.NewDeliveryAgent(reporter)
-	if err := agent.Remove(ctx, f.target, "e2e-removal", kubeManifests, f.auth, nil, 1); err != nil {
+	agent := kubeaddon.NewDeliveryAgent(reporter, kubeaddon.WithOwnershipStore(f.store))
+	if err := agent.Remove(ctx, f.target, id, kubeManifests, f.auth, nil, 2); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 	select {
 	case result := <-reporter.done:
-		if result.State != domain.DeliveryStateDelivered {
-			t.Fatalf("remove state = %q: %s", result.State, result.Message)
+		if result.State != want {
+			t.Fatalf("remove state = %q, want %q: %s", result.State, want, result.Message)
 		}
 	case <-ctx.Done():
 		t.Fatalf("remove: timed out")

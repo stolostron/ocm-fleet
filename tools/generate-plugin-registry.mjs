@@ -6,6 +6,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const distDirs = [
   resolve(root, "extensions/core/client/dist"),
   resolve(root, "extensions/kind/client/dist"),
+  resolve(root, "extensions/ocm/client/dist"),
 ];
 
 const APP_BASENAME = "/app";
@@ -187,6 +188,7 @@ async function runDev(args) {
   const serverProjects = {
     "--core": DEV_PROJECTS.plugins,
     "--kind": DEV_PROJECTS["@ocm-fleet/kind-plugin"],
+    "--ocm": DEV_PROJECTS["@ocm-fleet/ocm-plugin"],
   };
   const flags = Object.keys(serverProjects).filter(
     (flag) => flagValue(args, flag) !== undefined,
@@ -203,7 +205,7 @@ async function runDev(args) {
   }
   if (servers.length === 0 && !bakedRegistry) {
     throw new Error(
-      "--dev requires at least one of --core, --kind, or --baked <plugin-registry.json>",
+      "--dev requires at least one of --core, --kind, --ocm, or --baked <plugin-registry.json>",
     );
   }
 

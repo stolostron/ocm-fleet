@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stolostron/ocm-fleet/server/internal/addon"
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
 )
 
@@ -16,7 +17,7 @@ import (
 // test delivery. Behavior is derived entirely from the delivered
 // resource spec; there is no imperative control API.
 type Agent struct {
-	reporter  domain.DeliveryReporter
+	reporter  *addon.ResultReporter
 	inventory domain.InventoryReporter
 	observer  domain.DeliveryAgentObserver
 	codec     *Codec
@@ -92,7 +93,7 @@ func NewAgent(
 	opts ...AgentOption,
 ) *Agent {
 	a := &Agent{
-		reporter:      reporter,
+		reporter:      addon.NewResultReporter(reporter),
 		inventory:     inventory,
 		observer:      domain.NoOpDeliveryAgentObserver{},
 		codec:         codec,
@@ -145,6 +146,7 @@ func (a *Agent) Close(ctx context.Context) error {
 	a.mu.Lock()
 	a.closing = true
 	a.mu.Unlock()
+	a.reporter.StopRetries()
 
 	// Wait for all in-flight work to join, but respect the caller's
 	// context deadline (bootstrap's shutdownGrace timeout).
@@ -294,6 +296,13 @@ func (a *Agent) runAckAndCompletion(
 	}
 	defer probe.End()
 
+	// Reports must name the cycle they belong to: the platform discards
+	// results whose operation does not match the delivery record.
+	op := domain.DeliveryOperationDeliver
+	if operation == OperationRemove {
+		op = domain.DeliveryOperationRemove
+	}
+
 	// Terminal reports can trigger the next attempt before ReportResult returns.
 	// Release before publishing a result, and on early exits. Once prevents the
 	// deferred cleanup from removing a newer attempt's slot.
@@ -315,8 +324,9 @@ func (a *Agent) runAckAndCompletion(
 		failMsg := fmt.Sprintf("scripted %s acknowledgement failed", operation)
 		releaseSlot()
 		if err := a.reporter.ReportResult(ctx, deliveryID, generation, domain.DeliveryResult{
-			State:   domain.DeliveryStateFailed,
-			Message: failMsg,
+			Operation: op,
+			State:     domain.DeliveryStateFailed,
+			Message:   failMsg,
 		}); err != nil {
 			probe.Error(err)
 			a.log.Warn("scripted: report ack failure", "deliveryID", deliveryID, "error", err)
@@ -332,10 +342,12 @@ func (a *Agent) runAckAndCompletion(
 		Message:   ackMsg,
 	}); err != nil {
 		probe.Error(err)
+		// The progress write may already have committed. A terminal
+		// report can complete the workflow even if it missed the ACK.
 		a.log.Warn("scripted: report ack event", "deliveryID", deliveryID, "error", err)
-		return
+	} else {
+		probe.Acknowledged()
 	}
-	probe.Acknowledged()
 
 	// Phase 2: Completion -- sleep for completion latency, then report result.
 	if err := a.sleepCancellable(ctx, compDecision.Latency); err != nil {
@@ -347,8 +359,9 @@ func (a *Agent) runAckAndCompletion(
 		failMsg := fmt.Sprintf("scripted %s completion failed", operation)
 		releaseSlot()
 		if err := a.reporter.ReportResult(ctx, deliveryID, generation, domain.DeliveryResult{
-			State:   domain.DeliveryStateFailed,
-			Message: failMsg,
+			Operation: op,
+			State:     domain.DeliveryStateFailed,
+			Message:   failMsg,
 		}); err != nil {
 			probe.Error(err)
 			a.log.Warn("scripted: report completion failure", "deliveryID", deliveryID, "error", err)
@@ -373,7 +386,8 @@ func (a *Agent) runAckAndCompletion(
 
 	releaseSlot()
 	if err := a.reporter.ReportResult(ctx, deliveryID, generation, domain.DeliveryResult{
-		State: domain.DeliveryStateDelivered,
+		Operation: op,
+		State:     domain.DeliveryStateDelivered,
 	}); err != nil {
 		probe.Error(err)
 		a.log.Warn("scripted: report completion success", "deliveryID", deliveryID, "error", err)

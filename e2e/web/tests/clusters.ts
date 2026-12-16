@@ -88,7 +88,11 @@ export async function deleteClusterFromList(
 
   const dialog = page.getByRole("dialog", { name: "Delete cluster" });
   await expect(dialog).toContainText(`delete "${name}"`);
-  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  const confirm = dialog.getByRole("button", { name: "Delete", exact: true });
+  await expect(confirm).toBeDisabled();
+  await dialog.getByLabel("Cluster name").fill(name);
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
   await expect(dialog).toBeHidden();
 }
 

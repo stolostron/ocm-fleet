@@ -48,4 +48,11 @@ export const DEV_PROJECTS = {
     claimLabel: () => "kind-plugin",
     plugin: true,
   },
+  "@ocm-fleet/ocm-plugin": {
+    directory: "extensions/ocm/client",
+    port: 9303,
+    prefixes: ["/app/plugins/ocm/"],
+    claimLabel: () => "ocm-plugin",
+    plugin: true,
+  },
 };

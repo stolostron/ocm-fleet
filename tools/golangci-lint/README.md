@@ -1406,6 +1406,11 @@ errors. Only the semantic linter loads packages for the active build. The tools
 module pins the dependencies and compiler for both commands. CI uses the same
 Nx lint target through `ocm-fleet:check`.
 
+Nx runs `server:lint` on its own. With an empty Go build cache, the linter's
+package loader and `server:test` would otherwise compile the same dependency
+graph concurrently, competing for CPU during the linter's five-minute budget.
+This does not limit parallelism within the linter or between the other tasks.
+
 The VS Code adapter adds the same formatting diagnostics to its per-module
 reports on save and workspace lint. It retains the previous completed report
 when either tool fails and leaves it intact when the run is canceled. An

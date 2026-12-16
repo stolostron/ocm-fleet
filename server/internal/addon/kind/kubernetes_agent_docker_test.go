@@ -140,6 +140,7 @@ func TestKubernetesAgent_RealCluster(t *testing.T) {
 	// Store the produced secret in a test vault, simulating
 	// ProcessDeliveryOutputs.
 	vault := &sqlite.VaultStore{DB: sqlite.OpenTestDB(t)}
+	ownership := kubeaddon.WithOwnershipStore(&sqlite.Store{DB: vault.DB})
 	for _, s := range f.deliveryResult.ProducedSecrets {
 		if err := vault.Put(context.Background(), s.Ref, s.Value); err != nil {
 			t.Fatalf("vault Put: %v", err)
@@ -165,7 +166,7 @@ func TestKubernetesAgent_RealCluster(t *testing.T) {
 
 	t.Run("TokenPassthrough", func(t *testing.T) {
 		reporter := newChannelReporter()
-		agent := kubeaddon.NewDeliveryAgent(reporter)
+		agent := kubeaddon.NewDeliveryAgent(reporter, ownership)
 
 		manifests := []domain.Manifest{{
 			ManifestType: kubeaddon.ManifestManifestType,
@@ -201,7 +202,7 @@ func TestKubernetesAgent_RealCluster(t *testing.T) {
 
 	t.Run("Idempotent", func(t *testing.T) {
 		reporter := newChannelReporter()
-		agent := kubeaddon.NewDeliveryAgent(reporter)
+		agent := kubeaddon.NewDeliveryAgent(reporter, ownership)
 		auth := domain.DeliveryAuth{Token: domain.RawToken(saToken)}
 		manifest := json.RawMessage(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"idempotent-test","namespace":"default"},"data":{"v":"1"}}`)
 		manifests := []domain.Manifest{{ManifestType: kubeaddon.ManifestManifestType, Raw: manifest}}
@@ -227,7 +228,7 @@ func TestKubernetesAgent_RealCluster(t *testing.T) {
 
 	t.Run("MultipleManifests", func(t *testing.T) {
 		reporter := newChannelReporter()
-		agent := kubeaddon.NewDeliveryAgent(reporter)
+		agent := kubeaddon.NewDeliveryAgent(reporter, ownership)
 		auth := domain.DeliveryAuth{Token: domain.RawToken(saToken)}
 
 		manifests := []domain.Manifest{
@@ -270,7 +271,7 @@ func TestKubernetesAgent_RealCluster(t *testing.T) {
 		att := buildTestAttestation(t, "deployments/attested-dep", manifests)
 
 		reporter := newChannelReporter()
-		agent := kubeaddon.NewDeliveryAgent(reporter,
+		agent := kubeaddon.NewDeliveryAgent(reporter, ownership,
 			kubeaddon.WithKeyResolver(att.keyResolver),
 			kubeaddon.WithHTTPClient(att.httpClient),
 			kubeaddon.WithVault(vault),

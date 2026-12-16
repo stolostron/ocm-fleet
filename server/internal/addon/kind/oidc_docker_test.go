@@ -277,7 +277,7 @@ func TestKindAddon_OIDCIntegration(t *testing.T) {
 		}}
 
 		kubeReporter := newChannelReporter()
-		kubeAgent := kubeaddon.NewDeliveryAgent(kubeReporter)
+		kubeAgent := kubeaddon.NewDeliveryAgent(kubeReporter, kubeaddon.WithOwnershipStore(&sqlite.Store{DB: sqlite.OpenTestDB(t)}))
 
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

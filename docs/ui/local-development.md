@@ -11,6 +11,7 @@ browser
               ├── /app/                      shell dev server        127.0.0.1:9300
               ├── /app/plugins/              core plugins dev server 127.0.0.1:9301
               ├── /app/plugins/kind/         kind plugin dev server  127.0.0.1:9302
+              ├── /app/plugins/ocm/          OCM plugin dev server   127.0.0.1:9303
               └── everything else            AIO container           127.0.0.1:8444
 ```
 
@@ -33,7 +34,7 @@ The edge watches that directory, so starting a dev target against a running edge
 ## Quick start
 
 ```bash
-npx nx run ocm-fleet:dev --projects web,plugins,@ocm-fleet/kind-plugin
+npx nx run ocm-fleet:dev
 ```
 
 This is the only command needed. When the AIO stack is not reachable on `127.0.0.1:8444`, the orchestrator runs `npx nx run deploy:podman:up` with the prebuilt image and waits for it to become ready.
@@ -42,7 +43,7 @@ The container is republished on host port `8444` because the dev edge owns the p
 
 Open https://ocm-fleet.localhost:8085 and accept the certificate warning. `--projects` is passed through Nx directly; the `--` separator is not required.
 
-The default selection is all three projects. `ocm-fleet:dev` builds the Go edge when needed, ensures the AIO stack is running on `8444`, copies the sandbox TLS material, starts the selected dev servers, generates the dev plugin registry, writes route claims, and finally starts the edge. `Ctrl+C` stops the edge and all dev servers it started.
+The default selection is all four projects. `ocm-fleet:dev` builds the Go edge when needed, ensures the AIO stack is running on `8444`, copies the sandbox TLS material, starts the selected dev servers, generates the dev plugin registry, writes route claims, and finally starts the edge. `Ctrl+C` stops the edge and all dev servers it started.
 
 Sandbox TLS material (`server.crt`, `server.key`, `ca.crt`) is copied from the running container's `/data/sandbox/pki/` into `.nx/dev-pki/` and reused on later runs. Pass `--refresh-pki` after replacing the container or when the certificate no longer matches.
 
@@ -52,6 +53,7 @@ Sandbox TLS material (`server.crt`, `server.key`, `ca.crt`) is copied from the r
 | ------------------------------------ | --------------------------------- | ------------------------ |
 | `/app/plugins/<selected core key>/`  | Rspack dev server on port `9301`  | `plugins`                |
 | `/app/plugins/kind/` (when selected) | Rspack dev server on port `9302`  | `@ocm-fleet/kind-plugin` |
+| `/app/plugins/ocm/` (when selected)  | Rspack dev server on port `9303`  | `@ocm-fleet/ocm-plugin`  |
 | `/app/`                              | Rspack dev server on port `9300`  | `web`                    |
 | everything else                      | AIO container at `127.0.0.1:8444` | `deploy-aio`             |
 
@@ -67,9 +69,9 @@ Running `ocm-fleet:web:merge` replaces the extracted assets with a local build. 
 
 ## Selecting packages
 
-`--projects` accepts a comma-separated subset of `web`, `plugins`, and `@ocm-fleet/kind-plugin`. Regular dev runs always include `web`, which hosts React and its shared singletons. Unselected plugins are served from the baked AIO assets.
+`--projects` accepts a comma-separated subset of `web`, `plugins`, `@ocm-fleet/kind-plugin`, and `@ocm-fleet/ocm-plugin`. Regular dev runs always include `web`, which hosts React and its shared singletons. Unselected plugins are served from the baked AIO assets.
 
-- `--projects plugins` starts the shell and core plugin dev servers. Kind runs from AIO.
+- `--projects plugins` starts the shell and core plugin dev servers. Kind and OCM run from AIO.
 - Selecting `web` alone develops the shell while every plugin runs as packaged.
 - The dev registry lists selected packages from their dev servers and the remaining plugins from the baked assets, so navigation is always complete.
 

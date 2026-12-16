@@ -11,6 +11,11 @@ Design an application-facing abstraction where:
   - go-workflows workflows + activities
   - memworkflow (in-memory, for fast tests)
 
+Delivery acknowledgements and completions are distinct workflow signals.
+An acknowledged operation can still be waiting for its result to commit.
+Both engines must preserve the [delivery cycle and completion recovery
+contract](../../docs/design/architecture/target_delivery_contract.md#recovering-a-completion).
+
 ⸻
 
 Core design rule

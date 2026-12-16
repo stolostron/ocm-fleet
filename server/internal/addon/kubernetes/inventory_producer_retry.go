@@ -12,8 +12,6 @@ import (
 const (
 	// LocalEnsureRetryDeadline bounds producer EnsureIndexer retry attempts.
 	LocalEnsureRetryDeadline = time.Minute
-	// ReportResultRetryDeadline bounds short retries of terminal ReportResult.
-	ReportResultRetryDeadline = 30 * time.Second
 
 	// localEnsureBackoffStart is the initial RetryLocalEnvelope backoff.
 	localEnsureBackoffStart = time.Second

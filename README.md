@@ -59,6 +59,34 @@ Use fresh data volumes and client state for this prototype, then set up
 authentication and re-enroll signing keys using the [CLI guide](client/cli/README.md)
 or console. Remove any previous development clusters and volumes explicitly.
 
+### Existing Kubernetes clusters and OCM hubs
+
+You can enroll an existing Kubernetes cluster without a hub. Connecting an
+Open Cluster Management hub lets Fleet observe its clusters read-only; it
+does not enroll them. An administrator chooses which clusters to enroll.
+Fleet currently reaches their Kubernetes APIs directly for delivery and
+inventory. See the [two-hub demo](poc/shim/README.md), the
+[walkthrough](deploy/aio/existing-clusters-walkthrough.md) and the
+[API guide](docs/existing-clusters-api.md).
+
+### What changes for existing Fleet targets
+
+These behaviors apply even with the OCM addon disabled:
+
+- [Placement](docs/design/architecture/orchestration.md#target-fleet-changes)
+  follows changes in the target fleet. A label change can start delivery or
+  removal without an edit to the deployment.
+- [Delivery status and recovery](docs/design/architecture/target_delivery_contract.md#delivery-lifecycle-state-mapping)
+  distinguish apply from removal and expose failed attempts and reasons.
+  Both SQLite and PostgreSQL migrate delivery records and add a completion
+  outbox. PostgreSQL also indexes deployment names in cursor order. Back up
+  any database you intend to keep before upgrading.
+- [Kubernetes cleanup](docs/design/addons/kubernetes-inventory-and-delivery.md#removal)
+  requires proof that this delivery created the live object and still owns
+  it exclusively. Fleet does not infer ownership of older workloads from
+  their field manager. Review objects named in a `partial` removal before
+  cleaning them up manually.
+
 ### Other ways to run
 
 | Path                 | What you launch                                                                | Guide                                                             |
@@ -301,7 +329,7 @@ npx nx run plugins:test:ct  # plugin component tests
 ```
 
 UI packages: `web` (SPA shell), `common` (shared types), `build-utils` (rspack
-helpers), `plugins` (core MF remotes), and `@ocm-fleet/kind-plugin`.
+helpers), `plugins` (core MF remotes), `@ocm-fleet/kind-plugin`, and `@ocm-fleet/ocm-plugin`.
 
 ### Test
 

@@ -19,6 +19,29 @@ type Factory func(t *testing.T) domain.InventoryRepository
 func Run(t *testing.T, factory Factory) {
 	now := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
 
+	t.Run("CleanupAfterAnotherDeliveryReusedTheName", func(t *testing.T) {
+		repo := factory(t)
+		ctx := t.Context()
+		first, next := domain.DeliveryID("first:t1"), domain.DeliveryID("next:t1")
+		for _, source := range []*domain.DeliveryID{&first, &next} {
+			if err := repo.CreateOrUpdate(ctx, domain.NewInventoryItem("receipt", "object", "item", nil, nil, source, now)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := repo.DeleteIfSource(ctx, "receipt", first); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := repo.Get(ctx, "receipt"); err != nil || got.SourceDeliveryID() == nil || *got.SourceDeliveryID() != next {
+			t.Fatalf("old cleanup lost the new delivery's inventory item: %v", err)
+		}
+		if err := repo.DeleteIfSource(ctx, "receipt", next); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.Get(ctx, "receipt"); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("creator cleanup left the item: %v", err)
+		}
+	})
+
 	t.Run("CreateAndGet", func(t *testing.T) {
 		repo := factory(t)
 		ctx := context.Background()

@@ -84,6 +84,8 @@ durable provenance mechanisms themselves.
 
 OIDC integration uses configured issuers, discovery/JWKS, clients, and accepted audiences without depending on provider-specific account APIs. Login support does not imply support for enrollment or other optional IdP capabilities. API authorization remains the resource manager server's responsibility.
 
+Discovery and key retrieval need bounded requests so a stalled issuer cannot hold authentication or a workflow open indefinitely. A token naming an unfamiliar key can indicate rotation. Refresh the issuer's key set and retry verification, rate-limiting such refreshes per key set rather than per supplied key ID. An unknown key is not grounds to skip verification.
+
 See [Console authentication](../ui/authentication.md) for current login behavior and [provenance architecture](architecture/provenance.md) for durable signing and verification profiles.
 
 ### Verification requirements

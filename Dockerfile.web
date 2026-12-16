@@ -22,6 +22,7 @@ COPY client/web/package.json client/web/project.json client/web/
 COPY extensions/core/client/package.json extensions/core/client/project.json extensions/core/client/
 COPY extensions/kind/client/package.json extensions/kind/client/project.json extensions/kind/client/
 COPY extensions/kind/server/project.json extensions/kind/server/
+COPY extensions/ocm/client/package.json extensions/ocm/client/project.json extensions/ocm/client/
 # Non-UI project.json files needed for Nx project graph resolution.
 COPY server/project.json server/
 COPY proto/project.json proto/
@@ -35,6 +36,7 @@ COPY sdk/build-utils/ sdk/build-utils/
 COPY client/web/ client/web/
 COPY extensions/core/client/ extensions/core/client/
 COPY extensions/kind/client/ extensions/kind/client/
+COPY extensions/ocm/client/ extensions/ocm/client/
 COPY tools/merge-web.mjs tools/merge-web.mjs
 COPY tools/generate-plugin-registry.mjs tools/generate-plugin-registry.mjs
 COPY tools/generate-icons.mjs tools/generate-icons.mjs
@@ -48,21 +50,22 @@ ARG NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN=""
 ENV NX_SELF_HOSTED_REMOTE_CACHE_SERVER=${NX_SELF_HOSTED_REMOTE_CACHE_SERVER} \
     NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN=${NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN}
 
-# Install + build in one RUN so node_modules cache mount is available throughout.
+# Cache downloads, not the installed tree: a previous workspace selection or
+# architecture can leave Nx with stale or missing dependencies.
 # Raise nofile so rspack cannot EMFILE on the default 1024 cap. podman build
 # --ulimit nofile=65536:65536 must match so this ulimit can raise.
 RUN --mount=type=cache,target=/root/.npm \
-    --mount=type=cache,target=/build/node_modules \
-    npm install --include-workspace-root \
+    npm ci --no-audit --include-workspace-root \
     -w @ocm-fleet/common \
     -w @ocm-fleet/build-utils \
     -w @ocm-fleet/web \
     -w @ocm-fleet/mock-ui-plugins \
     -w @ocm-fleet/kind-plugin \
+    -w @ocm-fleet/ocm-plugin \
     && ulimit -n 65536 \
     && NX=./node_modules/.bin/nx \
     && export NX_SELF_HOSTED_REMOTE_CACHE_SERVER="${NX_SELF_HOSTED_REMOTE_CACHE_SERVER/localhost/host.containers.internal}" \
-    && $NX run-many --target=build --projects=plugins,@ocm-fleet/kind-plugin \
+    && $NX run-many --target=build --projects=plugins,@ocm-fleet/kind-plugin,@ocm-fleet/ocm-plugin \
     && node tools/generate-plugin-registry.mjs \
     && $NX run web:build \
     && node tools/merge-web.mjs

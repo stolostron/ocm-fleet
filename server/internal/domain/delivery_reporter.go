@@ -28,7 +28,9 @@ type DeliveryReporter interface {
 
 	// ReportResult records a delivery state transition and, for
 	// terminal states, signals the fulfillment workflow so
-	// orchestration can proceed.
+	// orchestration can proceed. Retry an uncommitted result, not the
+	// target operation. A [TerminalError] means the report itself
+	// should not be repeated, e.g. the workflow signal is now queued.
 	ReportResult(ctx context.Context, deliveryID DeliveryID, generation Generation, result DeliveryResult) error
 
 	// ListActiveDeliveries returns non-terminal deliveries enriched

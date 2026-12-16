@@ -69,7 +69,7 @@ The targets interact with the platform through two directional interfaces:
 - **Platform → Addon (DeliveryService / DeliveryAgent):** The platform pushes delivery instructions — `Deliver` to apply manifests and `Remove` to tear them down. These are dispatched by the orchestration workflow through a routing service that delegates to the appropriate addon agent.
 - **Addon → Platform (DeliveryReporter):** The addon pushes delivery lifecycle updates back to the platform: `ReportEvent` for non-terminal progress events, `ReportResult` for terminal outcomes, and `ListActiveDeliveries` to recover in-progress work after a restart.
 
-In-process addons receive the application-layer `DeliveryReportService` directly as their `DeliveryReporter`. Remote addons (via fleetlet) will receive a gRPC client stub implementing the same interface, backed by a bidirectional stream. This layering decouples addon code from platform internals: the addon interacts with client-style interfaces regardless of transport.
+In-process addons report through the application-layer delivery service. Remote addons (via fleetlet) will receive a gRPC client stub implementing the same interface, backed by a bidirectional stream. This layering decouples addon code from platform internals: the addon interacts with client-style interfaces regardless of transport.
 
 Delivery lifecycle reporting is separate from inventory reporting. `ReportEvent` and `ReportResult` update delivery and fulfillment state.
 
@@ -95,6 +95,15 @@ supporting evaluation.
 
 OCM's ManifestWork controller can miss individual watch events while disconnected, but eventual cleanup uses finalizers and `AppliedManifestWork` state to reconcile hub intent with locally applied work. The resource manager delivery contract instead aims to guarantee delivery of every addition and removal through server-side retries and acknowledgments. That is an intended protocol guarantee, not a claim that the prototype has proven it under every failure mode.
 
+#### Recovering a completion
+
+Acknowledgement stops retries of the dispatch, not responsibility for the outcome. The two failure boundaries need different recovery:
+
+1. **Before the result commits**, the delivery worker retains the original outcome and outputs and retries reporting with capped backoff and jitter. Bound each call, not the total time a storage outage may last. Do not repeat an apply or removal just to report its result. A superseded report can be discarded. If the process stops before commit, startup recovery finds the nonterminal record and repeats the idempotent work.
+2. **After the result commits**, the platform is responsible for notifying the workflow. The state change and an outstanding completion are in one transaction. A relay retries any signal not confirmed and cleared, including after restart. A notification failure must not cause the worker to submit the previous attempt again.
+
+Both paths retain the delivery ID, generation and operation. An identical signal can arrive twice; a notification for another operation at the same generation must not complete the current operation.
+
 #### Base protocol for reliable fulfillment
 
 When an addon starts up, it should:
@@ -113,11 +122,13 @@ When an addon starts up, it should:
 
 Generation is a **first-class delivery protocol field** — every `DeliveryRequest` carries it unconditionally, independent of attestation. This is the single source of truth for fencing: the addon uses this field to detect stale deliveries regardless of whether attestation is present.
 
-When attestation _is_ present, the platform's verification step asserts that the delivery-level generation matches the signed `expected_generation` in the attestation. This is a consistency gate: attestation does not introduce a second generation value; it validates the one carried by the protocol. The addon never chooses between two values — attestation either passes or rejects the whole delivery.
+When attestation _is_ present, the platform's verification step asserts that the delivery-level generation matches the signed `expected_generation` in the attestation. This is a consistency gate: attestation does not introduce a second generation value; it validates the one carried by the protocol. The addon never chooses between two values — attestation either passes or rejects the whole delivery. The equality applies to **put** actions, whose signed intent names the generation it was written for. A **removal** is authorized by its signed content instead: deleting a fulfillment advances its generation without a new signed intent (no API accepts a signature for a delete), so the stored `expected_generation` need not match the removal's delivery generation. The signed delivery still binds the deployment name to the authenticated intent, and stale removal deliveries are fenced by the same cycle identity as any other action.
 
 The addon must never apply a delivery whose generation is older than one it has already accepted or applied. This is a safety property, not just a consistency mechanism: a stale delivery can visibly regress a customer's environment (e.g. reverting a cluster upgrade).
 
 The platform enforces a concurrency limit of one in-flight delivery per fulfillment. Under normal operation, the addon never sees two deliveries for the same fulfillment at once. However, there is an edge case: a platform process may lose its orchestration lock (crash, partition, workflow task timeout) without knowing it. A second process acquires the lock and dispatches a newer generation. The stale process's delivery may still arrive at the addon after the newer one.
+
+Platform-side fencing uses the delivery **cycle identity**, which is the pair (generation, operation) — not the generation alone. A target can leave and re-enter placement at a single generation, so the same delivery ID carries put work and removal work at the same generation. Every terminal delivery result and every acknowledgement or completion signal therefore names its operation, and the platform discards a report or signal whose operation does not match the delivery's current one. The addon must echo the operation it was asked to perform (`deliver` or `remove`) in its reports; a report that omits it or names the other operation is stale work and has no effect: it cannot change state, emit signals, or commit structured outputs. Progress events are fenced by generation only — they cannot change the operation, and any acknowledgement they trigger is stamped with the record's current operation.
 
 This decomposes into two independent subproblems:
 
@@ -302,13 +313,21 @@ These should all be achievable, generally, by adding two more steps to the proto
 
 ## Formal model
 
-The executable Quint model in [`poc/fulfillment-delivery/`](../../../poc/fulfillment-delivery/) checks generation fencing, strict at-most-one processing, durable acceptance, spec-shrink inventory, missed drift edges, and eventual convergence. Its README records the assumptions, verified configurations, counterexamples, and target-author obligations. Attestation is intentionally outside that model.
+The executable Quint model in [`poc/fulfillment-delivery/`](../../../poc/fulfillment-delivery/) checks generation fencing, strict at-most-one processing, durable acceptance, spec-shrink inventory, missed drift edges, and eventual convergence. Its deliveries carry a generation and a set of resources only: it assumes one operation per generation and does not model a delivery and a removal at the same generation, so its fencing guarantee is generation order alone, not the cycle identity this contract defines. It also covers the failure-free accept and apply path; failed, partial, and auth_failed outcomes, attempt and reason accounting, retry backoff, and terminal-partial handling are outside it, as are attestation and credentials. Its README records the assumptions, verified configurations, counterexamples, and target-author obligations.
 
 ## Open questions / notes
 
 ### Delivery lifecycle state mapping
 
-The codebase models deliveries with explicit lifecycle states: `pending`, `accepted`, `progressing`, `delivered`, `failed`, `partial`, and `auth_failed`. The reliability boundary is now defined: `accepted` is the durable target-side replay checkpoint that permits platform transport retries to stop, while `delivered` is terminal observed convergence. `progressing` covers effects between those points. The remaining mapping work is the retry/terminal meaning of `failed` and `partial`, plus which structured `DeliveryResult` fields (`ProvisionedTargets`, `ProducedSecrets`) stay delivery-local and which are projected into inventory as properties.
+The codebase models deliveries with explicit lifecycle states: `pending`, `accepted`, `progressing`, `delivered`, `failed`, `partial`, and `auth_failed`. The reliability boundary is defined as follows: `accepted` is the durable target-side replay checkpoint that permits platform transport retries to stop, while `delivered` is terminal observed convergence. `progressing` covers effects between those points.
+
+`failed` ends an attempt but is retryable. Orchestration records the addon's reason and the failed-attempt count, waits with capped exponential backoff, and restarts the pipeline. The reason is retained across retries and cleared once an attempt delivers. The count resets when a new cycle starts: a new generation is dispatched or a target switches operation at the same generation. `partial` ends the cycle without an automatic retry. `auth_failed` pauses the fulfillment for fresh credentials instead of retrying.
+
+Per-target delivery state, the last failure reason, and the attempt count are projected into the deployment read model (`targetStatuses`), so a caller can explain a deployment that is not progressing without reading server logs. Each status also names the operation it describes — applying the manifests or removing them — because a removal that completed is `delivered` too, and without the operation a reader would mistake it for a deployment present on the target.
+
+Structured outputs are committed **with** the terminal report, not by a separate follow-up step. When a terminal result carries provisioned targets or produced secrets, the platform stores the secrets and registers the inventory and target entries together with the delivery state transition, and only then signals the workflow. A terminal report therefore implies its outputs are durable even if the workflow restarts, and replaying the same report is an idempotent upsert. Because the vault may be backed by the same database as the delivery store, secret writes are sequenced outside the delivery-state transaction while the fenced state change remains transactional.
+
+The remaining mapping work is which structured `DeliveryResult` fields (`ProvisionedTargets`, `ProducedSecrets`) stay delivery-local and which are projected into inventory as properties.
 
 ### Should manifests be able to opt out of drift repair?
 
