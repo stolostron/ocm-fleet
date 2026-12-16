@@ -74,6 +74,15 @@ merging is the POC bridge.
   semantics are identical to in-process execution; only the execution
   target changes.
 
+## Working example
+
+The OpenShift-on-AWS extension
+([jnpacker/ocm-fleet-extension-openshift-aws](https://github.com/jnpacker/ocm-fleet-extension-openshift-aws))
+exercises this model end to end. Its
+[assembly guide](https://github.com/jnpacker/ocm-fleet-extension-openshift-aws/blob/main/docs/ASSEMBLY.md)
+documents exactly how the two repositories connect, how the single-unit
+demo bundle is assembled, and what a multi-pod deployment still needs.
+
 ## Known gaps
 
 - The in-process Go contract is deeper than the addon descriptor alone:
