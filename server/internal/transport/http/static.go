@@ -179,8 +179,11 @@ func NewStaticHandler(webDir string) http.Handler {
 	})
 }
 
-// setCacheHeaders applies Cache-Control: no-cache for index.html and manifests,
-// and a long immutable cache for all other served files.
+// setCacheHeaders applies Cache-Control: no-cache to documents, manifests,
+// registries, and JavaScript bundles. Module Federation loads stable-name
+// exposed modules and numeric chunks, so JavaScript changes cannot rely on
+// content-hashed URLs for cache invalidation. Other static assets use an
+// immutable cache.
 func setCacheHeaders(w http.ResponseWriter, path string) {
 	base := filepath.Base(path)
 
@@ -190,6 +193,8 @@ func setCacheHeaders(w http.ResponseWriter, path string) {
 	case strings.HasSuffix(base, "-manifest.json"):
 		w.Header().Set("Cache-Control", "no-cache")
 	case base == "plugin-registry.json":
+		w.Header().Set("Cache-Control", "no-cache")
+	case strings.HasSuffix(base, ".js"), strings.HasSuffix(base, ".mjs"):
 		w.Header().Set("Cache-Control", "no-cache")
 	default:
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

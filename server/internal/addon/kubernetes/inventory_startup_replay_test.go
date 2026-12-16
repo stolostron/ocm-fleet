@@ -9,6 +9,78 @@ import (
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
 )
 
+func TestIndexConfigFromTarget(t *testing.T) {
+	t.Run("uses nodes-only allow list when configured", func(t *testing.T) {
+		target := readyKubeTarget("aws-cluster", map[string]string{
+			PropIndexAllowList: `[{"apiGroups":[""],"resources":["nodes"]}]`,
+		})
+		got, err := IndexConfigFromTarget(target)
+		if err != nil {
+			t.Fatalf("IndexConfigFromTarget: %v", err)
+		}
+		if len(got.AllowList) != 1 ||
+			len(got.AllowList[0].ApiGroups) != 1 ||
+			got.AllowList[0].ApiGroups[0] != "" ||
+			len(got.AllowList[0].Resources) != 1 ||
+			got.AllowList[0].Resources[0] != "nodes" {
+			t.Fatalf("AllowList = %#v, want only core nodes", got.AllowList)
+		}
+		if len(got.Schema.Entries) == 0 {
+			t.Fatal("IndexSchema is empty")
+		}
+	})
+
+	t.Run("defaults to normal index config when absent", func(t *testing.T) {
+		target := readyKubeTarget("default-config", nil)
+		got, err := IndexConfigFromTarget(target)
+		if err != nil {
+			t.Fatalf("IndexConfigFromTarget: %v", err)
+		}
+		if len(got.AllowList) != 0 {
+			t.Fatalf("AllowList = %#v, want default watch behavior", got.AllowList)
+		}
+		if len(got.Schema.Entries) == 0 {
+			t.Fatal("IndexSchema is empty")
+		}
+	})
+
+	t.Run("rejects malformed and empty allow lists", func(t *testing.T) {
+		for name, raw := range map[string]string{
+			"invalid JSON": `{`,
+			"empty list":   `[]`,
+			"empty entry":  `[{"apiGroups":[""],"resources":[]}]`,
+			"blank value":  `   `,
+		} {
+			target := readyKubeTarget("invalid-config", map[string]string{
+				PropIndexAllowList: raw,
+			})
+			if _, err := IndexConfigFromTarget(target); !errors.Is(err, domain.ErrInvalidArgument) {
+				t.Errorf("%s: IndexConfigFromTarget error = %v, want ErrInvalidArgument", name, err)
+			}
+		}
+	})
+}
+
+func TestIndexRuntimeInputFromTarget_PreservesTargetAllowList(t *testing.T) {
+	target := readyKubeTarget("aws-cluster", map[string]string{
+		PropAPIServer:           "https://example",
+		PropServiceAccountToken: "inventory-token",
+		PropIndexAllowList:      `[{"apiGroups":[""],"resources":["nodes"]}]`,
+	})
+	input, ok, err := indexRuntimeInputFromTarget(context.Background(), nil, target)
+	if err != nil {
+		t.Fatalf("indexRuntimeInputFromTarget: %v", err)
+	}
+	if !ok {
+		t.Fatal("expected a resolvable index runtime input")
+	}
+	if len(input.IndexConfig.AllowList) != 1 ||
+		len(input.IndexConfig.AllowList[0].Resources) != 1 ||
+		input.IndexConfig.AllowList[0].Resources[0] != "nodes" {
+		t.Fatalf("IndexConfig.AllowList = %#v, want only nodes", input.IndexConfig.AllowList)
+	}
+}
+
 // staticTargetLister returns a fixed target list or a fixed list error.
 type staticTargetLister struct {
 	targets []domain.TargetInfo
@@ -78,6 +150,28 @@ func TestReplayPersistedIndexers_SkipsMissingCredentials(t *testing.T) {
 	)
 	if host.HasIndexer("replay-skip") {
 		t.Fatal("expected target without credentials to be skipped")
+	}
+}
+
+func TestReplayPersistedIndexers_SkipsTargetsStillInitializing(t *testing.T) {
+	host := testIndexingRuntime(t)
+	ready := readyKubeTarget("registration-pending", map[string]string{
+		PropAPIServer:           "https://example",
+		PropServiceAccountToken: "tok",
+	})
+	initializing := domain.NewTargetInfo(
+		ready.ID(), ready.Type(), ready.Name(), domain.TargetStateInitializing,
+		ready.Labels(), ready.Properties(), ready.AcceptedManifestTypes(),
+	)
+	ReplayPersistedIndexers(
+		context.Background(),
+		staticTargetLister{targets: []domain.TargetInfo{initializing}},
+		nil,
+		host,
+		slog.New(slog.DiscardHandler),
+	)
+	if host.HasIndexer(initializing.ID()) {
+		t.Fatal("startup replay started an indexer for a target not yet Ready")
 	}
 }
 

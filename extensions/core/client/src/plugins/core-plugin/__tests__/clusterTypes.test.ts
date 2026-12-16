@@ -3,10 +3,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildAddonBasePath,
+  clusterCreatedAt,
   deriveClusterState,
   extractService,
   isFailureState,
   isHealthyState,
+  isHttpsUrl,
+  isSupportedService,
   isTransientState,
   serviceLabel,
   stateLabel,
@@ -72,6 +75,28 @@ describe("deriveClusterState", () => {
 
   it("returns undefined when no state, no pauseReason, no conditions", () => {
     expect(deriveClusterState(resource())).toBeUndefined();
+  });
+
+  it("falls back to observed state before conditions", () => {
+    expect(
+      deriveClusterState(
+        resource({
+          observation: { state: "PROVISIONING" },
+          conditions: { Ready: { status: "True" } },
+        }),
+      ),
+    ).toBe("PROVISIONING");
+  });
+
+  it("ignores non-string observed state", () => {
+    expect(
+      deriveClusterState(
+        resource({
+          observation: { state: 3 },
+          conditions: { Ready: { status: "True" } },
+        }),
+      ),
+    ).toBe("RUNNING");
   });
 
   it("ignores empty string pauseReason", () => {
@@ -185,5 +210,51 @@ describe("buildAddonBasePath", () => {
     expect(() => buildAddonBasePath("unknown.io")).toThrow(
       "Unsupported cluster service",
     );
+  });
+});
+
+describe("isSupportedService", () => {
+  it("matches services with a standard addon cluster API", () => {
+    expect(isSupportedService("kind.open-cluster-management.io")).toBe(true);
+    expect(isSupportedService("kubernetes.open-cluster-management.io")).toBe(
+      true,
+    );
+  });
+
+  it("rejects extension-owned services without a standard API", () => {
+    expect(isSupportedService("aws.openshift.open-cluster-management.io")).toBe(
+      false,
+    );
+    expect(isSupportedService("custom.io")).toBe(false);
+  });
+});
+
+describe("isHttpsUrl", () => {
+  it("accepts only https URLs with a hostname", () => {
+    expect(isHttpsUrl("https://console.example.com")).toBe(true);
+    expect(isHttpsUrl("http://console.example.com")).toBe(false);
+    expect(isHttpsUrl("javascript:alert(1)")).toBe(false);
+    expect(isHttpsUrl("not-a-url")).toBe(false);
+    expect(isHttpsUrl(undefined)).toBe(false);
+  });
+});
+
+describe("clusterCreatedAt", () => {
+  it("prefers the observed creation time", () => {
+    expect(
+      clusterCreatedAt(
+        resource({
+          createTime: "2026-01-01T00:00:00Z",
+          observation: { createdAt: "2026-02-02T00:00:00Z" },
+        }),
+      ),
+    ).toBe("2026-02-02T00:00:00Z");
+  });
+
+  it("falls back to createTime without an observation", () => {
+    expect(
+      clusterCreatedAt(resource({ createTime: "2026-01-01T00:00:00Z" })),
+    ).toBe("2026-01-01T00:00:00Z");
+    expect(clusterCreatedAt(resource())).toBeUndefined();
   });
 });

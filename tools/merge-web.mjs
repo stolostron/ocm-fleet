@@ -7,15 +7,29 @@ import {
   readFileSync,
   writeFileSync,
 } from "fs";
-import { resolve, dirname } from "path";
+import { delimiter, resolve, dirname } from "path";
 import { fileURLToPath } from "url";
 import { execFileSync } from "child_process";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const webDir = resolve(root, "web");
+
+// Bundle builds merge plugin dists from extension repositories through
+// OCM_FLEET_EXTRA_PLUGIN_DISTS (path-separated). Missing directories are
+// skipped, so a stock build never depends on them.
+function extraPluginDistDirs() {
+  const raw = process.env.OCM_FLEET_EXTRA_PLUGIN_DISTS || "";
+  return raw
+    .split(delimiter)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => resolve(root, entry));
+}
+
 const pluginDistDirs = [
   resolve(root, "extensions/core/client/dist"),
   resolve(root, "extensions/kind/client/dist"),
+  ...extraPluginDistDirs(),
 ];
 const guiDist = resolve(root, "client/web/dist");
 const incremental = process.argv.includes("--incremental");

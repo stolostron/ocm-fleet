@@ -2,7 +2,9 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"k8s.io/client-go/rest"
@@ -28,6 +30,11 @@ const (
 	// Distinct from the kubernetes target ID when that target is prefixed
 	// (e.g. "k8s-c1").
 	PropClusterResourceName = "cluster_resource_name"
+	// PropIndexAllowList carries a JSON-encoded list of Kubernetes API
+	// resources to inventory. When absent, the default inventory policy is
+	// used. Provisioners can constrain their inventory credential to the
+	// same resource set.
+	PropIndexAllowList = "index_allow_list"
 )
 
 // defaultDeliveryClientTimeout bounds short-lived delivery apply/delete RPCs.
@@ -60,6 +67,53 @@ func BuildTargetRESTConfig(ctx context.Context, vault domain.Vault, target domai
 	}
 	cfg.BearerToken = token
 	return cfg, nil
+}
+
+// IndexConfigFromTarget returns the index configuration declared by a
+// Kubernetes target. An absent allow-list preserves the default watch
+// policy; a present allow-list must be valid, non-empty, and contain
+// concrete API groups and resources.
+func IndexConfigFromTarget(target domain.TargetInfo) (IndexConfig, error) {
+	config := DefaultIndexConfig()
+	raw, hasAllowList := target.Properties()[PropIndexAllowList]
+	if !hasAllowList {
+		return config, nil
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return IndexConfig{}, fmt.Errorf("%w: target %q has a blank %s",
+			domain.ErrInvalidArgument, target.ID(), PropIndexAllowList)
+	}
+
+	var allowList []Resource
+	if err := json.Unmarshal([]byte(raw), &allowList); err != nil {
+		return IndexConfig{}, fmt.Errorf("%w: target %q has invalid %s JSON: %v",
+			domain.ErrInvalidArgument, target.ID(), PropIndexAllowList, err)
+	}
+	if len(allowList) == 0 {
+		return IndexConfig{}, fmt.Errorf("%w: target %q has an empty %s",
+			domain.ErrInvalidArgument, target.ID(), PropIndexAllowList)
+	}
+	for i, resource := range allowList {
+		if len(resource.ApiGroups) == 0 || len(resource.Resources) == 0 {
+			return IndexConfig{}, fmt.Errorf("%w: target %q %s entry %d requires apiGroups and resources",
+				domain.ErrInvalidArgument, target.ID(), PropIndexAllowList, i)
+		}
+		for _, group := range resource.ApiGroups {
+			if strings.TrimSpace(group) != group {
+				return IndexConfig{}, fmt.Errorf("%w: target %q %s entry %d has a malformed API group",
+					domain.ErrInvalidArgument, target.ID(), PropIndexAllowList, i)
+			}
+		}
+		for _, name := range resource.Resources {
+			if strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name {
+				return IndexConfig{}, fmt.Errorf("%w: target %q %s entry %d has a malformed resource",
+					domain.ErrInvalidArgument, target.ID(), PropIndexAllowList, i)
+			}
+		}
+	}
+	config.AllowList = allowList
+	return config, nil
 }
 
 // BuildPlatformRESTConfig is like [BuildTargetRESTConfig] but requires a

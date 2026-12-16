@@ -788,12 +788,14 @@ type authFailThenSucceedAgent struct {
 	reporter domain.DeliveryReporter
 	mu       sync.Mutex
 	attempt  int
+	auths    []domain.DeliveryAuth
 }
 
-func (a *authFailThenSucceedAgent) Deliver(_ context.Context, _ domain.TargetInfo, deliveryID domain.DeliveryID, _ []domain.Manifest, _ domain.DeliveryAuth, _ *domain.Attestation, generation domain.Generation) error {
+func (a *authFailThenSucceedAgent) Deliver(_ context.Context, _ domain.TargetInfo, deliveryID domain.DeliveryID, _ []domain.Manifest, auth domain.DeliveryAuth, _ *domain.Attestation, generation domain.Generation) error {
 	a.mu.Lock()
 	a.attempt++
 	n := a.attempt
+	a.auths = append(a.auths, auth)
 	a.mu.Unlock()
 
 	if n == 1 {
@@ -859,6 +861,66 @@ func TestResumeDeployment_PausedAuth_EndToEnd(t *testing.T) {
 
 	dep := awaitDeploymentState(ctx, t, h.store, "deployments/d1", domain.FulfillmentStateActive)
 	assertResolvedTargets(t, dep, "t1")
+}
+
+func TestResumeDeployment_PausedAuth_UsesReplacementCallerCredentials(t *testing.T) {
+	store := newStore(t)
+	agent := &authFailThenSucceedAgent{}
+	h := setupWithStoreAndAgent(t, store, agent, nil)
+	agent.reporter = h.reporter
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	registerTargets(t, h, "t1")
+
+	createCtx := application.ContextWithAuth(ctx, &application.AuthorizationContext{
+		Subject: &domain.SubjectClaims{FederatedIdentity: domain.FederatedIdentity{
+			Subject: "creator", Issuer: "https://issuer.example.com",
+		}},
+		Token: "expired-token",
+	})
+	_, err := h.deployments.Create(createCtx, domain.CreateDeploymentInput{
+		Name: "deployments/takeover",
+		ManifestStrategy: domain.ManifestStrategySpec{
+			Type:      domain.ManifestStrategyInline,
+			Manifests: []domain.Manifest{{Raw: json.RawMessage(`{"kind":"ConfigMap"}`)}},
+		},
+		PlacementStrategy: domain.PlacementStrategySpec{
+			Type: domain.PlacementStrategyStatic, Targets: []domain.TargetID{"t1"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	awaitDeploymentPaused(ctx, t, h.store, "deployments/takeover")
+
+	resumeCtx := application.ContextWithAuth(ctx, &application.AuthorizationContext{
+		Subject: &domain.SubjectClaims{FederatedIdentity: domain.FederatedIdentity{
+			Subject: "takeover-operator", Issuer: "https://issuer.example.com",
+		}},
+		Token: "fresh-token",
+	})
+	if _, err := h.deployments.Resume(resumeCtx, application.ResumeInput{Name: "deployments/takeover"}); err != nil {
+		t.Fatalf("Resume by replacement caller: %v", err)
+	}
+
+	dep := awaitDeploymentState(ctx, t, h.store, "deployments/takeover", domain.FulfillmentStateActive)
+	assertResolvedTargets(t, dep, "t1")
+
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if len(agent.auths) != 2 {
+		t.Fatalf("delivery attempts = %d, want initial attempt and resumed attempt", len(agent.auths))
+	}
+	if agent.auths[1].Caller == nil {
+		t.Fatal("resumed delivery caller is nil")
+	}
+	if got := agent.auths[1].Caller.Subject; got != "takeover-operator" {
+		t.Errorf("resumed delivery caller = %q, want takeover-operator", got)
+	}
+	if got := agent.auths[1].Token; got != "fresh-token" {
+		t.Errorf("resumed delivery token = %q, want fresh-token", got)
+	}
 }
 
 // removeAuthFailThenSucceedAgent reports auth failure on the first

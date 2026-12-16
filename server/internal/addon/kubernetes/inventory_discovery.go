@@ -14,8 +14,8 @@ import (
 
 // Resource describes a group of API resources for allow/deny filtering.
 type Resource struct {
-	ApiGroups []string `yaml:"apiGroups"`
-	Resources []string `yaml:"resources"`
+	ApiGroups []string `json:"apiGroups" yaml:"apiGroups"`
+	Resources []string `json:"resources" yaml:"resources"`
 }
 
 // DiscoveredAPIResource is one watchable API resource selected from

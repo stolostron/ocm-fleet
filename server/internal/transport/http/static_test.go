@@ -45,17 +45,36 @@ func setupTestWebDir(t *testing.T) string {
 
 func TestStaticHandler_ServesStaticFile(t *testing.T) {
 	dir := setupTestWebDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "exposed-OpenShiftAWSOperationsPage.js"), []byte("export default {}"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	handler := NewStaticHandler(dir)
 
-	req := httptest.NewRequest("GET", "/app.abc123.js", nil)
+	req := httptest.NewRequest("GET", "/exposed-OpenShiftAWSOperationsPage.js", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200 for static file, got %d", rec.Code)
 	}
+	if rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Errorf("expected stable JavaScript asset to revalidate, got %q", rec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestStaticHandler_ImmutableAssetsKeepLongCache(t *testing.T) {
+	dir := setupTestWebDir(t)
+	if err := os.WriteFile(filepath.Join(dir, "logo.abc123.svg"), []byte("<svg/>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewStaticHandler(dir)
+
+	req := httptest.NewRequest("GET", "/logo.abc123.svg", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
 	if rec.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
-		t.Errorf("expected immutable cache for static file, got %q", rec.Header().Get("Cache-Control"))
+		t.Errorf("expected immutable cache for fingerprinted static asset, got %q", rec.Header().Get("Cache-Control"))
 	}
 }
 
