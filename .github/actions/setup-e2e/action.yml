@@ -86,7 +86,7 @@ runs:
     # The cache job skips this entirely on a tar cache hit.
     - name: Set up Node
       if: ${{ inputs.role == 'e2e' || inputs.role == 'published' || (inputs.role == 'cache' && steps.aio-image-cache.outputs.cache-hit != 'true') }}
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: 24
         cache: npm
