@@ -635,6 +635,9 @@ async function generateDevRegistry(pluginProjects) {
   if (pluginProjects.includes("@ocm-fleet/kind-plugin")) {
     args.push("--kind", "http://127.0.0.1:9302");
   }
+  if (pluginProjects.includes("@ocm-fleet/ocm-plugin")) {
+    args.push("--ocm", "http://127.0.0.1:9303");
+  }
   const startedAt = Date.now();
   const deadline = startedAt + registryTimeoutMs;
   let attempt = 0;

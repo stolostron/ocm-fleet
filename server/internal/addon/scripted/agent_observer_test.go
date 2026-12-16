@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stolostron/ocm-fleet/server/internal/addon/scripted"
 	"github.com/stolostron/ocm-fleet/server/internal/domain"
@@ -34,6 +35,15 @@ func TestAgent_ObserverContextAndReportError(t *testing.T) {
 				if err := dispatch(t.Context(), scriptedTarget(), "first", manifests, domain.DeliveryAuth{}, nil, 1); err != nil {
 					t.Fatalf("dispatch: %v", err)
 				}
+				// An uncommitted result stays with the worker until shutdown.
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if len(probe.errors) != 0 {
+					t.Fatalf("gave up before shutdown: %v", probe.errors)
+				}
+				if err := agent.Close(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 				probe.waitEnded(t)
 				if len(probe.errors) != 1 || !errors.Is(probe.errors[0], reportErr) {
 					t.Fatalf("probe errors = %v, want result reporting error", probe.errors)
@@ -44,6 +54,33 @@ func TestAgent_ObserverContextAndReportError(t *testing.T) {
 }
 
 type attemptContextKey struct{}
+
+type lostAckReporter struct{ *channelReporter }
+
+func (r lostAckReporter) ReportEvent(context.Context, domain.DeliveryID, domain.Generation, domain.DeliveryEvent) error {
+	return errors.New("failed to signal acknowledgement")
+}
+
+func TestAgent_ReportsCompletionEvenIfAckSignalFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := lostAckReporter{newChannelReporter()}
+		agent := newTestAgent(t, r, nopInventory{})
+		_, raw := wrapSpec(t, json.RawMessage(`{}`))
+		manifests := []domain.Manifest{{ManifestType: scripted.ManagedManifestType, Raw: raw}}
+		if err := agent.Deliver(t.Context(), scriptedTarget(), "first", manifests, domain.DeliveryAuth{}, nil, 1); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case result := <-r.done:
+			if result.State != domain.DeliveryStateDelivered {
+				t.Fatalf("outcome after ACK failure: %+v", result)
+			}
+		default:
+			t.Fatal("lost the result when the ACK signal failed")
+		}
+	})
+}
 
 // contextErrorReporter requires the observer-enriched context and simulates a
 // failed terminal report after a successfully reported acknowledgement.

@@ -160,6 +160,13 @@ func (r *InventoryRepo) Delete(ctx context.Context, id domain.InventoryItemID) e
 	return nil
 }
 
+func (r *InventoryRepo) DeleteIfSource(ctx context.Context, id domain.InventoryItemID, source domain.DeliveryID) error {
+	if _, err := r.DB.ExecContext(ctx, `DELETE FROM inventory_items WHERE id = ? AND source_delivery_id = ?`, string(id), string(source)); err != nil {
+		return fmt.Errorf("delete inventory item %q from delivery %q: %w", id, source, err)
+	}
+	return nil
+}
+
 func (r *InventoryRepo) queryItems(ctx context.Context, query string, args ...any) ([]domain.InventoryItem, error) {
 	rows, err := r.DB.QueryContext(ctx, query, args...)
 	if err != nil {
